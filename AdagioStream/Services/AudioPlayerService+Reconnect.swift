@@ -1,5 +1,4 @@
 import AVFoundation
-import Network
 
 // beads_mobilemusic-t96.14: mechanical split of AudioPlayerService along MARK
 // boundaries. Zero behavior change from the pre-split file. Reconnect
@@ -77,9 +76,7 @@ extension AudioPlayerService {
     /// Human-readable summary of the last observed network path, for debug
     /// snapshots.  Returns "unknown" if the monitor has not fired yet.
     public var networkPathSummary: String {
-        guard let status = lastPathStatus else { return "unknown" }
-        let interfaceName = lastPrimaryInterface.map(self.interfaceName) ?? "none"
-        return "\(pathStatusName(status)) via \(interfaceName)"
+        networkPathMonitor.summary
     }
 
     /// Watches for network path transitions (Wi-Fi <-> cellular, online/offline)
@@ -87,49 +84,15 @@ extension AudioPlayerService {
     /// VLC's own `--http-reconnect` handles connection-level drops but won't
     /// recover an HTTP socket bound to a now-dead Wi-Fi interface.
     internal func configureNetworkPathMonitor() {
-        let monitor = NWPathMonitor()
-        pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            // NWPathMonitor invokes the handler on its own queue; hop to the
-            // MainActor since we touch @MainActor state (currentChannel, etc.).
-            Task { @MainActor [weak self] in
-                self?.handlePathUpdate(path)
-            }
+        networkPathMonitor.onTransition = { [weak self] reason in
+            self?.handlePathTransition(reason: reason)
         }
-        monitor.start(queue: pathMonitorQueue)
+        networkPathMonitor.start()
     }
 
-    private func handlePathUpdate(_ path: NWPath) {
-        let primary = primaryInterfaceType(for: path)
-        let primaryName = primary.map(interfaceName) ?? "none"
-        let statusName = pathStatusName(path.status)
-
-        // First fire after start() — record state, don't treat as a transition.
-        guard let previousStatus = lastPathStatus else {
-            lastPathStatus = path.status
-            lastPrimaryInterface = primary
-            log.log("Path monitor initial: status=\(statusName), primary=\(primaryName), expensive=\(path.isExpensive), constrained=\(path.isConstrained)", category: .player)
-            return
-        }
-
-        let statusBecameSatisfied = previousStatus != .satisfied && path.status == .satisfied
-        let previousPrimary = lastPrimaryInterface
-        let interfaceChanged = path.status == .satisfied
-            && previousPrimary != nil
-            && primary != nil
-            && primary != previousPrimary
-
-        lastPathStatus = path.status
-        lastPrimaryInterface = primary
-
-        guard statusBecameSatisfied || interfaceChanged else { return }
-
-        let previousPrimaryName = previousPrimary.map(interfaceName) ?? "none"
-        let reason = statusBecameSatisfied
-            ? "network came back (\(pathStatusName(previousStatus)) -> \(statusName))"
-            : "primary interface changed (\(previousPrimaryName) -> \(primaryName))"
-        log.log("Path transition: \(reason), expensive=\(path.isExpensive), constrained=\(path.isConstrained)", category: .player)
-
+    /// Reconnect policy for a path transition NetworkPathMonitor reported
+    /// (already logged there as "Path transition: ...").
+    private func handlePathTransition(reason: String) {
         guard let channel = currentChannel else { return }
 
         // beads_mobilemusic-crr: while an interruption is in progress (riding
@@ -168,32 +131,6 @@ extension AudioPlayerService {
         play(channel: channel, userInitiated: false)
     }
 
-    private func primaryInterfaceType(for path: NWPath) -> NWInterface.InterfaceType? {
-        for type in [NWInterface.InterfaceType.wifi, .cellular, .wiredEthernet, .loopback, .other] {
-            if path.usesInterfaceType(type) { return type }
-        }
-        return nil
-    }
-
-    private func interfaceName(_ type: NWInterface.InterfaceType) -> String {
-        switch type {
-        case .wifi: return "wifi"
-        case .cellular: return "cellular"
-        case .wiredEthernet: return "ethernet"
-        case .loopback: return "loopback"
-        case .other: return "other"
-        @unknown default: return "unknown"
-        }
-    }
-
-    private func pathStatusName(_ status: NWPath.Status) -> String {
-        switch status {
-        case .satisfied: return "satisfied"
-        case .unsatisfied: return "unsatisfied"
-        case .requiresConnection: return "requiresConnection"
-        @unknown default: return "unknown"
-        }
-    }
     /// Re-attempt an automatic reconnect that was deferred because other audio
     /// (an active phone call, a nav prompt, another media app) owned the
     /// session.  Polls `isOtherAudioPlaying` once a second; fires the play as

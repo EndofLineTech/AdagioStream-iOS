@@ -1,7 +1,6 @@
 import AVFoundation
 import Combine
 import MediaPlayer
-import Network
 import SwiftUI
 @preconcurrency import VLCKitSPM
 #if os(iOS)
@@ -347,15 +346,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var interruptionBeganCount = 0
     internal var interruptionEndedCount = 0
     // ponytail: intentionally permanent, never cancelled. Cost is one OS
-    // network-state subscription. `networkPathSummary` (below) exposes
-    // `lastPathStatus` to SettingsViewModel's debug snapshot independent of
+    // network-state subscription. `networkPathSummary` exposes the monitor's
+    // last path to SettingsViewModel's debug snapshot independent of
     // playback state, so this can't be gated to "intended playback" the way
     // the wedge watchdog is — a paused user opening the debug snapshot would
     // see a stale "unknown" instead of live network status.
-    internal var pathMonitor: NWPathMonitor?
-    internal let pathMonitorQueue = DispatchQueue(label: "com.adagiostream.pathmonitor")
-    internal var lastPathStatus: NWPath.Status?
-    internal var lastPrimaryInterface: NWInterface.InterfaceType?
+    internal let networkPathMonitor = NetworkPathMonitor()
     internal var lastPathReconnectTime: Date = .distantPast
     /// Minimum interval between path-monitor-triggered reconnects.  A subway
     /// or tower handoff can fire several path events in quick succession;
