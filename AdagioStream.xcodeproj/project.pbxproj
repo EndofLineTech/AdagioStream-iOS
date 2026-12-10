@@ -147,6 +147,7 @@
 		77F34E2524DD6C89196F2C6D /* Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F1D1D4B7326AC4A2D505DE9 /* Extensions.swift */; };
 		781DB2044B7B08D363A75F59 /* AdagioStreamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC92A0CDDC4C9AFBAAC3DDA /* AdagioStreamApp.swift */; };
 		7917CA44193478337496D3F8 /* NoProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC965CA67735F73D26E34C17 /* NoProvidersView.swift */; };
+		79901551A8EC99AEC31AB995 /* NetworkPathMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F500C036024A8CADC1F414CD /* NetworkPathMonitor.swift */; };
 		7A11D46D2A8071F1D2C7F23C /* SavedSong.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7713A3C47F3B23E57849347 /* SavedSong.swift */; };
 		7A66F077953D33DF396F9805 /* ShareURLValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CBEBDCCEB3D1D6518866984 /* ShareURLValidation.swift */; };
 		7BC7258215469E754549E37A /* NavidromeAddToPlaylistSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D3200355927ECEE975520D8 /* NavidromeAddToPlaylistSheet.swift */; };
@@ -288,6 +289,7 @@
 		EB47F7DCB341A894170BDD66 /* ImageCacheServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 985EB398F70876CEEC467643 /* ImageCacheServiceTests.swift */; };
 		EC4420F4B82AFB4A4667A1B9 /* AudiobookSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CB2B11F049C14407921EAA7 /* AudiobookSyncTests.swift */; };
 		ECDD62C8BAF9CFD1ECB0867C /* DebugLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 765A8A0DEFED7A8EB256D991 /* DebugLogger.swift */; };
+		ED35656CABD898FA6D7882FA /* NetworkPathMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F500C036024A8CADC1F414CD /* NetworkPathMonitor.swift */; };
 		F032F791F857172966EDBD77 /* CustomPlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EF95CAE631C108797282E82 /* CustomPlaylist.swift */; };
 		F0B15617AD537B8D9973782A /* NavidromeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FB864F08076A1C5C5CFA8F5 /* NavidromeStore.swift */; };
 		F16FB5B7AAAD58B12598B292 /* PersistenceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20796E24826A70D504E871C4 /* PersistenceService.swift */; };
@@ -300,6 +302,7 @@
 		F878993AAE17A48306CFE215 /* KeychainService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96C68FE93EDF032AE8CA5B1 /* KeychainService.swift */; };
 		F87FB27AD849D80B30DFD8A5 /* AudiobookshelfOIDCFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86F33F520516317879906BF3 /* AudiobookshelfOIDCFlow.swift */; };
 		F895F24EFAD016A036FD6A50 /* PlayerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EC85F4830893AAB69811C83 /* PlayerViewModel.swift */; };
+		F9B529C9E5E8E26CB8637FD3 /* NetworkPathMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCD7BB0FA774DFA42439B662 /* NetworkPathMonitorTests.swift */; };
 		FA549FF42DED0439D9F66B28 /* AudiobookshelfModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6EBF1B005EE986858FA9935 /* AudiobookshelfModels.swift */; };
 		FB623925315D5AAE757A30EE /* CustomPlaylistManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 820BB33ADA594E58199964A9 /* CustomPlaylistManager.swift */; };
 		FE7BEB23314503599322A8EC /* M3UExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B01D06453BA69E1FEA46DBC /* M3UExporter.swift */; };
@@ -533,6 +536,7 @@
 		DBE8A28F0EA7A77587F5E65F /* M3UParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M3UParser.swift; sourceTree = "<group>"; };
 		DC2F86D6999704A5F51CFB50 /* TimeShiftBufferService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeShiftBufferService.swift; sourceTree = "<group>"; };
 		DC965CA67735F73D26E34C17 /* NoProvidersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoProvidersView.swift; sourceTree = "<group>"; };
+		DCD7BB0FA774DFA42439B662 /* NetworkPathMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathMonitorTests.swift; sourceTree = "<group>"; };
 		DD655FE0B0CC486FB1E43572 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		E27443BF9C86A1DFBA09CEE9 /* ProviderListViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderListViewModel.swift; sourceTree = "<group>"; };
 		E43FEC85E80D5ACD53434E01 /* LastPlayedItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastPlayedItem.swift; sourceTree = "<group>"; };
@@ -557,6 +561,7 @@
 		F32076461D1698393DE4F46B /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		F3B7EAC9EEC3720784F5BFDF /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
 		F4729A79B034622C234D80D6 /* ShuffleRepeatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuffleRepeatTests.swift; sourceTree = "<group>"; };
+		F500C036024A8CADC1F414CD /* NetworkPathMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathMonitor.swift; sourceTree = "<group>"; };
 		F7085743DF9FDAF7CAEDB0CA /* EPGView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPGView.swift; sourceTree = "<group>"; };
 		F7159A0E694636B6339F228A /* AudiobookDetailTVView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookDetailTVView.swift; sourceTree = "<group>"; };
 		F74CB1E2C668FF92DFBBB68B /* SubsonicAuthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubsonicAuthTests.swift; sourceTree = "<group>"; };
@@ -630,6 +635,7 @@
 				1CB97A4EB0205E8425BC244C /* M3UParserTests.swift */,
 				F02043870B8775DF9E809C5C /* NavidromeAPITests.swift */,
 				25370B7690C8CA5BBE607459 /* NavidromeStoreTests.swift */,
+				DCD7BB0FA774DFA42439B662 /* NetworkPathMonitorTests.swift */,
 				2B632288DF472949A8C596C7 /* NowPlayingInfoBuilderTests.swift */,
 				8290153DA6AE230673CBD774 /* NowPlayingQueueUITests.swift */,
 				15E857A8239DB4ADDC5AA458 /* PersistenceServiceTests.swift */,
@@ -1077,6 +1083,7 @@
 				0485AC09F4C2454EE887338B /* NavidromeAPI+Library.swift */,
 				F05865C24BC3F52099EDE437 /* NavidromeAPI+Playlists.swift */,
 				8FB864F08076A1C5C5CFA8F5 /* NavidromeStore.swift */,
+				F500C036024A8CADC1F414CD /* NetworkPathMonitor.swift */,
 				20796E24826A70D504E871C4 /* PersistenceService.swift */,
 				3CDF66CB2ED9CA8F2749FD17 /* ProviderFormValidation.swift */,
 				79745B7578E3CC2CF2AF0D37 /* ProviderManager.swift */,
@@ -1317,6 +1324,7 @@
 				FF6D13D430C7F9050B72EBE0 /* NavidromeLibraryViewModelTests.swift in Sources */,
 				8A6DE48A3E9BDB70FFD4F13A /* NavidromeModelsTests.swift in Sources */,
 				42FAA3DE827586853F4FFE08 /* NavidromeStoreTests.swift in Sources */,
+				F9B529C9E5E8E26CB8637FD3 /* NetworkPathMonitorTests.swift in Sources */,
 				61CE33A905A8833C68EFF09F /* NowPlayingInfoBuilderTests.swift in Sources */,
 				E60AF4EE2F52234311F791E2 /* NowPlayingQueueUITests.swift in Sources */,
 				4C9527682263E4F04129BF19 /* PersistenceServiceTests.swift in Sources */,
@@ -1445,6 +1453,7 @@
 				4193BA80B429CAB452283E97 /* NavidromeModels.swift in Sources */,
 				69F087A3002E8C7101C7BF2D /* NavidromeStarButton.swift in Sources */,
 				9B9B71470CE809C09FAC29BF /* NavidromeStore.swift in Sources */,
+				ED35656CABD898FA6D7882FA /* NetworkPathMonitor.swift in Sources */,
 				23D89FC8A6D7E6C0C13EEACD /* NowPlayingView.swift in Sources */,
 				F16FB5B7AAAD58B12598B292 /* PersistenceService.swift in Sources */,
 				C733EDA151EC0DF936A3D4E9 /* PlaybackSettingsView.swift in Sources */,
@@ -1554,6 +1563,7 @@
 				AB8C32FBC756EC0A6D9E594E /* NavidromeLibraryViewModel.swift in Sources */,
 				64C41FD9C2B7DFE9706C43FF /* NavidromeModels.swift in Sources */,
 				F0B15617AD537B8D9973782A /* NavidromeStore.swift in Sources */,
+				79901551A8EC99AEC31AB995 /* NetworkPathMonitor.swift in Sources */,
 				7917CA44193478337496D3F8 /* NoProvidersView.swift in Sources */,
 				45CF11D348F8E12ACDD1C5D8 /* NowPlayingTabView.swift in Sources */,
 				42EAF3D1801B1E1BCC65599C /* PersistenceService.swift in Sources */,
@@ -1626,7 +1636,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1657,7 +1667,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1755,7 +1765,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -1785,7 +1795,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -1813,7 +1823,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -1835,7 +1845,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 227;
+				CURRENT_PROJECT_VERSION = 228;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
