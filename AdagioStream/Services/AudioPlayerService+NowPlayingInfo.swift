@@ -36,21 +36,12 @@ extension AudioPlayerService {
         let isLive = false
         // Rate: 1.0 while playing or buffering (iOS interpolates); 0.0 when paused.
         let rate: Double = isPlaying ? 1.0 : 0.0
-        let state: MPNowPlayingPlaybackState = (isPlaying || isBuffering) ? .playing : .paused
-
-        // Elapsed time from VLC (milliseconds → seconds).
-        // VLCTime.intValue returns -1 when no position is known yet; clamp to 0.
-        let vlcTimeMs = mediaPlayer.time.intValue
-        let elapsed: Double = vlcTimeMs > 0 ? Double(vlcTimeMs) / 1000.0 : 0.0
-
-        // Duration: prefer VLC's runtime length (available after the stream is
-        // parsed), fall back to the static Track.duration from the database.
-        let vlcLengthMs = mediaPlayer.media?.length.intValue ?? 0
-        let duration: Double? = {
-            if vlcLengthMs > 0 { return Double(vlcLengthMs) / 1000.0 }
-            if let d = track.duration, d > 0 { return Double(d) }
-            return nil
-        }()
+        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
+        let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
+        let duration = NowPlayingInfoBuilder.trackDuration(
+            vlcLengthMs: mediaPlayer.media?.length.intValue ?? 0,
+            fallbackSeconds: track.duration
+        )
 
         // Metadata fields that warrant a full re-publish (title, artist, etc.)
         let metaChanged = title != lastNowPlayingTitle
@@ -75,19 +66,10 @@ extension AudioPlayerService {
         lastNowPlayingArtwork = artwork
         lastNowPlayingElapsed = elapsed
 
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: artist,
-            MPNowPlayingInfoPropertyIsLiveStream: false,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-        ]
-        if let duration {
-            info[MPMediaItemPropertyPlaybackDuration] = NSNumber(value: duration)
-        }
-        if let artwork {
-            info[MPMediaItemPropertyArtwork] = artwork
-        }
+        let info = NowPlayingInfoBuilder.info(for: .init(
+            title: title, artist: artist, albumTitle: nil,
+            isLive: isLive, rate: rate, elapsed: elapsed, duration: duration, artwork: artwork
+        ))
 
         // d6q.6: Publish elapsed + duration for the in-app seek bar.
         // Only update when the value changed meaningfully (>0.1s drift) to
@@ -169,7 +151,7 @@ extension AudioPlayerService {
 
         let isLive = !isPlayingBufferedFile
         let rate: Double = (isPlaying || isBuffering) ? 1.0 : 0.0
-        let state: MPNowPlayingPlaybackState = (isPlaying || isBuffering) ? .playing : .paused
+        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
 
         // Skip IPC call if nothing changed
         let changed = title != lastNowPlayingTitle
@@ -187,17 +169,10 @@ extension AudioPlayerService {
         lastNowPlayingState = state
         lastNowPlayingArtwork = artwork
 
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: artist,
-            MPMediaItemPropertyAlbumTitle: channel.name,
-            MPNowPlayingInfoPropertyIsLiveStream: isLive,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-        ]
-
-        if let artwork {
-            info[MPMediaItemPropertyArtwork] = artwork
-        }
+        let info = NowPlayingInfoBuilder.info(for: .init(
+            title: title, artist: artist, albumTitle: channel.name,
+            isLive: isLive, rate: rate, elapsed: nil, duration: nil, artwork: artwork
+        ))
 
         publishNowPlayingInfo(info, state: state)
         log.log("NowPlaying set: source=\(source), title=\"\(title)\", artist=\"\(artist)\", album=\"\(channel.name)\", isLive=\(isLive), state=\(nowPlayingStateName(state)), rate=\(rate), hasArtwork=\(artwork != nil)", category: .player)

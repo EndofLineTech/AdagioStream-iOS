@@ -1,19 +1,13 @@
 // NowPlayingInfoBuilderTests.swift
 //
-// Tests for d6q.5: per-track now-playing metadata and remote-command
-// enablement decisions.
+// d6q.5: per-track now-playing metadata and remote-command enablement
+// decisions.  aqz.2: the MPNowPlayingInfo dictionary is now built by
+// NowPlayingInfoBuilder from an explicit snapshot, so the dictionary tests
+// exercise the production builder directly (no VLC, no audio session).
 //
-// Design note: AudioPlayerService embeds VLC and requires a real audio
-// session, making full integration testing impractical in CI.  These
-// tests cover the *decision layer* — pure PlaybackSource logic that
-// determines:
-//
-//   1. Whether the source is a finite track (library) vs live stream (radio).
-//   2. Which keys belong in MPNowPlayingInfo for each source type.
-//   3. Whether MPChangePlaybackPositionCommand should be enabled.
-//
-// The VLC time-reading path (actual elapsed seconds) is integration-only
-// and covered by launch smoke rather than unit tests.
+// The remote-command tests below still mirror the decision in
+// AudioPlayerService.updateRemoteCommandsForSource; VLC itself and the
+// MPNowPlayingInfoCenter write are integration-only (launch smoke).
 
 import XCTest
 import MediaPlayer
@@ -131,58 +125,119 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
         }
     }
 
-    // MARK: - MPNowPlayingInfo key presence
+    // MARK: - NowPlayingInfoBuilder (beads_mobilemusic-aqz.2)
 
-    /// Verifies that the keys required for a finite-track progress bar are present
-    /// in a now-playing dict built for library mode, and absent from radio mode.
-    /// This validates the *intent* of the d6q.5 builder without invoking VLC.
-    func testLibraryNowPlayingDictIncludesProgressKeys() {
-        let info = makeLibraryNowPlayingInfo(
-            track: makeTrack(duration: 260),
-            elapsed: 42.0,
-            isPlaying: true
-        )
-        XCTAssertEqual(info[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, false,
-            "Library now-playing must set isLiveStream=false")
-        XCTAssertNotNil(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],
-            "Library now-playing must include ElapsedPlaybackTime")
-        XCTAssertNotNil(info[MPMediaItemPropertyPlaybackDuration],
-            "Library now-playing must include PlaybackDuration when track.duration is known")
-        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1.0,
-            "Library now-playing must set PlaybackRate=1.0 while playing")
+    private typealias Builder = NowPlayingInfoBuilder
+
+    private func keys(_ info: [String: Any]) -> Set<String> { Set(info.keys) }
+
+    private func makeArtwork() -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: CGSize(width: 1, height: 1)) { _ in UIImage() }
     }
 
-    func testLibraryNowPlayingDictRateZeroWhenPaused() {
-        let info = makeLibraryNowPlayingInfo(
-            track: makeTrack(duration: 260),
-            elapsed: 42.0,
-            isPlaying: false
-        )
-        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0.0,
-            "Library now-playing must set PlaybackRate=0.0 when paused")
-        // Elapsed is still present when paused (scrubber shows static position).
-        XCTAssertNotNil(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],
-            "ElapsedPlaybackTime must still be present when paused")
+    /// Live radio stream: album = channel name, no elapsed / duration keys.
+    func testStreamSnapshotBuildsLiveInfoWithoutProgressKeys() {
+        let info = Builder.info(for: .init(
+            title: "Song", artist: "Band", albumTitle: "KEXP 90.3",
+            isLive: true, rate: 1.0, elapsed: nil, duration: nil, artwork: nil
+        ))
+        XCTAssertEqual(keys(info), [
+            MPMediaItemPropertyTitle, MPMediaItemPropertyArtist, MPMediaItemPropertyAlbumTitle,
+            MPNowPlayingInfoPropertyIsLiveStream, MPNowPlayingInfoPropertyPlaybackRate,
+        ])
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Song")
+        XCTAssertEqual(info[MPMediaItemPropertyArtist] as? String, "Band")
+        XCTAssertEqual(info[MPMediaItemPropertyAlbumTitle] as? String, "KEXP 90.3")
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, true)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1.0)
     }
 
-    func testLibraryNowPlayingDictOmitsDurationWhenUnknown() {
-        let trk = makeTrack(duration: nil)
-        let info = makeLibraryNowPlayingInfo(track: trk, elapsed: 0, isPlaying: false)
-        XCTAssertNil(info[MPMediaItemPropertyPlaybackDuration],
-            "PlaybackDuration must be omitted when track.duration is nil (unknown length)")
+    /// Library track: no album key, elapsed + duration present, not live.
+    func testLibraryTrackSnapshotBuildsFiniteInfo() {
+        let art = makeArtwork()
+        let info = Builder.info(for: .init(
+            title: "Pyramid Song", artist: "Radiohead", albumTitle: nil,
+            isLive: false, rate: 1.0, elapsed: 42.5, duration: 260, artwork: art
+        ))
+        XCTAssertEqual(keys(info), [
+            MPMediaItemPropertyTitle, MPMediaItemPropertyArtist,
+            MPNowPlayingInfoPropertyIsLiveStream, MPNowPlayingInfoPropertyPlaybackRate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime, MPMediaItemPropertyPlaybackDuration,
+            MPMediaItemPropertyArtwork,
+        ])
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, false)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, 42.5)
+        XCTAssertEqual(info[MPMediaItemPropertyPlaybackDuration] as? NSNumber, NSNumber(value: 260.0))
+        XCTAssertTrue(info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork === art)
     }
 
-    func testRadioNowPlayingDictIsLiveStreamTrue() {
-        let info = makeRadioNowPlayingInfo(channel: makeChannel(), isPlaying: true)
-        XCTAssertEqual(info[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, true,
-            "Radio now-playing must set isLiveStream=true")
-        XCTAssertNil(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],
-            "Radio now-playing must NOT include ElapsedPlaybackTime")
-        XCTAssertNil(info[MPMediaItemPropertyPlaybackDuration],
-            "Radio now-playing must NOT include PlaybackDuration")
+    /// Audiobook: chapter title as title, book title as album, book-global
+    /// elapsed and total duration.
+    func testAudiobookWithChapterSnapshotBuildsBookInfo() {
+        let info = Builder.info(for: .init(
+            title: "Chapter 3", artist: "Ursula K. Le Guin", albumTitle: "The Dispossessed",
+            isLive: false, rate: 1.5, elapsed: 3_600, duration: 36_000, artwork: nil
+        ))
+        XCTAssertEqual(keys(info), [
+            MPMediaItemPropertyTitle, MPMediaItemPropertyArtist, MPMediaItemPropertyAlbumTitle,
+            MPNowPlayingInfoPropertyIsLiveStream, MPNowPlayingInfoPropertyPlaybackRate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime, MPMediaItemPropertyPlaybackDuration,
+        ])
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Chapter 3")
+        XCTAssertEqual(info[MPMediaItemPropertyAlbumTitle] as? String, "The Dispossessed")
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1.5)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, 3_600)
+        XCTAssertEqual(info[MPMediaItemPropertyPlaybackDuration] as? NSNumber, NSNumber(value: 36_000.0))
     }
 
-    // MARK: - Pure builder helpers (mirror AudioPlayerService logic, no VLC)
+    /// Paused: rate 0 is published and elapsed stays (static scrubber position).
+    func testPausedSnapshotKeepsElapsedWithZeroRate() {
+        let info = Builder.info(for: .init(
+            title: "T", artist: "A", albumTitle: nil,
+            isLive: false, rate: 0.0, elapsed: 10, duration: 100, artwork: nil
+        ))
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0.0)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, 10)
+    }
+
+    /// Missing metadata: unknown duration / no artwork / no album are omitted,
+    /// never written as placeholders.  Empty artist is still written.
+    func testMissingMetadataOmitsOptionalKeys() {
+        let info = Builder.info(for: .init(
+            title: "T", artist: "", albumTitle: nil,
+            isLive: false, rate: 0.0, elapsed: 0, duration: nil, artwork: nil
+        ))
+        XCTAssertEqual(keys(info), [
+            MPMediaItemPropertyTitle, MPMediaItemPropertyArtist,
+            MPNowPlayingInfoPropertyIsLiveStream, MPNowPlayingInfoPropertyPlaybackRate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime,
+        ])
+        XCTAssertEqual(info[MPMediaItemPropertyArtist] as? String, "")
+    }
+
+    // MARK: VLC-time conversion + playback state
+
+    func testElapsedSecondsClampsUnknownVLCTimeToZero() {
+        XCTAssertEqual(Builder.elapsedSeconds(vlcTimeMs: -1), 0)
+        XCTAssertEqual(Builder.elapsedSeconds(vlcTimeMs: 0), 0)
+        XCTAssertEqual(Builder.elapsedSeconds(vlcTimeMs: 42_500), 42.5)
+    }
+
+    func testTrackDurationPrefersVLCLengthThenTrackDuration() {
+        XCTAssertEqual(Builder.trackDuration(vlcLengthMs: 261_500, fallbackSeconds: 260), 261.5)
+        XCTAssertEqual(Builder.trackDuration(vlcLengthMs: 0, fallbackSeconds: 260), 260)
+        XCTAssertEqual(Builder.trackDuration(vlcLengthMs: -1, fallbackSeconds: 260), 260)
+        XCTAssertNil(Builder.trackDuration(vlcLengthMs: 0, fallbackSeconds: 0))
+        XCTAssertNil(Builder.trackDuration(vlcLengthMs: 0, fallbackSeconds: nil))
+    }
+
+    func testPlaybackStateIsPlayingWhilePlayingOrBuffering() {
+        XCTAssertEqual(Builder.playbackState(isPlaying: true, isBuffering: false), .playing)
+        XCTAssertEqual(Builder.playbackState(isPlaying: false, isBuffering: true), .playing)
+        XCTAssertEqual(Builder.playbackState(isPlaying: false, isBuffering: false), .paused)
+    }
+
+    // MARK: - Remote-command decision mirrors (no VLC)
 
     /// Mirror of AudioPlayerService.updateRemoteCommandsForSource enablement decision.
     private func isChangePlaybackPositionEnabled(for source: PlaybackSource?) -> Bool {
@@ -193,40 +248,5 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
     /// next/prev are always enabled regardless of source.
     private func isNextPrevEnabled(for source: PlaybackSource?) -> Bool {
         return true
-    }
-
-    /// Builds the MPNowPlayingInfo dict for a library track, mirroring
-    /// AudioPlayerService.updateNowPlayingInfoForTrack() logic.
-    private func makeLibraryNowPlayingInfo(
-        track: Track,
-        elapsed: Double,
-        isPlaying: Bool
-    ) -> [String: Any] {
-        let rate: Double = isPlaying ? 1.0 : 0.0
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
-            MPNowPlayingInfoPropertyIsLiveStream: false,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-        ]
-        if let d = track.duration, d > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = NSNumber(value: d)
-        }
-        return info
-    }
-
-    /// Builds the MPNowPlayingInfo dict for a radio channel, mirroring
-    /// AudioPlayerService.updateNowPlayingInfo() logic.
-    private func makeRadioNowPlayingInfo(
-        channel: Channel,
-        isPlaying: Bool
-    ) -> [String: Any] {
-        let rate: Double = isPlaying ? 1.0 : 0.0
-        return [
-            MPMediaItemPropertyTitle: channel.name,
-            MPMediaItemPropertyArtist: channel.group,
-            MPNowPlayingInfoPropertyIsLiveStream: true,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-        ]
     }
 }

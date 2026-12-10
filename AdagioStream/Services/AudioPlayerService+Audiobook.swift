@@ -878,20 +878,13 @@ extension AudioPlayerService {
         let chapterTitle = currentChapter?.title
         let title = chapterTitle ?? session.book.title
         let rate: Double = isPlaying ? Double(AudioPlayerService.playbackRate) : 0.0
-        let state: MPNowPlayingPlaybackState = (isPlaying || isBuffering) ? .playing : .paused
+        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
 
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: session.book.author ?? "",
-            MPMediaItemPropertyAlbumTitle: session.book.title,
-            MPNowPlayingInfoPropertyIsLiveStream: false,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: global,
-            MPMediaItemPropertyPlaybackDuration: NSNumber(value: session.timeline.totalDuration),
-        ]
-        if let artwork = currentTrackArtwork {
-            info[MPMediaItemPropertyArtwork] = artwork
-        }
+        let info = NowPlayingInfoBuilder.info(for: .init(
+            title: title, artist: session.book.author ?? "", albumTitle: session.book.title,
+            isLive: false, rate: rate, elapsed: global,
+            duration: session.timeline.totalDuration, artwork: currentTrackArtwork
+        ))
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = state
