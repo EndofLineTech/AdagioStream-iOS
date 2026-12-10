@@ -136,7 +136,49 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Returns the on-disk URL for resume data keyed by track ID.
     /// Safe to call from `nonisolated` contexts.
     nonisolated static func resumeDataURL(forTrackID trackID: String) -> URL {
-        resumeDataDirectory().appendingPathComponent("\(trackID).resumedata")
+        // Hostile IDs (gnm.2) collapse to a fixed inert name; never created in practice
+        // because `download(track:)` refuses them.
+        let name = safePathComponent(trackID) ?? "_invalid_"
+        return resumeDataDirectory().appendingPathComponent("\(name).resumedata")
+    }
+
+    // MARK: - Path safety (gnm.2)
+    // Every server-supplied ID/suffix that becomes a path component goes through
+    // these helpers. Never build a path under `downloadsDirectory()` any other way.
+
+    private nonisolated static let safePathChars = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-#"
+    )
+
+    /// `s` if it is a single safe path component, else nil. Allowlist is
+    /// `[A-Za-z0-9._-]` plus `#` (ABS episode record ids are `ep#<show>#<ep>`).
+    nonisolated static func safePathComponent(_ s: String) -> String? {
+        guard !s.isEmpty, s != ".", s != "..",
+              s.unicodeScalars.allSatisfy({ safePathChars.contains($0) }) else { return nil }
+        return s
+    }
+
+    /// True when `url` standardizes to a strict descendant of the downloads directory.
+    nonisolated static func isInsideDownloads(_ url: URL) -> Bool {
+        let root = downloadsDirectory().standardizedFileURL.path
+        return url.standardizedFileURL.path.hasPrefix(root + "/")
+    }
+
+    /// `Downloads/<trackID>.<suffix>`; a bad suffix falls back to "audio". Nil for a bad ID.
+    nonisolated static func trackFileURL(trackID: String, suffix: String?) -> URL? {
+        guard let id = safePathComponent(trackID) else { return nil }
+        let ext = suffix.flatMap(safePathComponent) ?? "audio"
+        let url = downloadsDirectory().appendingPathComponent("\(id).\(ext)")
+        return isInsideDownloads(url) ? url : nil
+    }
+
+    /// `Downloads/abs/<bookID>/`, or nil for a bad ID.
+    nonisolated static func bookDirectoryURL(bookID: String) -> URL? {
+        guard let id = safePathComponent(bookID) else { return nil }
+        let url = downloadsDirectory()
+            .appendingPathComponent("abs", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+        return isInsideDownloads(url) ? url : nil
     }
 
     /// Derives the downloads directory path without accessing any
@@ -216,10 +258,10 @@ public final class DownloadManager: NSObject, ObservableObject {
         if enqueuedTrackIDs.contains(trackID) { return }
 
         let now = Int(Date().timeIntervalSince1970)
-        let suffix = track.suffix ?? "audio"
-        let localPath = downloadsDirectory
-            .appendingPathComponent("\(trackID).\(suffix)")
-            .path
+        guard let localURL = Self.trackFileURL(trackID: trackID, suffix: track.suffix) else {
+            return
+        }
+        let localPath = localURL.path
 
         let record = DownloadRecord(
             id: trackID,
@@ -277,7 +319,8 @@ public final class DownloadManager: NSObject, ObservableObject {
 
         // Remove the file if it exists.
         if let record = try? store.download(forTrackID: trackID),
-           let path = record.localPath {
+           let path = record.localPath,
+           Self.isInsideDownloads(URL(fileURLWithPath: path)) {
             try? FileManager.default.removeItem(atPath: path)
         }
 
@@ -450,12 +493,11 @@ public final class DownloadManager: NSObject, ObservableObject {
 
     /// On-disk path for one book file. Books live under `Downloads/abs/<bookId>/`
     /// so a whole book deletes as a directory and never collides with music.
-    nonisolated static func bookFilePath(bookID: String, ino: String) -> String {
-        downloadsDirectory()
-            .appendingPathComponent("abs", isDirectory: true)
-            .appendingPathComponent(bookID, isDirectory: true)
-            .appendingPathComponent("\(ino).audio")
-            .path
+    nonisolated static func bookFilePath(bookID: String, ino: String) -> String? {
+        guard let dir = bookDirectoryURL(bookID: bookID),
+              let inoName = safePathComponent(ino) else { return nil }
+        let url = dir.appendingPathComponent("\(inoName).audio")
+        return isInsideDownloads(url) ? url.path : nil
     }
 
     /// Starts downloading every file of a book. `files` carry the global
@@ -481,9 +523,10 @@ public final class DownloadManager: NSObject, ObservableObject {
         }
 
         // Ensure the book directory exists.
-        let bookDir = Self.downloadsDirectory()
-            .appendingPathComponent("abs", isDirectory: true)
-            .appendingPathComponent(itemID, isDirectory: true)
+        guard let bookDir = Self.bookDirectoryURL(bookID: itemID),
+              files.allSatisfy({ Self.bookFilePath(bookID: itemID, ino: $0.ino) != nil }) else {
+            return
+        }
         try? FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
 
         let now = Int(Date().timeIntervalSince1970)
@@ -560,10 +603,9 @@ public final class DownloadManager: NSObject, ObservableObject {
             }
         }
         // Remove the whole book directory (covers files not yet in the manifest).
-        let bookDir = Self.downloadsDirectory()
-            .appendingPathComponent("abs", isDirectory: true)
-            .appendingPathComponent(itemID, isDirectory: true)
-        try? FileManager.default.removeItem(at: bookDir)
+        if let bookDir = Self.bookDirectoryURL(bookID: itemID) {
+            try? FileManager.default.removeItem(at: bookDir)
+        }
         try? store.deleteAudiobookDownload(forBook: itemID)
         forgetBookRetryState(bookID: itemID)
         refreshAudiobookDownloads()
@@ -773,12 +815,21 @@ extension DownloadManager: URLSessionDownloadDelegate {
             localPath = path
         } else {
             // Fallback: infer path from the track ID and a generic extension.
-            localPath = Self.downloadsDirectory()
-                .appendingPathComponent("\(trackID).audio")
-                .path
+            localPath = Self.trackFileURL(trackID: trackID, suffix: nil)?.path ?? ""
         }
 
         let destinationURL = URL(fileURLWithPath: localPath)
+        guard !localPath.isEmpty, Self.isInsideDownloads(destinationURL) else {
+            try? FileManager.default.removeItem(at: location)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.enqueuedTrackIDs.remove(trackID)
+                self.progress.removeValue(forKey: trackID)
+                try? self.store.updateDownload(trackID: trackID, status: .failed, error: "Unsafe download path")
+                self.refreshDownloads()
+            }
+            return
+        }
 
         // Check HTTP status.
         if let http = downloadTask.response as? HTTPURLResponse,
@@ -953,7 +1004,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
             return
         }
 
-        let localPath = Self.bookFilePath(bookID: bookID, ino: ino)
+        guard let localPath = Self.bookFilePath(bookID: bookID, ino: ino) else {
+            try? FileManager.default.removeItem(at: location)
+            Task { @MainActor [weak self] in
+                self?.markBookFileFailed(bookID: bookID, error: "Unsafe download path.")
+            }
+            return
+        }
         let destination = URL(fileURLWithPath: localPath)
         try? FileManager.default.createDirectory(
             at: destination.deletingLastPathComponent(),
