@@ -51,6 +51,9 @@ This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen) for project 
 # Install XcodeGen if needed
 brew install xcodegen
 
+# Fetch VLCKit binaries from VideoLAN (checksum-verified, git-ignored; required before building)
+./scripts/fetch-vlckit.sh
+
 # Generate Xcode project
 xcodegen generate
 
