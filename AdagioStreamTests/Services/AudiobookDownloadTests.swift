@@ -2,6 +2,9 @@ import XCTest
 import GRDB
 @testable import AdagioStream
 
+/// Stored paths must sit under Downloads to count as present/playable (gnm.2).
+private let dl = DownloadManager.downloadsDirectory().path
+
 // Audiobookshelf E3 — offline download + batched progress sync.
 // The smallest checks that fail if the timeline-reconstruction, task-mapping,
 // startOffset math, or offline progress-queue logic break.
@@ -148,8 +151,8 @@ final class AudiobookDownloadTests: XCTestCase {
 
     func testTimelineReconstructionFromManifest() {
         let files = [
-            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0,   duration: 100, localPath: "/x/a.audio"),
-            AudiobookDownloadFile(index: 1, ino: "b", startOffset: 100, duration: 200, localPath: "/x/b.audio"),
+            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0,   duration: 100, localPath: dl + "/a.audio"),
+            AudiobookDownloadFile(index: 1, ino: "b", startOffset: 100, duration: 200, localPath: dl + "/b.audio"),
         ]
         let chapters = [AudiobookChapter(id: "book#0", bookId: "book", title: "Ch1", start: 0, end: 150)]
         let record = AudiobookDownloadRecord(
@@ -164,7 +167,7 @@ final class AudiobookDownloadTests: XCTestCase {
         XCTAssertEqual(located?.file.index, 1)
         XCTAssertEqual(located?.fileOffset ?? -1, 20, accuracy: 0.001)
         // contentPath is the LOCAL file path.
-        XCTAssertEqual(located?.file.contentPath, "/x/b.audio")
+        XCTAssertEqual(located?.file.contentPath, dl + "/b.audio")
         // Chapter mapping survives the round-trip.
         XCTAssertEqual(tl.chapter(at: 10)?.title, "Ch1")
     }
@@ -172,7 +175,7 @@ final class AudiobookDownloadTests: XCTestCase {
     func testTimelineSkipsFilesWithoutLocalPath() {
         // A half-downloaded book only exposes present files.
         let files = [
-            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0, duration: 100, localPath: "/x/a.audio"),
+            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0, duration: 100, localPath: dl + "/a.audio"),
             AudiobookDownloadFile(index: 1, ino: "b", startOffset: 100, duration: 200, localPath: nil),
         ]
         let record = AudiobookDownloadRecord(
@@ -187,7 +190,7 @@ final class AudiobookDownloadTests: XCTestCase {
     func testStoreRoundTripPreservesManifest() throws {
         let store = try makeInMemoryNavidromeStore()
         let files = [
-            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0, duration: 100, localPath: "/x/a.audio"),
+            AudiobookDownloadFile(index: 0, ino: "a", startOffset: 0, duration: 100, localPath: dl + "/a.audio"),
             AudiobookDownloadFile(index: 1, ino: "b", startOffset: 100, duration: 200),
         ]
         let chapters = [AudiobookChapter(id: "b#0", bookId: "b", title: "C", start: 0, end: 50)]
@@ -426,7 +429,7 @@ final class PodcastEpisodeDownloadTests: XCTestCase {
             episodeID: ep.id, episodeTitle: ep.title,
             coverPath: nil, audioFile: ep.audioFile
         )!
-        record.files[0].localPath = "/x/ep-1.audio"
+        record.files[0].localPath = dl + "/ep-1.audio"
 
         let tl = record.timeline()
         XCTAssertEqual(tl.files.count, 1)
@@ -434,7 +437,7 @@ final class PodcastEpisodeDownloadTests: XCTestCase {
         let located = tl.locate(global: 100)
         XCTAssertEqual(located?.file.index, 0)
         XCTAssertEqual(located?.fileOffset ?? -1, 100, accuracy: 0.001)
-        XCTAssertEqual(located?.file.contentPath, "/x/ep-1.audio")
+        XCTAssertEqual(located?.file.contentPath, dl + "/ep-1.audio")
         XCTAssertNil(tl.chapter(at: 100), "episodes carry no chapters")
     }
 

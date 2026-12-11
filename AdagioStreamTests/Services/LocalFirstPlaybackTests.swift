@@ -21,7 +21,9 @@ final class LocalFirstPlaybackTests: XCTestCase {
     /// resolved URL should be a `file://` URL pointing to the local file.
     func testResolvePlaybackURL_localFileReturned_whenDownloadCompleted() throws {
         // Create a real temporary file so FileManager.fileExists returns true.
-        let tmpDir = FileManager.default.temporaryDirectory
+        // Stored paths must live under Downloads (gnm.2 containment check).
+        let tmpDir = DownloadManager.downloadsDirectory()
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let localFile = tmpDir.appendingPathComponent("test-track-\(UUID().uuidString).mp3")
         FileManager.default.createFile(atPath: localFile.path, contents: Data("fake audio".utf8))
         defer { try? FileManager.default.removeItem(at: localFile) }

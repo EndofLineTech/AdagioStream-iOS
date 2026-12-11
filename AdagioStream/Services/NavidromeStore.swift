@@ -584,7 +584,7 @@ extension NavidromeStore {
         if let record = try audiobookDownload(forBook: bookId) {
             for file in record.files {
                 if let path = file.localPath {
-                    try? FileManager.default.removeItem(atPath: path)
+                    DownloadManager.removeStoredFile(atPath: path)   // gnm.2: containment-checked
                 }
             }
         }
@@ -684,7 +684,7 @@ extension NavidromeStore {
         let records = try allDownloads()
         for record in records {
             if let path = record.localPath {
-                try? FileManager.default.removeItem(atPath: path)
+                DownloadManager.removeStoredFile(atPath: path)   // gnm.2: containment-checked
             }
         }
         try writer.write { db in

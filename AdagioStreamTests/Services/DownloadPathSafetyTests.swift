@@ -5,6 +5,7 @@ import XCTest
 final class DownloadPathSafetyTests: XCTestCase {
 
     private let hostile = ["../x", "a/../../b", "..", ".", "", "/abs", "a/b", "a\\b", "x\0y", "%2e%2e"]
+    private let unusual = ["tr:1", "a+b=c", "has space", "%2e%2e%2f"]
 
     func testSafePathComponentRejectsTraversal() {
         for id in hostile {
@@ -20,10 +21,8 @@ final class DownloadPathSafetyTests: XCTestCase {
         }
     }
 
-    func testTrackFileURLRejectsHostileIDs() {
-        for id in hostile {
-            XCTAssertNil(DownloadManager.trackFileURL(trackID: id, suffix: "mp3"), "\(id.debugDescription)")
-        }
+    func testTrackFileURLRefusesOnlyEmptyID() {
+        XCTAssertNil(DownloadManager.trackFileURL(trackID: "", suffix: "mp3"))
     }
 
     func testTrackFileURLValidMatchesLegacyPath() {
@@ -40,12 +39,10 @@ final class DownloadPathSafetyTests: XCTestCase {
         XCTAssertEqual(DownloadManager.trackFileURL(trackID: "t", suffix: nil)?.lastPathComponent, "t.audio")
     }
 
-    func testBookPathsRejectHostileIDs() {
-        for id in hostile {
-            XCTAssertNil(DownloadManager.bookDirectoryURL(bookID: id), "book \(id.debugDescription)")
-            XCTAssertNil(DownloadManager.bookFilePath(bookID: id, ino: "123"), "book \(id.debugDescription)")
-            XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: id), "ino \(id.debugDescription)")
-        }
+    func testBookPathsRefuseOnlyEmptyIDs() {
+        XCTAssertNil(DownloadManager.bookDirectoryURL(bookID: ""))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "", ino: "123"))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: ""))
     }
 
     func testBookFilePathValidMatchesLegacyPath() {
@@ -70,6 +67,141 @@ final class DownloadPathSafetyTests: XCTestCase {
         for id in hostile {
             let p = DownloadManager.resumeDataURL(forTrackID: id).standardizedFileURL.path
             XCTAssertTrue(p.hasPrefix(dir + "/"), "\(id.debugDescription) -> \(p)")
+        }
+    }
+
+    // MARK: round 2: deterministic mapping, guarded deletes, music/book routing
+
+    func testSafeFileNameLegacyIdentityAndHashing() {
+        XCTAssertEqual(DownloadManager.safeFileName("ep#s#e"), "ep#s#e")
+        XCTAssertNil(DownloadManager.safeFileName(""))
+        for id in hostile.filter({ !$0.isEmpty }) + unusual {
+            let n = DownloadManager.safeFileName(id)
+            XCTAssertNotNil(n, id)
+            XCTAssertEqual(n, DownloadManager.safeFileName(id), "deterministic")
+            XCTAssertNotNil(DownloadManager.safePathComponent(n!), "\(id) -> \(n!)")
+        }
+        XCTAssertNotEqual(DownloadManager.safeFileName("a:b"), DownloadManager.safeFileName("a+b"))
+    }
+
+    func testUnusualTrackIDsMapInsideDownloads() {
+        for id in hostile.filter({ !$0.isEmpty }) + unusual {
+            let url = DownloadManager.trackFileURL(trackID: id, suffix: "mp3")
+            XCTAssertNotNil(url, id)
+            XCTAssertTrue(DownloadManager.isInsideDownloads(url!), id)
+            XCTAssertEqual(url!.deletingLastPathComponent().standardizedFileURL.path,
+                           DownloadManager.downloadsDirectory().standardizedFileURL.path, id)
+            XCTAssertNotNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: id), id)
+            XCTAssertNotNil(DownloadManager.bookDirectoryURL(bookID: id), id)
+        }
+        XCTAssertNil(DownloadManager.trackFileURL(trackID: "", suffix: "mp3"))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: ""))
+    }
+
+    func testResumeDataURLDistinctForDistinctUnusualIDs() {
+        XCTAssertNotEqual(DownloadManager.resumeDataURL(forTrackID: "a:b"),
+                          DownloadManager.resumeDataURL(forTrackID: "a+b"))
+        XCTAssertEqual(DownloadManager.resumeDataURL(forTrackID: "trk-1").lastPathComponent, "trk-1.resumedata")
+    }
+
+    func testHashSignInRoundTripsThroughFileURL() {
+        let dir = DownloadManager.bookDirectoryURL(bookID: "ep#s#e")!
+        XCTAssertEqual(URL(fileURLWithPath: dir.path).path, dir.path)
+        XCTAssertTrue(dir.path.hasSuffix("/abs/ep#s#e"))
+        let p = DownloadManager.bookFilePath(bookID: "ep#s#e", ino: "i#1")!
+        XCTAssertEqual(URL(fileURLWithPath: p).path, p)
+        XCTAssertTrue(p.hasSuffix("/abs/ep#s#e/i#1.audio"))
+        XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: p)))
+    }
+
+    func testPercentDecodedTraversalInoIsMappedSafely() {
+        let desc = DownloadManager.bookTaskDescription(bookID: "li_ok", ino: "../../x")
+        let parsed = DownloadManager.parseBookTaskDescription(desc)!
+        XCTAssertEqual(parsed.ino, "../../x")
+        let p = DownloadManager.bookFilePath(bookID: parsed.bookID, ino: parsed.ino)!
+        XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: p)))
+        let raw = DownloadManager.parseBookTaskDescription("abs#li_ok#%2e%2e%2f")!
+        XCTAssertEqual(raw.ino, "../")
+        XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: DownloadManager.bookFilePath(bookID: raw.bookID, ino: raw.ino)!)))
+    }
+
+    func testMusicTrackIDLookingLikeBookNeverParsesAsBook() {
+        for id in ["abs#li_victim#123", "abs#x#y#z", "plain"] {
+            let desc = DownloadManager.musicTaskDescription(trackID: id)
+            XCTAssertNil(DownloadManager.parseBookTaskDescription(desc), id)
+            XCTAssertEqual(DownloadManager.trackID(fromTaskDescription: desc), id)
+        }
+        // Legacy raw descriptions still resolve to themselves.
+        XCTAssertEqual(DownloadManager.trackID(fromTaskDescription: "trk-1"), "trk-1")
+    }
+
+    func testRemoveStoredFileSkipsOutsidePath() throws {
+        let victim = FileManager.default.temporaryDirectory.appendingPathComponent("victim-\(UUID().uuidString)")
+        try Data("x".utf8).write(to: victim)
+        defer { try? FileManager.default.removeItem(at: victim) }
+        XCTAssertFalse(DownloadManager.removeStoredFile(atPath: victim.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path))
+        let dl = DownloadManager.downloadsDirectory()
+        XCTAssertFalse(DownloadManager.removeStoredFile(atPath: dl.appendingPathComponent("../victim").path))
+    }
+
+    func testStoreDeletesSkipUnsafeStoredPaths() throws {
+        let store = try makeInMemoryNavidromeStore()
+        let victim = FileManager.default.temporaryDirectory.appendingPathComponent("victim-\(UUID().uuidString)")
+        try Data("x".utf8).write(to: victim)
+        defer { try? FileManager.default.removeItem(at: victim) }
+        let now = 1_700_000_000
+        try store.upsert(download: DownloadRecord(id: "t", status: .completed, localPath: victim.path,
+                                                  resumeOffset: 0, error: nil, createdAt: now, updatedAt: now))
+        try store.deleteAllDownloads()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path), "deleteAllDownloads")
+
+        let rec = AudiobookDownloadRecord(
+            id: "b", title: "B", author: nil, coverPath: nil, duration: 1, status: .completed,
+            files: [AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: 1, localPath: victim.path)],
+            chapters: [], error: nil, createdAt: now, updatedAt: now)
+        try store.upsert(audiobookDownload: rec)
+        XCTAssertFalse(rec.allFilesPresent, "unsafe path must not count as present")
+        XCTAssertTrue(rec.timeline().files.isEmpty, "unsafe path excluded from timeline")
+        try store.deleteAudiobookDownload(forBook: "b")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path), "deleteAudiobookDownload")
+    }
+
+    @MainActor
+    func testLocalFileURLTreatsUnsafeStoredPathAsNotDownloaded() throws {
+        let store = try makeInMemoryNavidromeStore()
+        let manager = DownloadManager(store: store)
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("loc-\(UUID().uuidString)")
+        try Data("x".utf8).write(to: f)
+        defer { try? FileManager.default.removeItem(at: f) }
+        try store.upsert(download: DownloadRecord(id: "t", status: .completed, localPath: f.path,
+                                                  resumeOffset: 0, error: nil, createdAt: 1, updatedAt: 1))
+        XCTAssertNil(manager.localFileURL(forTrackID: "t"))
+    }
+
+    @MainActor
+    func testEmptyIDRefusalWritesFailedRowWithError() throws {
+        let store = try makeInMemoryNavidromeStore()
+        let manager = DownloadManager(store: store)
+        let api = NavidromeAPI(host: URL(string: "http://navidrome.example.com")!, username: "a", password: "b")
+        manager.download(track: Track(id: "", albumId: "a", artistId: "b", title: "t", updatedAt: 0), via: api)
+        let row = try store.download(forTrackID: "")
+        XCTAssertEqual(row?.status, .failed)
+        XCTAssertNil(row?.localPath)
+        XCTAssertNotNil(row?.error)
+    }
+
+    @MainActor
+    func testUnusualIDDownloadsToSafeStoredPath() throws {
+        let store = try makeInMemoryNavidromeStore()
+        let manager = DownloadManager(store: store)
+        let api = NavidromeAPI(host: URL(string: "http://navidrome.example.com")!, username: "a", password: "b")
+        for id in unusual {
+            manager.download(track: Track(id: id, albumId: "a", artistId: "b", title: "t", updatedAt: 0), via: api)
+            let row = try XCTUnwrap(store.download(forTrackID: id), id)
+            XCTAssertNotEqual(row.status, .failed, id)
+            XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: try XCTUnwrap(row.localPath))), id)
+            manager.deleteDownload(trackID: id)
         }
     }
 }
