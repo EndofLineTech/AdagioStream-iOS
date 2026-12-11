@@ -136,7 +136,7 @@ copies during the 2026-07-08 redundancy remediation (`beads_mobilemusic-t96`):
 
 ## Dependencies
 
-- **[VLCKitSPM](https://github.com/tylerjonesio/vlckit-spm)** v3.6.0 — LibVLC-based audio playback (see [ADR 0002](docs/adr/0002-vlckitspm-single-vendor-dependency.md))
+- **[VLCKit](https://code.videolan.org/videolan/VLCKit)** (MobileVLCKit 3.7.5 on iOS, TVVLCKit 3.7.4 on tvOS) — LibVLC-based audio playback, fetched from VideoLAN at build time by `scripts/fetch-vlckit.sh` into the local `Packages/VLCKitSPM` package (see [ADR 0006](docs/adr/0006-fetch-official-vlckit-binaries-at-build-time.md))
 - **[GRDB.swift](https://github.com/groue/GRDB.swift)** v6.29.3 — SQLite persistence for the Navidrome library and download index
 
 No third-party analytics, crash reporting, or advertising SDKs.

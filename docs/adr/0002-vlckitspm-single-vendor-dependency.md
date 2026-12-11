@@ -1,6 +1,6 @@
 # ADR 0002: VLCKitSPM as a single-vendor media engine dependency
 
-**Status:** Accepted
+**Status:** Superseded by ADR-0006
 
 ---
 

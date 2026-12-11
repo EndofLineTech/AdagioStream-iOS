@@ -13,9 +13,10 @@ ADR-NNNN".
 | ADR | Title | Status |
 |-----|-------|--------|
 | [0001](0001-app-owned-avaudioengine-vlc-amem-pipeline.md) | App-owned AVAudioEngine with libvlc amem PCM callbacks | Accepted |
-| [0002](0002-vlckitspm-single-vendor-dependency.md) | VLCKitSPM as a single-vendor media engine dependency | Accepted |
+| [0002](0002-vlckitspm-single-vendor-dependency.md) | VLCKitSPM as a single-vendor media engine dependency | Superseded by ADR-0006 |
 | [0003](0003-carplay-no-auto-resume-on-reconnect.md) | CarPlay disconnect/reconnect does not auto-resume playback | Accepted |
 | [0004](0004-gapless-playback-design-and-deferral.md) | Gapless Playback — Design and Deferral Finding | Proposed |
+| [0006](0006-fetch-official-vlckit-binaries-at-build-time.md) | Fetch official VLCKit binaries at build time | Accepted |
 
 ## Template
 

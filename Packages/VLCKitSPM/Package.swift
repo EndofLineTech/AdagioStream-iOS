@@ -7,9 +7,12 @@ import PackageDescription
 // The xcframeworks are NOT committed (one exceeds GitHub's 100MB limit): run
 // scripts/fetch-vlckit.sh, which downloads them from download.videolan.org,
 // verifies pinned SHA256s, and extracts into Frameworks/ (git-ignored).
-// Versions and pins live only in that script.
-if !FileManager.default.fileExists(atPath: Context.packageDirectory + "/Frameworks/.stamp") {
-    fatalError("VLCKit binaries missing: run scripts/fetch-vlckit.sh from the repo root, then resolve packages again.")
+// Pins live only in that script.
+// Must equal STAMP_VERSION in scripts/fetch-vlckit.sh; bump both together.
+let VLCKIT_STAMP = "ios-3.7.5 tvos-3.7.4"
+let stampPath = Context.packageDirectory + "/Frameworks/.stamp"
+if (try? String(contentsOfFile: stampPath, encoding: .utf8)) != VLCKIT_STAMP {
+    fatalError("VLCKit binaries missing or stale (want \(VLCKIT_STAMP)): run scripts/fetch-vlckit.sh from the repo root, then resolve packages again.")
 }
 
 let package = Package(
