@@ -426,6 +426,7 @@
 		5007C81620324434051842F8 /* AdagioStartupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdagioStartupView.swift; sourceTree = "<group>"; };
 		50B9071883F9E42202D03D07 /* CarPlayTemplateManager+Podcasts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CarPlayTemplateManager+Podcasts.swift"; sourceTree = "<group>"; };
 		51A157C3F8D594E8C2BC7BB8 /* AudioPlayerService+Queue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioPlayerService+Queue.swift"; sourceTree = "<group>"; };
+		55A21B96CBA43A86F740B562 /* VLCKitSPM */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VLCKitSPM; path = Packages/VLCKitSPM; sourceTree = SOURCE_ROOT; };
 		5B01D06453BA69E1FEA46DBC /* M3UExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M3UExporter.swift; sourceTree = "<group>"; };
 		5BA6BA55D8B2218DA3C7CE2D /* DataDeletionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDeletionService.swift; sourceTree = "<group>"; };
 		5CFCCBCFDD95C526D43C1208 /* MockURLProtocolHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockURLProtocolHandler.swift; sourceTree = "<group>"; };
@@ -833,9 +834,18 @@
 				C7BB60840AEC2DE630CE1B02 /* AdagioStream */,
 				EF6ABC42198BCC5CDD12AE39 /* AdagioStream-tvOS */,
 				3DC32907FEBD360A10C72847 /* AdagioStreamTests */,
+				9539EF87EC75B264CBC1550F /* Packages */,
 				13A7B37CDDCF294F9B52B3D0 /* ShareExtension */,
 				37BE24923E1012894F65BC0D /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		9539EF87EC75B264CBC1550F /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				55A21B96CBA43A86F740B562 /* VLCKitSPM */,
+			);
+			path = Packages;
 			sourceTree = "<group>";
 		};
 		98EB142BA3F8BF5E15169E69 /* ViewModels */ = {
@@ -1242,7 +1252,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				E0592D2EA69D4FFD74B1A09F /* XCRemoteSwiftPackageReference "GRDB.swift" */,
-				5CDF012D765C20060EADB0A1 /* XCRemoteSwiftPackageReference "vlckit-spm" */,
+				96527C16AF45023DCC936BF1 /* XCLocalSwiftPackageReference "Packages/VLCKitSPM" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 37BE24923E1012894F65BC0D /* Products */;
@@ -1646,7 +1656,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1677,7 +1687,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1775,7 +1785,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -1805,7 +1815,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -1833,7 +1843,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -1855,7 +1865,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 231;
+				CURRENT_PROJECT_VERSION = 232;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2002,15 +2012,14 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		5CDF012D765C20060EADB0A1 /* XCRemoteSwiftPackageReference "vlckit-spm" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/tylerjonesio/vlckit-spm";
-			requirement = {
-				kind = exactVersion;
-				version = 3.6.0;
-			};
+/* Begin XCLocalSwiftPackageReference section */
+		96527C16AF45023DCC936BF1 /* XCLocalSwiftPackageReference "Packages/VLCKitSPM" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/VLCKitSPM;
 		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
 		E0592D2EA69D4FFD74B1A09F /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/groue/GRDB.swift";
@@ -2024,7 +2033,6 @@
 /* Begin XCSwiftPackageProductDependency section */
 		30FF9E502BE3A16ABFA545D6 /* VLCKitSPM */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 5CDF012D765C20060EADB0A1 /* XCRemoteSwiftPackageReference "vlckit-spm" */;
 			productName = VLCKitSPM;
 		};
 		4A8EA6B740258F38380CBFB8 /* GRDB */ = {
@@ -2039,7 +2047,6 @@
 		};
 		A2C1D663671325413C47B768 /* VLCKitSPM */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 5CDF012D765C20060EADB0A1 /* XCRemoteSwiftPackageReference "vlckit-spm" */;
 			productName = VLCKitSPM;
 		};
 		C26E87BB8880AF7EA78D20BE /* GRDB */ = {

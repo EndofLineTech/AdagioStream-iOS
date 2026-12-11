@@ -20,3 +20,6 @@ build/
 .beads-credential-key
 .beads/proxieddb/
 .claude/
+
+# VLCKit binaries fetched by scripts/fetch-vlckit.sh (too large for git)
+Packages/VLCKitSPM/Frameworks/
