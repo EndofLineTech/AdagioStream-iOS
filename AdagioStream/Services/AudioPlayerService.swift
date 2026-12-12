@@ -1213,6 +1213,21 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     // MARK: - State Sync
 
+    static let neverPlayedMessage = "This stream couldn't be played."
+
+    /// j41: halt a source that stopped/ended without ever playing audio and
+    /// tell the user, instead of silence or a silent auto-advance.
+    private func failNeverPlayed() {
+        log.log("VLC \(vlcStateName(mediaPlayer.state)) without ever playing audio — halting, no advance (j41)", category: .vlcState)
+        isActiveSession = false
+        stateTimer?.invalidate()
+        stateTimer = nil
+        endBufferingBackgroundTask()
+        isPlaying = false
+        isBuffering = false
+        error = Self.neverPlayedMessage
+    }
+
     internal func syncState() {
         guard isActiveSession else { return }
 
@@ -1245,6 +1260,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         let audioDecoded = mediaPlayer.media?.statistics.decodedAudio ?? 0
         let awaitingInitialBuffer = streamStartTime != nil && audioDecoded == 0
             && !isPlayingBufferedFile
+        // j41: nothing was ever heard from this source.  VLC can reach .playing
+        // and then .ended/.stopped at time 0 with no audio output (an MP4 with
+        // moov at the end on a server without Range support decodes 0–1 blocks,
+        // so decodedAudio alone isn't a reliable signal; played buffers are).
+        let neverPlayedAudio = (mediaPlayer.media?.statistics.playedAudioBuffers ?? 0) == 0
+            && mediaPlayer.time.intValue == 0
 
         // Track data flow for the silent-dropout watchdog.
         if hasDataFlow || vlcIsPlaying {
@@ -1346,7 +1367,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isPlaying = false
                 isBuffering = false
             case .stopped:
-                if currentChannel != nil {
+                if currentChannel == nil, playbackSource != nil, neverPlayedAudio,
+                   (mediaPlayer.media?.statistics.readBytes ?? 0) > 0 {
+                    // j41: library track / audiobook got data but never played.
+                    failNeverPlayed()
+                } else if currentChannel != nil {
                     isPlaying = false
                     if isActiveSession {
                         let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
@@ -1375,6 +1400,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                             isActiveSession = false
                             stateTimer?.invalidate()
                             stateTimer = nil
+                            if neverPlayedAudio { error = Self.neverPlayedMessage }
                         }
                     } else {
                         isBuffering = false
@@ -1414,6 +1440,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         timeShiftBuffer.cancelAndCleanup()
                         play(channel: channel, userInitiated: false)
                     }
+                } else if currentChannel == nil, neverPlayedAudio {
+                    // j41: library track / audiobook "ended" without ever
+                    // playing — report it instead of silently skipping ahead.
+                    failNeverPlayed()
                 } else if audiobookSession != nil {
                     // Audiobookshelf E2: a book file finished — chain to the next
                     // file on the global timeline, or close the session at end.
@@ -1431,8 +1461,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // Runaway-advance guard: we call advance() ONLY on
                     // .ended (genuine track completion), never on .error or
                     // .stopped.  If a track fails to start, VLC will report
-                    // .stopped or .error — those branches set an error
-                    // message and leave the queue halted.  See the advance()
+                    // .stopped or .error — those branches leave the queue
+                    // halted (with an error message when nothing ever played,
+                    // j41).  An .ended with no audio played is caught by the
+                    // never-played branch above.  See the advance()
                     // doc-comment for the full guard rationale.
                     //
                     // 65x.1: Natural end-of-track counts as sufficient play;
