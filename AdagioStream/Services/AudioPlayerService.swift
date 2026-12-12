@@ -1304,9 +1304,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isBuffering = false
             error = nil
             endBufferingBackgroundTask()
-        } else if awaitingInitialBuffer && (vlcIsPlaying || hasDataFlow) {
+        } else if awaitingInitialBuffer && (vlcIsPlaying || hasDataFlow)
+                    && vlcState != .stopped && vlcState != .ended && vlcState != .error {
             // VLC engine is running but no audio decoded yet — still filling
             // the network-caching buffer.  Keep showing buffering state.
+            // j41: never for a terminal state — VLC 3 keeps the last stats
+            // snapshot after the input ends, so a slow (>~1 s) download still
+            // reports inputBitrate > 0 and this branch would spin forever.
+            // (A 0-byte stop has 0 bitrate, so the probe path never came here.)
             wasAwaitingInitialBuffer = true
             isBuffering = true
             isPlaying = false
@@ -1440,9 +1445,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         timeShiftBuffer.cancelAndCleanup()
                         play(channel: channel, userInitiated: false)
                     }
-                } else if currentChannel == nil, neverPlayedAudio {
-                    // j41: library track / audiobook "ended" without ever
-                    // playing — report it instead of silently skipping ahead.
+                } else if neverPlayedAudio {
+                    // j41: a source "ended" without ever playing — report it
+                    // instead of silently skipping ahead (or, for radio, going
+                    // quiet with nothing on screen).
                     failNeverPlayed()
                 } else if audiobookSession != nil {
                     // Audiobookshelf E2: a book file finished — chain to the next
