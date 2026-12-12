@@ -75,6 +75,26 @@ enum ProviderFormValidation {
     /// RTMP/MMS, not just HTTP/HTTPS) and it rejected a bad scheme silently.
     static let manualEntryAllowedSchemes: Set<String> = ["http", "https", "rtsp", "rtmp", "mms"]
 
+    /// Stream-URL scheme gate for URLs arriving from outside the forms (Share Extension).
+    static func isAllowedStreamURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return manualEntryAllowedSchemes.contains(scheme)
+    }
+
+    /// Pops the head of the Share Extension queue and validates it. The head is
+    /// always consumed, even when malformed or rejected, so one bad entry can't
+    /// block every later share.
+    static func consumeSharedURL(
+        from pending: [[String: String]]
+    ) -> (remaining: [[String: String]], entry: (name: String, url: URL)?) {
+        guard let first = pending.first else { return (pending, nil) }
+        let remaining = Array(pending.dropFirst())
+        guard let urlString = first["url"],
+              let url = URL(string: urlString),
+              isAllowedStreamURL(url) else { return (remaining, nil) }
+        return (remaining, (first["name"] ?? url.host ?? url.absoluteString, url))
+    }
+
     struct ManualEntryResult: Equatable {
         var name: String?
         var url: String?

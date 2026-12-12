@@ -21,6 +21,11 @@ public struct DataExportService {
         public let username: String?
     }
 
+    /// M3U URLs often embed credentials; the export has no importer, so redact them.
+    static func exportableM3UURL(_ url: URL) -> String {
+        DebugLogger.redactCredentials(url.absoluteString)
+    }
+
     @MainActor
     public static func exportAll(providerManager: ProviderManager, persistence: PersistenceService) async -> ExportedData {
         let providers = providerManager.providers.map { provider -> ExportedProvider in
@@ -30,7 +35,7 @@ public struct DataExportService {
                     name: provider.name,
                     type: "M3U",
                     isEnabled: provider.isEnabled,
-                    serverURL: url.absoluteString,
+                    serverURL: exportableM3UURL(url),
                     username: nil
                 )
             case .xtreamCodes(let host, let username, _):

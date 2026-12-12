@@ -108,4 +108,84 @@ final class DebugLoggerTests: XCTestCase {
         logger.clearLogs()
         logger.isEnabled = wasEnabled
     }
+
+    // beads_mobilemusic-gnm.3: Xtream path credentials without /live/.
+    func testRedactsXtreamBarePathCredentials() {
+        let r = DebugLogger.redactCredentials("url=http://tv.example.com:8080/alice/sesame/12345.ts ok")
+        XCTAssertFalse(r.contains("alice"))
+        XCTAssertFalse(r.contains("sesame"))
+        XCTAssertTrue(r.contains("tv.example.com:8080"))
+        XCTAssertTrue(r.contains("12345.ts"))
+        let noExt = DebugLogger.redactCredentials("http://tv.example.com/alice/sesame/12345")
+        XCTAssertFalse(noExt.contains("alice"))
+        XCTAssertFalse(noExt.contains("sesame"))
+    }
+
+    func testRedactsXtreamMovieAndSeriesPathCredentials() {
+        for kind in ["movie", "series"] {
+            let r = DebugLogger.redactCredentials("http://tv.example.com:8080/\(kind)/alice/sesame/99.mkv")
+            XCTAssertFalse(r.contains("alice"), kind)
+            XCTAssertFalse(r.contains("sesame"), kind)
+            XCTAssertTrue(r.contains("/\(kind)/"), kind)
+            XCTAssertTrue(r.contains("99.mkv"), kind)
+        }
+    }
+
+    func testRedactsNonHTTPUserinfo() {
+        let r = DebugLogger.redactCredentials("rtsp://alice:hunter2@cam.example/stream")
+        XCTAssertFalse(r.contains("alice"))
+        XCTAssertFalse(r.contains("hunter2"))
+    }
+
+    func testLogCriticalRedactsCredentials() throws {
+        DebugLogger.shared.logCritical("crash url=http://h.example/alice/sesame/77.ts?token=JWTSECRET marker-gnm3")
+        let text = try String(contentsOf: DebugLogger.shared.logFileURL, encoding: .utf8)
+        let line = try XCTUnwrap(text.split(separator: "\n").last { $0.contains("marker-gnm3") })
+        XCTAssertFalse(line.contains("alice"))
+        XCTAssertFalse(line.contains("sesame"))
+        XCTAssertFalse(line.contains("JWTSECRET"))
+    }
+
+    // MARK: - gnm.3 fix round
+
+    func testRedactionIsLinearOnLongRuns() {
+        let base64ish = String(repeating: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo", count: 2_300) // ~80k
+        for input in [String(repeating: "a", count: 50_000), base64ish] {
+            let start = Date()
+            _ = DebugLogger.redactCredentials(input)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "\(input.count) chars")
+        }
+    }
+
+    func testQueryParamsAreCaseInsensitiveAndCoverNewNames() {
+        let r = DebugLogger.redactCredentials(
+            "https://h/x?USERNAME=alice&Password=sesame&API_KEY=k1&apikey=k2&auth=k3&access_token=k4&X-Plex-Token=k5&T=k6&S=k7")
+        for secret in ["alice", "sesame", "k1", "k2", "k3", "k4", "k5", "k6", "k7"] {
+            XCTAssertFalse(r.contains(secret), secret)
+        }
+        XCTAssertTrue(r.contains("https://h/x"))
+    }
+
+    func testBarePathRedactsBeforeFragmentAndListDelimiters() {
+        for input in ["http://h/alice/sesame/12345.ts#frag",
+                      "urls=[http://h/alice/sesame/1,http://h/alice/sesame/2]",
+                      "a;http://h/alice/sesame/3;b", "<http://h/alice/sesame/4>"] {
+            let r = DebugLogger.redactCredentials(input)
+            XCTAssertFalse(r.contains("alice"), input)
+            XCTAssertFalse(r.contains("sesame"), input)
+        }
+    }
+
+    func testPercentEncodedParamsAreRedacted() {
+        let r = DebugLogger.redactCredentials("https://h/x%3Fusername%3Dalice%26password%3Dsesame and user%3Dbob%26pass%3Dpw2")
+        for secret in ["alice", "sesame", "bob", "pw2"] {
+            XCTAssertFalse(r.contains(secret), secret)
+        }
+    }
+
+    /// Documents accepted over-redaction: any host/a/b/<digits> path is masked.
+    func testBarePathOverRedactionIsAccepted() {
+        let r = DebugLogger.redactCredentials("https://abs.example/api/items/42")
+        XCTAssertEqual(r, "https://abs.example/***/***/42")
+    }
 }

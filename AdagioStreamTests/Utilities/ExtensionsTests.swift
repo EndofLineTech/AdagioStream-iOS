@@ -86,7 +86,22 @@ final class ExtensionsTests: XCTestCase {
 
     func testRedactedForLogRedactsXtreamPathCredentials() {
         let url = URL(string: "http://example.com/live/alice/sesame/123.ts")!
-        XCTAssertEqual(url.redactedForLog, "http://example.com/live/***/***/123.ts")
+        XCTAssertEqual(url.redactedForLog, "http://***/live/***/***/123.ts")
+    }
+
+    func testRedactedForLogRedactsBareAndMoviePathCredentials() {
+        for s in ["http://h.example:8080/alice/sesame/123.ts", "http://h.example:8080/movie/alice/sesame/123.mkv"] {
+            let r = URL(string: s)!.redactedForLog
+            XCTAssertFalse(r.contains("alice"), s)
+            XCTAssertFalse(r.contains("sesame"), s)
+            XCTAssertTrue(r.contains("h.example:8080"), s)
+        }
+    }
+
+    func testRedactedForLogRedactsUserinfo() {
+        let r = URL(string: "https://bob:hunter2@h.example/x.mp3")!.redactedForLog
+        XCTAssertFalse(r.contains("bob"))
+        XCTAssertFalse(r.contains("hunter2"))
     }
 
     func testRedactedForLogRedactsXtreamQueryCredentials() {
