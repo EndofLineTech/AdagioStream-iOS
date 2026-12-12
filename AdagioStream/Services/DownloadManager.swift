@@ -174,14 +174,14 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// or nil if it can't be proven to be inside. gnm.5: new rows store a path relative
     /// to Downloads (survives a container-UUID change on restore/reinstall); legacy rows
     /// hold an absolute path, which is rebased onto the current Downloads dir when it
-    /// contains a `/Downloads/` segment. Every stored-path reader/writer goes through here;
+    /// contains a `/Downloads/` segment (the last one). Every stored-path reader/writer goes through here;
     /// the containment check runs on the final, standardized result so `../` can't escape.
     nonisolated static func resolveStoredPath(_ stored: String) -> URL? {
         guard !stored.isEmpty else { return nil }
         var relative = stored
         if stored.hasPrefix("/") {
             if isInsideDownloads(URL(fileURLWithPath: stored)) { return URL(fileURLWithPath: stored).standardizedFileURL }
-            guard let r = stored.range(of: "/Downloads/") else { return nil }
+            guard let r = stored.range(of: "/Downloads/", options: .backwards) else { return nil }
             relative = String(stored[r.upperBound...])
         }
         let url = downloadsDirectory().appendingPathComponent(relative).standardizedFileURL
@@ -208,6 +208,10 @@ public final class DownloadManager: NSObject, ObservableObject {
     @discardableResult
     nonisolated static func removeStoredFile(atPath path: String) -> Bool {
         guard let url = resolveStoredPath(path) else { return false }
+        // A stored path names a file; a hostile row like "abs" must not wipe a directory.
+        // Book directories are removed via bookDirectoryURL, not here.
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { return false }
         try? FileManager.default.removeItem(at: url)
         return true
     }
@@ -752,7 +756,7 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Records that one book file finished downloading: stamps its `localPath`
     /// in the manifest and, when every file is present, flips the book to
     /// `.completed`. Called from the shared download delegate.
-    fileprivate func markBookFileComplete(bookID: String, ino: String, localPath: String) {
+    func markBookFileComplete(bookID: String, ino: String, localPath: String) {
         guard var record = try? store.audiobookDownload(forBook: bookID) else { return }
         if let idx = record.files.firstIndex(where: { $0.ino == ino }) {
             record.files[idx].localPath = localPath

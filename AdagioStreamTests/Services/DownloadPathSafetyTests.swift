@@ -196,11 +196,18 @@ final class DownloadPathSafetyTests: XCTestCase {
         let store = try makeInMemoryNavidromeStore()
         let manager = DownloadManager(store: store)
         let api = NavidromeAPI(host: URL(string: "http://navidrome.example.com")!, username: "a", password: "b")
-        for id in unusual {
+        for id in unusual + ["ep#show#1"] {
             manager.download(track: Track(id: id, albumId: "a", artistId: "b", title: "t", updatedAt: 0), via: api)
             let row = try XCTUnwrap(store.download(forTrackID: id), id)
             XCTAssertNotEqual(row.status, .failed, id)
-            XCTAssertNotNil(DownloadManager.resolveStoredPath(try XCTUnwrap(row.localPath)), id)   // gnm.5: stored relative
+            let stored = try XCTUnwrap(row.localPath, id)
+            let resolved = try XCTUnwrap(DownloadManager.resolveStoredPath(stored), id)
+            let root = DownloadManager.downloadsDirectory().standardizedFileURL.path + "/"
+            XCTAssertFalse(stored.hasPrefix("/"), "stored must be relative: \(stored)")   // gnm.5
+            XCTAssertFalse(stored.contains(".."), id)
+            XCTAssertEqual(stored, String(resolved.path.dropFirst(root.count)), id)
+            let name = try XCTUnwrap(DownloadManager.safeFileName(id))
+            XCTAssertEqual(stored, "\(name).audio", id)   // hashed ids pin to x-<hex>.audio
             manager.deleteDownload(trackID: id)
         }
     }

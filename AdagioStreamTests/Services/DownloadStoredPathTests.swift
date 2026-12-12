@@ -59,6 +59,7 @@ final class DownloadStoredPathTests: XCTestCase {
             "../victim", "a/../../victim", "..", "", ".",
             "/etc/passwd", "/private/var/mobile/Downloads/../../etc/passwd",
             dl.path + "/../victim",
+            "/abs/x.audio", "/Downloads/", "/Downloads/.",
         ]
         for path in hostile {
             XCTAssertNil(DownloadManager.resolveStoredPath(path), "must reject \(path.debugDescription)")
@@ -81,6 +82,39 @@ final class DownloadStoredPathTests: XCTestCase {
         XCTAssertTrue(DownloadManager.removeStoredFile(atPath: oldContainer + "/Downloads/gnm5-legacy.bin"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
         XCTAssertFalse(DownloadManager.removeStoredFile(atPath: oldContainer + "/Downloads/../x"))
+    }
+
+    func testLegacyRebaseUsesLastDownloadsSegment() {
+        let url = DownloadManager.resolveStoredPath("/var/x/Downloads/y/Downloads/abs/b/1.audio")
+        XCTAssertEqual(url?.path, dl.appendingPathComponent("abs/b/1.audio").standardizedFileURL.path)
+    }
+
+    func testRemoveStoredFileNeverRemovesADirectory() throws {
+        let f = try makeDownloadFile("abs/gnm5dir/1.audio", bytes: 2)
+        let dir = f.deletingLastPathComponent()
+        for hostile in ["abs/gnm5dir", "abs", oldContainer + "/Downloads/abs/gnm5dir"] {
+            XCTAssertFalse(DownloadManager.removeStoredFile(atPath: hostile), hostile)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f.path), hostile)
+        }
+        // Book-directory removal path is unaffected (it goes via bookDirectoryURL).
+        let bookDir = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: "gnm5dir"))
+        XCTAssertEqual(bookDir.standardizedFileURL.path, dir.standardizedFileURL.path)
+        try FileManager.default.removeItem(at: bookDir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.path))
+    }
+
+    @MainActor
+    func testMarkBookFileCompleteStoresRelativeManifestPath() throws {
+        let store = try makeInMemoryNavidromeStore()
+        let manager = DownloadManager(store: store)
+        let file = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: 10)
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(
+            id: "gnm5mark", title: "T", status: .downloading, files: [file], chapters: [], createdAt: 1, updatedAt: 1))
+        // Same composition the URLSession delegate uses (DownloadManager ~1111).
+        let dest = URL(fileURLWithPath: try XCTUnwrap(DownloadManager.bookFilePath(bookID: "gnm5mark", ino: "1")))
+        manager.markBookFileComplete(bookID: "gnm5mark", ino: "1", localPath: DownloadManager.storedPath(for: dest) ?? dest.path)
+        let saved = try XCTUnwrap(store.audiobookDownload(forBook: "gnm5mark"))
+        XCTAssertEqual(saved.files[0].localPath, "abs/gnm5mark/1.audio")
     }
 
     // MARK: guarded size reads (item 1)
@@ -158,7 +192,7 @@ final class DownloadStoredPathTests: XCTestCase {
         XCTAssertEqual(rows[0].error, "Invalid track ID")
         XCTAssertNil(rows[0].localPath)
         XCTAssertTrue(manager.downloads.filter { $0.status == .completed }.isEmpty)
-        XCTAssertFalse(minimalTrack(from: rows[0]).title.isEmpty)
+        XCTAssertEqual(minimalTrack(from: rows[0]).title, "Unknown Track")
     }
 
     @MainActor
