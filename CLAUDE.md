@@ -12,6 +12,7 @@ bd bootstrap
 bd import
 bd hooks install
 git config beads.role maintainer
+./scripts/fetch-vlckit.sh   # downloads + SHA256-verifies VLCKit from VideoLAN into Packages/VLCKitSPM/Frameworks (git-ignored); required before xcodegen/build — re-run in every new clone or worktree
 ```
 
 This creates the local Dolt database and loads issues from the git-tracked `.beads/issues.jsonl`.
