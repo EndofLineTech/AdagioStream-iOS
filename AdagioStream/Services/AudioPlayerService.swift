@@ -58,7 +58,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public let timeShiftBuffer = TimeShiftBufferService.shared
     public let sxmService = SXMMetadataService.shared
 
-    internal var mediaPlayer = VLCMediaPlayer()
+    internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
     private var sxmCancellable: AnyCancellable?
     private var espnCancellable: AnyCancellable?
     internal var stateTimer: Timer?
@@ -405,11 +405,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// read in VLC's stream thread can block the join for >10 s, triggering
     /// the iOS 0x8BADF00D watchdog kill.
     ///
-    /// - Parameter options: VLC instance-level options (e.g. `--network-caching=8000`).
+    /// - Parameter options: extra VLC instance-level options (e.g. `--network-caching=8000`);
+    ///   `VLCPlayerOptions.audioOnly` is always prepended.
     ///   Caching options MUST be set here — VLCKit's per-media `addOptions` uses
     ///   `libvlc_media_add_option` which silently rejects `network-caching` and
     ///   `live-caching` as "unsafe" options.  Instance-level options are always trusted.
-    internal func retirePlayer(options: [String]? = nil) {
+    internal func retirePlayer(options: [String] = []) {
         let old = mediaPlayer
         // Detach the media input *before* stop().  stop() synchronously
         // drains VLC's input/decoder threads; if the input thread is sitting
@@ -421,11 +422,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         timed("retirePlayer: old.delegate=nil") { old.delegate = nil }
         timed("retirePlayer: old.stop()") { old.stop() }
         timed("retirePlayer: new VLCMediaPlayer") {
-            if let options {
-                mediaPlayer = VLCMediaPlayer(options: options)
-            } else {
-                mediaPlayer = VLCMediaPlayer()
-            }
+            mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make(options))
         }
         mediaPlayer.delegate = self
         // Release on a background thread so pthread_join can't block main.
