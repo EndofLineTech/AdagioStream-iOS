@@ -200,7 +200,7 @@ final class DownloadPathSafetyTests: XCTestCase {
             manager.download(track: Track(id: id, albumId: "a", artistId: "b", title: "t", updatedAt: 0), via: api)
             let row = try XCTUnwrap(store.download(forTrackID: id), id)
             XCTAssertNotEqual(row.status, .failed, id)
-            XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: try XCTUnwrap(row.localPath))), id)
+            XCTAssertNotNil(DownloadManager.resolveStoredPath(try XCTUnwrap(row.localPath)), id)   // gnm.5: stored relative
             manager.deleteDownload(trackID: id)
         }
     }
