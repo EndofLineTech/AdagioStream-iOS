@@ -3,6 +3,9 @@ name: Tests
 on:
   push:
     branches: [main, dev]
+    # Board/docs-only pushes don't need a macOS runner. Not on pull_request:
+    # main's branch protection requires "XCTest Suite", so a skipped PR run would block merge.
+    paths-ignore: ['.beads/**', '**/*.md', 'docs/**']
   pull_request:
     branches: [main, dev]
 
@@ -10,6 +13,7 @@ jobs:
   unit-tests:
     name: XCTest Suite
     runs-on: macos-26
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -31,12 +35,29 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Pick iOS simulator
+        run: |
+          # Prefer an available iPhone 17 Pro, else any available iPhone, else create one
+          # on the newest iOS runtime. Don't hardcode a name: iPhone 16 Pro is absent on
+          # macos-26, and 17 Pro vanished mid-day on image 20261207.0551.1 (xcodebuild exit 70).
+          read -r UDID NAME <<<"$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]] as $d
+            | ([$d[] | select(.name == "iPhone 17 Pro")] + [$d[] | select(.name | startswith("iPhone"))])[0]
+            // empty | "\(.udid) \(.name)"')" || true
+          if [ -z "${UDID:-}" ]; then
+            read -r RT DT <<<"$(xcrun simctl list runtimes available -j | jq -r '
+              [.runtimes[] | select(.platform == "iOS")] | sort_by(.version | split(".") | map(tonumber)) | last // empty
+              | "\(.identifier) \((.supportedDeviceTypes | map(select(.name == "iPhone 17 Pro")) + map(select(.productFamily == "iPhone")))[0].identifier // "")"')" || true
+            [ -n "${RT:-}" ] && [ -n "${DT:-}" ] || { echo "::error::No iPhone simulator available and no iOS runtime/iPhone device type to create one"; exit 1; }
+            UDID=$(xcrun simctl create "CI iPhone" "$DT" "$RT"); NAME="CI iPhone (created: $DT on $RT)"
+          fi
+          echo "Chosen simulator: $NAME ($UDID)"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         run: |
-          # Destination: iPhone 17 Pro is present on the macos-26 runner image.
-          # (iPhone 16 Pro is NOT available on macos-26 — do not revert to it.)
           xcodebuild test \
             -scheme AdagioStream \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            -destination "id=$SIM_UDID" \
             -only-testing:AdagioStreamTests \
             CODE_SIGNING_ALLOWED=NO
