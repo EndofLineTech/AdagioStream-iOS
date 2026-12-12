@@ -24,7 +24,7 @@ public struct AudiobookDownloadFile: Codable, Equatable {
     public var ino: String
     public var startOffset: Double
     public var duration: Double
-    /// Absolute on-disk path once the file has finished downloading; `nil` while pending.
+    /// Path relative to Downloads (legacy rows: absolute) once the file has finished downloading; `nil` while pending.
     public var localPath: String?
 
     public init(index: Int, ino: String, startOffset: Double, duration: Double, localPath: String? = nil) {
@@ -37,9 +37,8 @@ public struct AudiobookDownloadFile: Codable, Equatable {
 
     /// True when the file has a local path AND that file exists on disk.
     public var isPresent: Bool {
-        guard let localPath,
-              DownloadManager.isInsideDownloads(URL(fileURLWithPath: localPath)) else { return false }
-        return FileManager.default.fileExists(atPath: localPath)
+        guard let localPath, let url = DownloadManager.resolveStoredPath(localPath) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 }
 
@@ -246,12 +245,12 @@ extension AudiobookDownloadRecord {
     public func timeline() -> AudiobookTimeline {
         let tlFiles = files.compactMap { f -> AudiobookTimeline.File? in
             guard let path = f.localPath,
-                  DownloadManager.isInsideDownloads(URL(fileURLWithPath: path)) else { return nil }
+                  let url = DownloadManager.resolveStoredPath(path) else { return nil }
             return AudiobookTimeline.File(
                 index: f.index,
                 startOffset: f.startOffset,
                 duration: f.duration,
-                contentPath: path
+                contentPath: url.path
             )
         }
         return AudiobookTimeline(files: tlFiles, chapters: chapters)

@@ -170,12 +170,49 @@ public final class DownloadManager: NSObject, ObservableObject {
         return "x-" + SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Removes a DB-stored file path only when it lies inside Downloads. Rows written
+    /// Resolves a DB-stored `localPath` to a file URL inside the CURRENT Downloads dir,
+    /// or nil if it can't be proven to be inside. gnm.5: new rows store a path relative
+    /// to Downloads (survives a container-UUID change on restore/reinstall); legacy rows
+    /// hold an absolute path, which is rebased onto the current Downloads dir when it
+    /// contains a `/Downloads/` segment (the last one). Every stored-path reader/writer goes through here;
+    /// the containment check runs on the final, standardized result so `../` can't escape.
+    nonisolated static func resolveStoredPath(_ stored: String) -> URL? {
+        guard !stored.isEmpty else { return nil }
+        var relative = stored
+        if stored.hasPrefix("/") {
+            if isInsideDownloads(URL(fileURLWithPath: stored)) { return URL(fileURLWithPath: stored).standardizedFileURL }
+            guard let r = stored.range(of: "/Downloads/", options: .backwards) else { return nil }
+            relative = String(stored[r.upperBound...])
+        }
+        let url = downloadsDirectory().appendingPathComponent(relative).standardizedFileURL
+        return isInsideDownloads(url) ? url : nil
+    }
+
+    /// The form persisted in `localPath`: `url` relative to Downloads, or nil if outside it.
+    nonisolated static func storedPath(for url: URL) -> String? {
+        guard isInsideDownloads(url) else { return nil }
+        let root = downloadsDirectory().standardizedFileURL.path
+        return String(url.standardizedFileURL.path.dropFirst(root.count + 1))
+    }
+
+    /// Size in bytes of a stored file, only if it resolves inside Downloads.
+    nonisolated static func storedFileSize(atPath stored: String) -> Int64? {
+        guard let url = resolveStoredPath(stored),
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
+        else { return nil }
+        return size
+    }
+
+    /// Removes a DB-stored file path only when it resolves inside Downloads. Rows written
     /// by pre-231 builds may hold hostile paths; every stored-path removal goes here.
     @discardableResult
     nonisolated static func removeStoredFile(atPath path: String) -> Bool {
-        guard isInsideDownloads(URL(fileURLWithPath: path)) else { return false }
-        try? FileManager.default.removeItem(atPath: path)
+        guard let url = resolveStoredPath(path) else { return false }
+        // A stored path names a file; a hostile row like "abs" must not wipe a directory.
+        // Book directories are removed via bookDirectoryURL, not here.
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { return false }
+        try? FileManager.default.removeItem(at: url)
         return true
     }
 
@@ -288,7 +325,7 @@ public final class DownloadManager: NSObject, ObservableObject {
             refreshDownloads()
             return
         }
-        let localPath = localURL.path
+        let localPath = Self.storedPath(for: localURL) ?? localURL.lastPathComponent
 
         let record = DownloadRecord(
             id: trackID,
@@ -366,10 +403,10 @@ public final class DownloadManager: NSObject, ObservableObject {
         guard let record = try? store.download(forTrackID: trackID),
               record.status == .completed,
               let path = record.localPath,
-              Self.isInsideDownloads(URL(fileURLWithPath: path)),   // gnm.2: unsafe stored path == not downloaded
-              FileManager.default.fileExists(atPath: path)
+              let url = Self.resolveStoredPath(path),   // gnm.2/gnm.5: unsafe stored path == not downloaded
+              FileManager.default.fileExists(atPath: url.path)
         else { return nil }
-        return URL(fileURLWithPath: path)
+        return url
     }
 
     /// Returns `true` when a completed, on-disk download exists for the track.
@@ -719,7 +756,7 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Records that one book file finished downloading: stamps its `localPath`
     /// in the manifest and, when every file is present, flips the book to
     /// `.completed`. Called from the shared download delegate.
-    fileprivate func markBookFileComplete(bookID: String, ino: String, localPath: String) {
+    func markBookFileComplete(bookID: String, ino: String, localPath: String) {
         guard var record = try? store.audiobookDownload(forBook: bookID) else { return }
         if let idx = record.files.firstIndex(where: { $0.ino == ino }) {
             record.files[idx].localPath = localPath
@@ -851,17 +888,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
         // Derive the destination path from the DB record (contains the
         // correct extension from the original Track.suffix).
-        let localPath: String
-        if let record = try? NavidromeStore.shared.download(forTrackID: trackID),
-           let path = record.localPath {
-            localPath = path
-        } else {
-            // Fallback: infer path from the track ID and a generic extension.
-            localPath = Self.trackFileURL(trackID: trackID, suffix: nil)?.path ?? ""
-        }
-
-        let destinationURL = URL(fileURLWithPath: localPath)
-        guard !localPath.isEmpty, Self.isInsideDownloads(destinationURL) else {
+        let stored: String? = (try? NavidromeStore.shared.download(forTrackID: trackID))?.localPath
+            ?? Self.trackFileURL(trackID: trackID, suffix: nil).flatMap(Self.storedPath(for:))
+        guard let destinationURL = stored.flatMap(Self.resolveStoredPath),
+              let localPath = Self.storedPath(for: destinationURL) else {
             try? FileManager.default.removeItem(at: location)
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -914,12 +944,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
         let attrs: [FileAttributeKey: Any] = [
             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
         ]
-        try? FileManager.default.setAttributes(attrs, ofItemAtPath: localPath)
+        try? FileManager.default.setAttributes(attrs, ofItemAtPath: destinationURL.path)
 
         // File size for resumeOffset / storage accounting.
-        let fileSize = (try? FileManager.default.attributesOfItem(
-            atPath: localPath
-        ))?[.size] as? Int ?? 0
+        let fileSize = Int(Self.storedFileSize(atPath: localPath) ?? 0)
 
         // Clear any stale resume data since the download succeeded.
         Self.clearResumeData(forTrackID: trackID)
@@ -1084,7 +1112,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         )
 
         Task { @MainActor [weak self] in
-            self?.markBookFileComplete(bookID: bookID, ino: ino, localPath: localPath)
+            self?.markBookFileComplete(bookID: bookID, ino: ino, localPath: Self.storedPath(for: destination) ?? localPath)
         }
     }
 

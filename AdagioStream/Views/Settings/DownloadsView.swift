@@ -236,7 +236,7 @@ public func minimalTrack(from record: DownloadRecord) -> Track {
         id: record.id,
         albumId: "",
         artistId: "",
-        title: record.id,  // track ID as placeholder title — displayed until the cache refreshes
+        title: record.id.isEmpty ? "Unknown Track" : record.id,  // placeholder until the cache refreshes
         updatedAt: record.updatedAt
     )
 }
@@ -255,8 +255,7 @@ private struct DownloadedTrackRow: View {
 
     private var fileSizeText: String? {
         guard let path = record.localPath,
-              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int64, size > 0
+              let size = DownloadManager.storedFileSize(atPath: path), size > 0
         else { return nil }
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useKB, .useMB]

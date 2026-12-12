@@ -671,9 +671,7 @@ extension NavidromeStore {
         let records = try downloads(withStatus: .completed)
         return records.reduce(Int64(0)) { total, record in
             guard let path = record.localPath else { return total }
-            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-            let size = attrs?[.size] as? Int64 ?? 0
-            return total + size
+            return total + (DownloadManager.storedFileSize(atPath: path) ?? 0)   // gnm.5: containment-checked
         }
     }
 
