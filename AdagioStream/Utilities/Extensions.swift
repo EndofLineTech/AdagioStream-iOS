@@ -76,38 +76,11 @@ extension String {
 // MARK: - URL
 
 extension URL {
-    /// Returns a redacted version of this URL safe for logging.
-    /// Strips Xtream Codes credentials from both path
-    /// (`/live/user/pass/`) and query parameters, plus Subsonic's
-    /// `u`/`p`/`t`/`s` auth query params — one helper covers both
-    /// credential schemes (beads_mobilemusic-t96.6).
+    /// Returns a redacted version of this URL safe for logging. Delegates to
+    /// `DebugLogger.redactCredentials` so every log path shares one redactor
+    /// (beads_mobilemusic-gnm.3).
     public var redactedForLog: String {
-        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false) else {
-            return "***"
-        }
-
-        // Redact path credentials: /live/user/pass/id.ext → /live/***/***/id.ext
-        if let path = components.path.range(of: #"^/live/[^/]+/[^/]+/"#, options: .regularExpression) {
-            let remainder = components.path[path.upperBound...]
-            components.path = "/live/***/***/\(remainder)"
-        }
-
-        // Redact hostname for Xtream Codes API paths
-        if components.path.contains(Constants.XtreamCodes.apiPath) {
-            components.host = "***"
-        }
-
-        // Redact query params (Xtream: username/password; Subsonic: u/p/t/s;
-        // Audiobookshelf: token — a live JWT access token on stream/cover URLs)
-        let redactedParamNames: Set<String> = ["username", "password", "u", "p", "t", "s", "token"]
-        components.queryItems = components.queryItems?.map { item in
-            if redactedParamNames.contains(item.name) {
-                return URLQueryItem(name: item.name, value: "***")
-            }
-            return item
-        }
-
-        return components.string ?? "***"
+        DebugLogger.redactCredentials(absoluteString)
     }
 
     /// Builds an Xtream Codes API URL with the given action and optional

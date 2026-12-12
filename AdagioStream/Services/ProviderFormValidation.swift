@@ -75,6 +75,12 @@ enum ProviderFormValidation {
     /// RTMP/MMS, not just HTTP/HTTPS) and it rejected a bad scheme silently.
     static let manualEntryAllowedSchemes: Set<String> = ["http", "https", "rtsp", "rtmp", "mms"]
 
+    /// Stream-URL scheme gate for URLs arriving from outside the forms (Share Extension).
+    static func isAllowedStreamURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return manualEntryAllowedSchemes.contains(scheme)
+    }
+
     struct ManualEntryResult: Equatable {
         var name: String?
         var url: String?

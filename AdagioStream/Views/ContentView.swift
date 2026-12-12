@@ -170,6 +170,8 @@ struct ContentView: View {
             defaults.set(remaining, forKey: Constants.AppGroup.pendingSharedURLsKey)
         }
 
+        // gnm.3: same stream-scheme allowlist as manual entry; drop ftp/smb/file/javascript.
+        guard ProviderFormValidation.isAllowedStreamURL(url) else { return }
         sharedURLEntry = SharedURLEntry(name: name, url: url)
     }
 

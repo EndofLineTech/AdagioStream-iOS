@@ -151,4 +151,17 @@ final class ProviderFormValidationTests: XCTestCase {
     func testIsValidURLRejectsEmptyString() {
         XCTAssertFalse(ProviderFormValidation.isValidURL("", allowedSchemes: ["http", "https"]))
     }
+
+    // beads_mobilemusic-gnm.3: shared URLs go through the same stream-scheme allowlist.
+    func testSharedURLRejectsNonStreamSchemes() {
+        for s in ["ftp://h/x.mp3", "smb://h/share/x.mp3", "file:///etc/passwd", "javascript:alert(1)"] {
+            XCTAssertFalse(ProviderFormValidation.isAllowedStreamURL(URL(string: s)!), s)
+        }
+    }
+
+    func testSharedURLAcceptsStreamSchemes() {
+        for s in ["http://h/x", "https://h/x", "HTTPS://h/x", "rtsp://h/x", "rtmp://h/x", "mms://h/x"] {
+            XCTAssertTrue(ProviderFormValidation.isAllowedStreamURL(URL(string: s)!), s)
+        }
+    }
 }

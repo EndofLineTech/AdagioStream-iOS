@@ -108,4 +108,41 @@ final class DebugLoggerTests: XCTestCase {
         logger.clearLogs()
         logger.isEnabled = wasEnabled
     }
+
+    // beads_mobilemusic-gnm.3: Xtream path credentials without /live/.
+    func testRedactsXtreamBarePathCredentials() {
+        let r = DebugLogger.redactCredentials("url=http://tv.example.com:8080/alice/sesame/12345.ts ok")
+        XCTAssertFalse(r.contains("alice"))
+        XCTAssertFalse(r.contains("sesame"))
+        XCTAssertTrue(r.contains("tv.example.com:8080"))
+        XCTAssertTrue(r.contains("12345.ts"))
+        let noExt = DebugLogger.redactCredentials("http://tv.example.com/alice/sesame/12345")
+        XCTAssertFalse(noExt.contains("alice"))
+        XCTAssertFalse(noExt.contains("sesame"))
+    }
+
+    func testRedactsXtreamMovieAndSeriesPathCredentials() {
+        for kind in ["movie", "series"] {
+            let r = DebugLogger.redactCredentials("http://tv.example.com:8080/\(kind)/alice/sesame/99.mkv")
+            XCTAssertFalse(r.contains("alice"), kind)
+            XCTAssertFalse(r.contains("sesame"), kind)
+            XCTAssertTrue(r.contains("/\(kind)/"), kind)
+            XCTAssertTrue(r.contains("99.mkv"), kind)
+        }
+    }
+
+    func testRedactsNonHTTPUserinfo() {
+        let r = DebugLogger.redactCredentials("rtsp://alice:hunter2@cam.example/stream")
+        XCTAssertFalse(r.contains("alice"))
+        XCTAssertFalse(r.contains("hunter2"))
+    }
+
+    func testLogCriticalRedactsCredentials() throws {
+        DebugLogger.shared.logCritical("crash url=http://h.example/alice/sesame/77.ts?token=JWTSECRET marker-gnm3")
+        let text = try String(contentsOf: DebugLogger.shared.logFileURL, encoding: .utf8)
+        let line = try XCTUnwrap(text.split(separator: "\n").last { $0.contains("marker-gnm3") })
+        XCTAssertFalse(line.contains("alice"))
+        XCTAssertFalse(line.contains("sesame"))
+        XCTAssertFalse(line.contains("JWTSECRET"))
+    }
 }

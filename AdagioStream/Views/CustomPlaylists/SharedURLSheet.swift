@@ -147,7 +147,8 @@ struct SharedURLSheet: View {
     }
 
     private func addEntry() {
-        guard let playlistID = selectedPlaylistID, let groupID = selectedGroupID else { return }
+        guard let playlistID = selectedPlaylistID, let groupID = selectedGroupID,
+              ProviderFormValidation.isAllowedStreamURL(entry.url) else { return }
         let name = entryName.trimmingCharacters(in: .whitespaces)
         let playlistEntry = CustomPlaylistEntry(
             name: name.isEmpty ? entry.url.absoluteString : name,

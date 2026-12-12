@@ -60,7 +60,7 @@ public final class DebugLogger: @unchecked Sendable {
     /// the isEnabled gate — a crash is always worth recording (bd a14).
     public func logCritical(_ message: String) {
         let timestamp = dateFormatter.string(from: Date())
-        let entry = "[\(timestamp)] [FATAL] \(message)\n"
+        let entry = "[\(timestamp)] [FATAL] \(Self.redactCredentials(message))\n"
         queue.sync { [self] in
             rotateIfNeeded()
             appendToFile(entry)
@@ -112,9 +112,9 @@ public final class DebugLogger: @unchecked Sendable {
     /// `s=`, `p=`).
     public static func redactCredentials(_ message: String) -> String {
         var result = message
-        // URL userinfo: https://user:pass@host → https://***@host
+        // URL userinfo: scheme://user:pass@host → scheme://***@host
         result = result.replacingOccurrences(
-            of: #"(https?://)[^/@\s]+@"#,
+            of: #"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@"#,
             with: "$1***@",
             options: .regularExpression
         )
@@ -122,6 +122,19 @@ public final class DebugLogger: @unchecked Sendable {
         result = result.replacingOccurrences(
             of: #"(https?://)([^/\s]+)(/live/)([^/]+)/([^/]+)/"#,
             with: "$1***$3***/***/",
+            options: .regularExpression
+        )
+        // Xtream movie/series: https://host:port/movie/user/pass/id.ext (host kept)
+        result = result.replacingOccurrences(
+            of: #"(https?://[^/\s]+/(?:movie|series)/)[^/\s]+/[^/\s]+/"#,
+            with: "$1***/***/",
+            options: .regularExpression
+        )
+        // Xtream bare path: https://host:port/user/pass/12345[.ext] (host kept).
+        // ponytail: any host/a/b/<digits> shape matches; accepted over-redaction.
+        result = result.replacingOccurrences(
+            of: #"(https?://[^/\s]+/)[^/\s?]+/[^/\s?]+/(\d+(?:\.\w+)?)(?=[\s?"')]|$)"#,
+            with: "$1***/***/$2",
             options: .regularExpression
         )
         // API URLs: https://host:port/player_api.php?username=...&password=...
