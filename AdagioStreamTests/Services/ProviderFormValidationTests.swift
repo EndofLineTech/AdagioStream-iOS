@@ -164,4 +164,22 @@ final class ProviderFormValidationTests: XCTestCase {
             XCTAssertTrue(ProviderFormValidation.isAllowedStreamURL(URL(string: s)!), s)
         }
     }
+
+    func testConsumeSharedURLDropsMalformedHeadSoQueueAdvances() {
+        let pending = [["url": "http://bad url with spaces"], ["name": "Good", "url": "https://h.example/s.m3u8"]]
+        let first = ProviderFormValidation.consumeSharedURL(from: pending)
+        XCTAssertNil(first.entry)
+        XCTAssertEqual(first.remaining.count, 1)
+        let second = ProviderFormValidation.consumeSharedURL(from: first.remaining)
+        XCTAssertEqual(second.entry?.name, "Good")
+        XCTAssertTrue(second.remaining.isEmpty)
+    }
+
+    func testConsumeSharedURLConsumesRejectedSchemeAndMissingURL() {
+        for head in [["url": "file:///etc/passwd"], ["url": "javascript:alert(1)"], ["name": "no url"]] {
+            let r = ProviderFormValidation.consumeSharedURL(from: [head])
+            XCTAssertNil(r.entry)
+            XCTAssertTrue(r.remaining.isEmpty)
+        }
+    }
 }

@@ -155,24 +155,16 @@ struct ContentView: View {
     private func checkForSharedURLs() {
         guard let defaults = UserDefaults(suiteName: Constants.AppGroup.identifier) else { return }
         guard let pending = defaults.array(forKey: Constants.AppGroup.pendingSharedURLsKey) as? [[String: String]],
-              let first = pending.first,
-              let urlString = first["url"],
-              let url = URL(string: urlString) else { return }
+              !pending.isEmpty else { return }
 
-        let name = first["name"] ?? url.host ?? url.absoluteString
-
-        // Remove the consumed entry
-        var remaining = pending
-        remaining.removeFirst()
+        // gnm.3: head is always consumed; same stream-scheme allowlist as manual entry.
+        let (remaining, entry) = ProviderFormValidation.consumeSharedURL(from: pending)
         if remaining.isEmpty {
             defaults.removeObject(forKey: Constants.AppGroup.pendingSharedURLsKey)
         } else {
             defaults.set(remaining, forKey: Constants.AppGroup.pendingSharedURLsKey)
         }
-
-        // gnm.3: same stream-scheme allowlist as manual entry; drop ftp/smb/file/javascript.
-        guard ProviderFormValidation.isAllowedStreamURL(url) else { return }
-        sharedURLEntry = SharedURLEntry(name: name, url: url)
+        if let entry { sharedURLEntry = SharedURLEntry(name: entry.name, url: entry.url) }
     }
 
     /// Cross-fades the splash out as soon as first content is ready, capped at

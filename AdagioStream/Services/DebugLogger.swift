@@ -113,8 +113,10 @@ public final class DebugLogger: @unchecked Sendable {
     public static func redactCredentials(_ message: String) -> String {
         var result = message
         // URL userinfo: scheme://user:pass@host → scheme://***@host
+        // The left boundary keeps this linear: without it every letter in a long
+        // scheme-like run re-scans the run (80k chars took 62s).
         result = result.replacingOccurrences(
-            of: #"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@"#,
+            of: #"(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@"#,
             with: "$1***@",
             options: .regularExpression
         )
@@ -133,7 +135,7 @@ public final class DebugLogger: @unchecked Sendable {
         // Xtream bare path: https://host:port/user/pass/12345[.ext] (host kept).
         // ponytail: any host/a/b/<digits> shape matches; accepted over-redaction.
         result = result.replacingOccurrences(
-            of: #"(https?://[^/\s]+/)[^/\s?]+/[^/\s?]+/(\d+(?:\.\w+)?)(?=[\s?"')]|$)"#,
+            of: #"(https?://[^/\s]+/)[^/\s?]+/[^/\s?]+/(\d+(?:\.\w+)?)(?=[\s?"')#,;\]>]|$)"#,
             with: "$1***/***/$2",
             options: .regularExpression
         )
@@ -143,42 +145,17 @@ public final class DebugLogger: @unchecked Sendable {
             with: "$1***$3",
             options: .regularExpression
         )
-        // Query params: username=...&password=...
+        // Query params, case-insensitive, `=` or percent-encoded `%3D` (covers `user%3Dal%26pass%3Dpw`).
+        // ponytail: encoded form only handles the `=` and `&` shapes; `%253D` (double-encoded) leaks.
         result = result.replacingOccurrences(
-            of: #"username=[^&\s]+"#,
-            with: "username=***",
+            of: #"(?i)(username|password|user|pass|token|api_key|apikey|auth|access_token|x-plex-token)(=|%3D)[^&\s]+"#,
+            with: "$1$2***",
             options: .regularExpression
         )
+        // Single-letter Subsonic params: u= (username), t= (token), s= (salt), p= (legacy password)
         result = result.replacingOccurrences(
-            of: #"password=[^&\s]+"#,
-            with: "password=***",
-            options: .regularExpression
-        )
-        // Subsonic query params: u= (username), t= (token), s= (salt), p= (legacy password)
-        result = result.replacingOccurrences(
-            of: #"(?<=[?&])u=[^&\s]+"#,
-            with: "u=***",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=[?&])t=[^&\s]+"#,
-            with: "t=***",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=[?&])s=[^&\s]+"#,
-            with: "s=***",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=[?&])p=[^&\s]+"#,
-            with: "p=***",
-            options: .regularExpression
-        )
-        // Audiobookshelf query param: token= (JWT access token on stream/cover URLs)
-        result = result.replacingOccurrences(
-            of: #"(?<=[?&])token=[^&\s]+"#,
-            with: "token=***",
+            of: #"(?i)(?<=[?&]|%26|%3F)([utsp])(=|%3D)[^&\s]+"#,
+            with: "$1$2***",
             options: .regularExpression
         )
         return result

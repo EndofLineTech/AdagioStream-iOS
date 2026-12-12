@@ -145,4 +145,47 @@ final class DebugLoggerTests: XCTestCase {
         XCTAssertFalse(line.contains("sesame"))
         XCTAssertFalse(line.contains("JWTSECRET"))
     }
+
+    // MARK: - gnm.3 fix round
+
+    func testRedactionIsLinearOnLongRuns() {
+        let base64ish = String(repeating: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo", count: 2_300) // ~80k
+        for input in [String(repeating: "a", count: 50_000), base64ish] {
+            let start = Date()
+            _ = DebugLogger.redactCredentials(input)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "\(input.count) chars")
+        }
+    }
+
+    func testQueryParamsAreCaseInsensitiveAndCoverNewNames() {
+        let r = DebugLogger.redactCredentials(
+            "https://h/x?USERNAME=alice&Password=sesame&API_KEY=k1&apikey=k2&auth=k3&access_token=k4&X-Plex-Token=k5&T=k6&S=k7")
+        for secret in ["alice", "sesame", "k1", "k2", "k3", "k4", "k5", "k6", "k7"] {
+            XCTAssertFalse(r.contains(secret), secret)
+        }
+        XCTAssertTrue(r.contains("https://h/x"))
+    }
+
+    func testBarePathRedactsBeforeFragmentAndListDelimiters() {
+        for input in ["http://h/alice/sesame/12345.ts#frag",
+                      "urls=[http://h/alice/sesame/1,http://h/alice/sesame/2]",
+                      "a;http://h/alice/sesame/3;b", "<http://h/alice/sesame/4>"] {
+            let r = DebugLogger.redactCredentials(input)
+            XCTAssertFalse(r.contains("alice"), input)
+            XCTAssertFalse(r.contains("sesame"), input)
+        }
+    }
+
+    func testPercentEncodedParamsAreRedacted() {
+        let r = DebugLogger.redactCredentials("https://h/x%3Fusername%3Dalice%26password%3Dsesame and user%3Dbob%26pass%3Dpw2")
+        for secret in ["alice", "sesame", "bob", "pw2"] {
+            XCTAssertFalse(r.contains(secret), secret)
+        }
+    }
+
+    /// Documents accepted over-redaction: any host/a/b/<digits> path is masked.
+    func testBarePathOverRedactionIsAccepted() {
+        let r = DebugLogger.redactCredentials("https://abs.example/api/items/42")
+        XCTAssertEqual(r, "https://abs.example/***/***/42")
+    }
 }

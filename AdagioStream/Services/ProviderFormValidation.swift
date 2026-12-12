@@ -81,6 +81,20 @@ enum ProviderFormValidation {
         return manualEntryAllowedSchemes.contains(scheme)
     }
 
+    /// Pops the head of the Share Extension queue and validates it. The head is
+    /// always consumed, even when malformed or rejected, so one bad entry can't
+    /// block every later share.
+    static func consumeSharedURL(
+        from pending: [[String: String]]
+    ) -> (remaining: [[String: String]], entry: (name: String, url: URL)?) {
+        guard let first = pending.first else { return (pending, nil) }
+        let remaining = Array(pending.dropFirst())
+        guard let urlString = first["url"],
+              let url = URL(string: urlString),
+              isAllowedStreamURL(url) else { return (remaining, nil) }
+        return (remaining, (first["name"] ?? url.host ?? url.absoluteString, url))
+    }
+
     struct ManualEntryResult: Equatable {
         var name: String?
         var url: String?
