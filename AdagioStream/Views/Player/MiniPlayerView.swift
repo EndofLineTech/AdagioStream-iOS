@@ -188,7 +188,7 @@ struct MiniPlayerView: View {
 
             // Stop button
             Button {
-                audioPlayer.stop()
+                audioPlayer.stopFromUser()
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)

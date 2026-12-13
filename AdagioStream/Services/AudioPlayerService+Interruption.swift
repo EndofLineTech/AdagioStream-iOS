@@ -142,10 +142,7 @@ extension AudioPlayerService {
                 self.log.log("Secondary audio hint .end: resuming \(sourceDesc)", category: .interruption)
                 self.interruptedChannel = nil
                 self.interruptedSource = nil
-                let savedAPI = self.interruptedQueueAPI
-                let savedElapsed = self.interruptedElapsedSeconds
-                self.interruptedQueueAPI = nil
-                self.interruptedElapsedSeconds = nil
+                let (savedAPI, savedElapsed, savedContext) = self.takeInterruptedLibraryState()
 
                 switch capturedSource {
                 case .radio(let channel):
@@ -174,7 +171,7 @@ extension AudioPlayerService {
                             self.log.log("Secondary hint library resume: missing API or index OOB — safe no-op", category: .interruption)
                             return
                         }
-                        self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: savedElapsed)
+                        self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: savedElapsed, queueContext: savedContext)
                     }
                 case .audiobook:
                     // uxa.1: unreachable — captureInterruptionSnapshot() never
@@ -254,6 +251,7 @@ extension AudioPlayerService {
                     self.interruptedSource = snapshot.source
                     self.interruptedQueueAPI = snapshot.queueAPI
                     self.interruptedElapsedSeconds = snapshot.elapsedSeconds
+                    self.interruptedQueueContext = snapshot.queueContext
 
                     // Legacy channel field: set for radio so stop()'s engine-
                     // preservation guard fires; nil for library (no time-shift).
@@ -284,6 +282,7 @@ extension AudioPlayerService {
                     let capturedSource = snapshot.source   // captured for fallback closure
                     let capturedAPI = snapshot.queueAPI
                     let capturedElapsed = snapshot.elapsedSeconds
+                    let capturedContext = snapshot.queueContext
                     let fallback = DispatchWorkItem { [weak self] in
                         guard let self, self.isRidingOutInterruption else { return }
                         // Verify we are still in the same interruption context.
@@ -328,6 +327,7 @@ extension AudioPlayerService {
                             self.interruptedSource = capturedSource
                             self.interruptedQueueAPI = capturedAPI
                             self.interruptedElapsedSeconds = capturedElapsed
+                            self.interruptedQueueContext = capturedContext
                             self.log.log("Library interruption exceeded VLC cache — source captured, waiting for .ended", category: .interruption)
                         }
                     }
@@ -525,9 +525,21 @@ extension AudioPlayerService {
                     self.interruptedSource = nil
                     // beads_mobilemusic-lir: capture BEFORE clearing, or the
                     // library restart below always sees nil and no-ops.
-                    let (savedAPI, savedElapsed) = self.takeInterruptedLibraryState()
+                    let (savedAPI, savedElapsed, savedContext) = self.takeInterruptedLibraryState()
 
-                    switch capturedSource {
+                    // beads_mobilemusic-lir (PO): honor iOS's shouldResume for
+                    // radio AND library. Not resuming = finish the teardown the
+                    // fallback's interruption-mode stop() deferred.
+                    guard let plan = AudioPlayerService.longInterruptionResumePlan(
+                        source: capturedSource, api: savedAPI, elapsed: savedElapsed, shouldResume: shouldResume
+                    ) else {
+                        self.log.log("Long interruption ended — not resuming (shouldResume=\(shouldResume))", category: .interruption)
+                        self.timeShiftBuffer.cancelAndCleanup()
+                        self.finishGenuineStopTeardown()
+                        return
+                    }
+
+                    switch plan {
                     case .radio(let channel):
                         // Existing time-shift buffer path — unchanged.
                         let bufferFileURL = self.timeShiftBuffer.stopCapture()
@@ -544,7 +556,7 @@ extension AudioPlayerService {
                             self.reactivateAndPlay(channel: channel, bufferFileURL: bufferFileURL)
                         }
 
-                    case .library(let queue, let index):
+                    case .library(let queue, let index, let api, let elapsed):
                         // d6q.8: library long interruption — VLC was stopped by
                         // the fallback; no time-shift buffer is involved.
                         // Restart the track at the captured index and seek to
@@ -558,19 +570,8 @@ extension AudioPlayerService {
                                 self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
                                 return
                             }
-                            guard let api = savedAPI, index < queue.count else {
-                                self.log.log("Library long-interruption resume: missing API or index OOB — safe no-op", category: .interruption)
-                                return
-                            }
-                            self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: savedElapsed)
+                            self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: elapsed, queueContext: savedContext)
                         }
-
-                    case .audiobook:
-                        // uxa.1: unreachable — captureInterruptionSnapshot() never
-                        // captures an audiobook source, so this fallback (which
-                        // only runs for a snapshot taken at .began) never sees
-                        // one. Exhaustive switch requires the case.
-                        break
                     }
                 }
 
@@ -581,10 +582,10 @@ extension AudioPlayerService {
         }
     }
 
-    /// Returns the captured library API/elapsed and clears both fields.
-    internal func takeInterruptedLibraryState() -> (api: NavidromeAPI?, elapsed: Double?) {
-        defer { interruptedQueueAPI = nil; interruptedElapsedSeconds = nil }
-        return (interruptedQueueAPI, interruptedElapsedSeconds)
+    /// Returns the captured library API/elapsed/queue context and clears them.
+    internal func takeInterruptedLibraryState() -> (api: NavidromeAPI?, elapsed: Double?, context: InterruptionSnapshot.LibraryQueueContext?) {
+        defer { interruptedQueueAPI = nil; interruptedElapsedSeconds = nil; interruptedQueueContext = nil }
+        return (interruptedQueueAPI, interruptedElapsedSeconds, interruptedQueueContext)
     }
 
     private func logAudioSessionSnapshot(_ context: String) {
@@ -652,6 +653,14 @@ extension AudioPlayerService {
         let queueAPI: NavidromeAPI?
         /// VLC elapsed position at capture (seconds ≥ 0), nil if unknown.
         let elapsedSeconds: Double?
+        /// beads_mobilemusic-lir: queue state stop() wipes. Library only.
+        var queueContext: LibraryQueueContext? = nil
+
+        struct LibraryQueueContext: Equatable {
+            let displayArtistName: String?
+            let shuffleOrder: [Int]
+            let shufflePosition: Int
+        }
     }
 
     /// Captures the current playback state into an `InterruptionSnapshot`.
@@ -680,7 +689,11 @@ extension AudioPlayerService {
             if case .library = source { return queueAPI }
             return nil
         }()
-        return InterruptionSnapshot(source: source, queueAPI: api, elapsedSeconds: elapsed)
+        let context: InterruptionSnapshot.LibraryQueueContext? = {
+            guard case .library = source else { return nil }
+            return .init(displayArtistName: queueDisplayArtistName, shuffleOrder: shuffleOrder, shufflePosition: shufflePosition)
+        }()
+        return InterruptionSnapshot(source: source, queueAPI: api, elapsedSeconds: elapsed, queueContext: context)
     }
 
     /// Whether the `.ended` handler's "no captured source" branch should still
@@ -703,6 +716,36 @@ extension AudioPlayerService {
         !vlcAlive && shouldResume
     }
 
+    /// beads_mobilemusic-lir: what a long-interruption `.ended` should resume.
+    enum LongInterruptionResumePlan {
+        case radio(Channel)
+        case library(queue: [Track], index: Int, api: NavidromeAPI, elapsed: Double?)
+    }
+
+    /// Pure decision for the long-interruption `.ended` branch. nil = do not
+    /// resume: the system withheld `.shouldResume` (PO decision, radio AND
+    /// library — same rule as `shouldColdRestartAfterInterruption`), nothing
+    /// was captured, a library snapshot lacks its API / index is out of
+    /// bounds, or the source is an audiobook (own resume path).
+    nonisolated static func longInterruptionResumePlan(
+        source: PlaybackSource?,
+        api: NavidromeAPI?,
+        elapsed: Double?,
+        shouldResume: Bool
+    ) -> LongInterruptionResumePlan? {
+        guard shouldColdRestartAfterInterruption(vlcAlive: false, shouldResume: shouldResume),
+              let source else { return nil }
+        switch source {
+        case .radio(let channel):
+            return .radio(channel)
+        case .library(let queue, let index):
+            guard let api, queue.indices.contains(index) else { return nil }
+            return .library(queue: queue, index: index, api: api, elapsed: elapsed)
+        case .audiobook:
+            return nil
+        }
+    }
+
     /// Reactivates the audio session and cold-restarts a library track, then
     /// seeks to `elapsedSeconds` (if available and > 0) after a brief buffer
     /// delay.
@@ -713,7 +756,8 @@ extension AudioPlayerService {
         inQueue queue: [Track],
         at index: Int,
         via api: NavidromeAPI,
-        seekTo elapsedSeconds: Double?
+        seekTo elapsedSeconds: Double?,
+        queueContext: InterruptionSnapshot.LibraryQueueContext?
     ) {
         let session = AVAudioSession.sharedInstance()
         do {
@@ -733,13 +777,35 @@ extension AudioPlayerService {
         if hasSeek {
             AudioOutput.shared.setMuted(true)
         }
+        // beads_mobilemusic-lir: the fallback's stop() wiped queueAPI/index/
+        // shuffle; without restoring them advance()/next/previous no-op and
+        // playback dies at the end of the resumed track.
+        applyLibraryQueueState(
+            queueCount: queue.count, index: index,
+            displayArtistName: queueContext?.displayArtistName, api: api,
+            shuffleOrder: queueContext?.shuffleOrder ?? [],
+            shufflePosition: queueContext?.shufflePosition ?? 0
+        )
         startLibraryTrack(track, inQueue: queue, at: index, via: api)
+        // S1: startLibraryTrack doesn't bump playbackGeneration, so also check
+        // the resumed track is still current before seeking.
+        // ponytail: re-picking the very same track/index within 1s still gets
+        // seeked; add a per-start token if that ever matters.
+        let generation = playbackGeneration
         // Seek to saved position after VLC has had time to buffer.
         // A 1-second delay is heuristic; VLC needs to parse the media
         // before time-setting is honoured.
         if let elapsed = elapsedSeconds, elapsed > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self else { return }
+                guard self.playbackGeneration == generation,
+                      case .library(_, let currentIndex) = self.playbackSource,
+                      currentIndex == index, self.currentTrack?.id == track.id else {
+                    // Something else started/stopped — never leave it muted.
+                    AudioOutput.shared.setMuted(false)
+                    self.log.log("Library interruption resume: seek skipped — playback changed since restart", category: .interruption)
+                    return
+                }
                 let ms = Int32(exactly: max(0, elapsed * 1000).rounded()) ?? Int32(max(0, elapsed * 1000))
                 self.mediaPlayer.time = VLCTime(int: ms)
                 // Drop any pre-seek samples already sitting in the ring buffer
