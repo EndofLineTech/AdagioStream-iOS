@@ -35,12 +35,16 @@ final class NavidromeViewModelWriteGuardTests: XCTestCase {
         let names = props.sorted().joined(separator: "|")
         let write = try NSRegularExpression(pattern:
             #"(?:\b(?!self\b)\w+[?!]?\.(?:"# + names + #")\s*(?:=(?!=)|\+=|-=|\.(?:append|insert|remove|swapAt|sort|reverse|removeAll)\b))"# +
-            #"|(?:\$\w+\.(?:"# + names + #")\b)|(?:&\s*\w+\.(?:"# + names + #")\b)"#)
+            #"|(?:\$[A-Za-z_]\w*\.(?:"# + names + #")\b)|(?:(?<![&\w)])&\s*\w+\.(?:"# + names + #")\b)"#)
 
         let thisFile = URL(fileURLWithPath: #filePath).standardizedFileURL
         var hits: [String] = []
+        var scanned = 0
         for dir in ["AdagioStream", "AdagioStream-tvOS", "ShareExtension", "AdagioStreamTests"] {
-            for f in swiftFiles(in: dir) where !isVMFile(f) && f.standardizedFileURL != thisFile {
+            let files = swiftFiles(in: dir)
+            XCTAssertFalse(files.isEmpty, "Scan directory '\(dir)' is missing or has no Swift files; update this test's list")
+            for f in files where !isVMFile(f) && f.standardizedFileURL != thisFile {
+                scanned += 1
                 let lines = try String(contentsOf: f, encoding: .utf8).components(separatedBy: "\n")
                 for (i, line) in lines.enumerated() {
                     let code = line.components(separatedBy: "//")[0]
@@ -50,6 +54,7 @@ final class NavidromeViewModelWriteGuardTests: XCTestCase {
                 }
             }
         }
-        XCTAssertTrue(hits.isEmpty, "NavidromeLibraryViewModel state written outside NavidromeLibraryViewModel*.swift. Add a VM method instead:\n" + hits.joined(separator: "\n"))
+        XCTAssertGreaterThan(scanned, 50, "Scanned suspiciously few files (\(scanned)); scan roots are wrong")
+        XCTAssertTrue(hits.isEmpty, "NavidromeLibraryViewModel state written outside NavidromeLibraryViewModel*.swift. Add a VM method instead (if this is a false positive on an unrelated type, rename the property or adjust the regex in this test):\n" + hits.joined(separator: "\n"))
     }
 }
