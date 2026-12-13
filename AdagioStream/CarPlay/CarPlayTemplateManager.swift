@@ -49,6 +49,10 @@ class CarPlayTemplateManager: NSObject {
     private var playbackSourceCancellable: AnyCancellable?
     private var isLoadingCancellable: AnyCancellable?
     private var hydrationCancellable: AnyCancellable?
+    private var playbackErrorCancellable: AnyCancellable?
+    /// evf: the playback-error alert currently up (nil when none) and its message.
+    private var playbackErrorAlert: CPAlertTemplate?
+    private var shownPlaybackError: String?
     private var groupSortCancellables = Set<AnyCancellable>()
     private var rootTemplate: CPListTemplate?
     private var favoritesItem: CPListItem?
@@ -239,7 +243,74 @@ class CarPlayTemplateManager: NSObject {
                 self?.updateRootSections()
             }
 
+        // evf: surface AudioPlayerService.error as an alert. dropFirst skips a
+        // stale error left over from before this CarPlay connection; the
+        // service clears `error` on every play start, which dismisses it.
+        playbackErrorCancellable = audioPlayer.$error
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] error in
+                self?.handlePlaybackError(error)
+            }
+
         scheduleProviderRecoveryCheck(after: 15)
+    }
+
+    // MARK: - Playback Error Alert (evf)
+
+    enum PlaybackErrorAlertAction: Equatable {
+        case none
+        case present(String)
+        case dismiss
+    }
+
+    /// Pure decision for an `error` transition given the alert currently shown.
+    /// Same message → no duplicate; different message → replace; nil → dismiss.
+    nonisolated static func playbackErrorAlertAction(shownError: String?, newError: String?) -> PlaybackErrorAlertAction {
+        guard let newError else { return shownError == nil ? .none : .dismiss }
+        return newError == shownError ? .none : .present(newError)
+    }
+
+    private func handlePlaybackError(_ error: String?) {
+        switch Self.playbackErrorAlertAction(shownError: shownPlaybackError, newError: error) {
+        case .none:
+            return
+        case .dismiss:
+            dismissPlaybackErrorAlert(then: nil)
+        case .present(let message):
+            dismissPlaybackErrorAlert { [weak self] in self?.presentPlaybackErrorAlert(message) }
+        }
+    }
+
+    private func presentPlaybackErrorAlert(_ message: String) {
+        let ok = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.dismissPlaybackErrorAlert(then: nil)
+        }
+        let alert = CPAlertTemplate(titleVariants: [message, "Playback Error"], actions: [ok])
+        playbackErrorAlert = alert
+        shownPlaybackError = message
+        log.log("CarPlay playback error alert: \(message)", category: .carplay)
+        interfaceController.presentTemplate(alert, animated: true) { [weak self] success, _ in
+            // Another modal (e.g. the Music setup hint) may be up; don't wedge state.
+            if !success, self?.playbackErrorAlert === alert {
+                self?.playbackErrorAlert = nil
+                self?.shownPlaybackError = nil
+            }
+        }
+    }
+
+    /// Dismisses our alert only if it's the presented modal (never someone
+    /// else's), then runs `then` once the dismissal has finished.
+    private func dismissPlaybackErrorAlert(then: (() -> Void)?) {
+        let alert = playbackErrorAlert
+        playbackErrorAlert = nil
+        shownPlaybackError = nil
+        guard let alert, interfaceController.presentedTemplate === alert else {
+            then?()
+            return
+        }
+        interfaceController.dismissTemplate(animated: true) { _, _ in then?() }
     }
 
     /// Detect cold-launch provider load failures (XC's three sequential

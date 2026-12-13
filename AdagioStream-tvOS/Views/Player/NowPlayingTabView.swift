@@ -34,6 +34,7 @@ struct NowPlayingTabView: View {
                 Text("\(Self.formatTime(audioPlayer.audiobookGlobalTime)) / \(Self.formatTime(audioPlayer.audiobookDuration ?? 0))")
                     .font(.title3.monospacedDigit())
                     .foregroundStyle(.secondary)
+                errorLine
             }
             .multilineTextAlignment(.center)
 
@@ -87,6 +88,16 @@ struct NowPlayingTabView: View {
         }
     }
 
+    /// evf: playback error (cleared by AudioPlayerService on every play start).
+    @ViewBuilder private var errorLine: some View {
+        if let error = audioPlayer.error {
+            Text(error)
+                .font(.title3)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     static func formatTime(_ seconds: Double) -> String {
         let s = Int(max(0, seconds).rounded())
         let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
@@ -137,6 +148,7 @@ struct NowPlayingTabView: View {
                         .font(.title3)
                         .foregroundStyle(.secondary)
                 }
+                errorLine
             }
             .multilineTextAlignment(.center)
 
