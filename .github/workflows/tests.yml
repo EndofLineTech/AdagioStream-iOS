@@ -3,6 +3,9 @@ name: Tests
 on:
   push:
     branches: [main, dev]
+    # Board/docs-only pushes don't need a macOS runner. Not on pull_request:
+    # main's branch protection requires "XCTest Suite", so a skipped PR run would block merge.
+    paths-ignore: ['.beads/**', '**/*.md', 'docs/**']
   pull_request:
     branches: [main, dev]
 
@@ -10,6 +13,7 @@ jobs:
   unit-tests:
     name: XCTest Suite
     runs-on: macos-26
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -31,12 +35,45 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Pick iOS simulator
+        run: |
+          # Prefer an available iPhone 17 Pro, else any available iPhone, else create one.
+          # Within each tier prefer the runtime matching the Xcode simulator SDK, then the
+          # newest runtime (numeric sort; simctl's list order is arbitrary). Don't hardcode
+          # a name: iPhone 16 Pro is absent on macos-26, and 17 Pro vanished mid-day on
+          # image 20261207.0551.1 (xcodebuild exit 70).
+          # Plain assignments so `bash -e` fails the step if simctl/jq fail.
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          DEVICES=$(xcrun simctl list devices available -j)
+          [ -n "$DEVICES" ] || { echo "::error::simctl list devices failed (empty output)"; exit 1; }
+          # Sort key: [SDK-match first, newest major.minor first].
+          RANK='def ver: map(tonumber)[0:2];
+                def rank($v): [(if $v == ($sdk | split(".") | ver) then 0 else 1 end), ($v | map(-.))];'
+          PICK=$(jq -r --arg sdk "$SDK" "$RANK"'
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $rt
+             | .value[] | {udid, name, rt: $rt, r: rank($rt | split(".iOS-")[1] | split("-") | ver)}]
+            | sort_by(.r) as $d
+            | ([$d[] | select(.name == "iPhone 17 Pro")] + [$d[] | select(.name | startswith("iPhone"))])[0]
+            // empty | [.udid, .rt, .name] | @tsv' <<<"$DEVICES")
+          IFS=$'\t' read -r UDID RT NAME <<<"$PICK"
+          if [ -z "${UDID:-}" ]; then
+            RUNTIMES=$(xcrun simctl list runtimes available -j)
+            [ -n "$RUNTIMES" ] || { echo "::error::simctl list runtimes failed (empty output)"; exit 1; }
+            NEW=$(jq -r --arg sdk "$SDK" "$RANK"'
+              [.runtimes[] | select(.platform == "iOS")] | sort_by(rank(.version | split(".") | ver))[0] // empty
+              | [.identifier, ((.supportedDeviceTypes | map(select(.name == "iPhone 17 Pro")) + map(select(.productFamily == "iPhone")))[0].identifier // "")]
+              | @tsv' <<<"$RUNTIMES")
+            IFS=$'\t' read -r RT DT <<<"$NEW"
+            [ -n "${RT:-}" ] && [ -n "${DT:-}" ] || { echo "::error::No iPhone simulator available and no iOS runtime/iPhone device type to create one"; exit 1; }
+            UDID=$(xcrun simctl create "CI iPhone" "$DT" "$RT"); NAME="CI iPhone (created: $DT)"
+          fi
+          echo "Chosen simulator: $NAME ($UDID) runtime=$RT sdk=iphonesimulator$SDK"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         run: |
-          # Destination: iPhone 17 Pro is present on the macos-26 runner image.
-          # (iPhone 16 Pro is NOT available on macos-26 — do not revert to it.)
           xcodebuild test \
             -scheme AdagioStream \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            -destination "id=$SIM_UDID" \
             -only-testing:AdagioStreamTests \
             CODE_SIGNING_ALLOWED=NO

@@ -3,15 +3,20 @@ name: CodeQL
 on:
   push:
     branches: [main, dev]
+    # Push only; see tests.yml for why pull_request stays unfiltered.
+    paths-ignore: ['.beads/**', '**/*.md', 'docs/**']
   pull_request:
     branches: [main, dev]
   schedule:
     - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   analyze:
     name: Analyze Swift
     runs-on: macos-26
+    # Recent successful runs take 23-31 min.
+    timeout-minutes: 60
     permissions:
       security-events: write
       actions: read
