@@ -55,8 +55,11 @@ public final class SXMMetadataService: ObservableObject {
     var nonMusicSTLIDs: Set<String> = []
 
     /// Last time a poll or feed fetch returned a real displayable track, keyed
-    /// by STL identifier. Shared by both paths; bounds the ad-cut hold.
+    /// by STL identifier. Written by both paths; bounds the poll's ad-cut hold.
     private(set) var lastRealSeen: [String: Date] = [:]
+    /// Written only by the feed. The feed holds its own last row, so its hold
+    /// ages by that row, not by poll refreshes (beads_mobilemusic-fhj).
+    private var feedLastRealSeen: [String: Date] = [:]
 
     /// ponytail: fixed 15-min ceiling — talk ad breaks very rarely run longer,
     /// and idle Perm stretches (Play-by-Play between games) clear after it
@@ -64,8 +67,8 @@ public final class SXMMetadataService: ObservableObject {
     static let adHoldLimit: TimeInterval = 15 * 60
 
     /// Non-music channel whose last real track is recent enough to hold through an ad cut.
-    private func shouldHoldThroughAd(_ identifier: String, now: Date) -> Bool {
-        guard nonMusicSTLIDs.contains(identifier), let seen = lastRealSeen[identifier] else { return false }
+    private func shouldHoldThroughAd(_ identifier: String, now: Date, seen: [String: Date]) -> Bool {
+        guard nonMusicSTLIDs.contains(identifier), let seen = seen[identifier] else { return false }
         return now.timeIntervalSince(seen) < Self.adHoldLimit
     }
 
@@ -398,6 +401,7 @@ public final class SXMMetadataService: ObservableObject {
         source = newSource
         nonMusicSTLIDs = []
         lastRealSeen = [:]
+        feedLastRealSeen = [:]
         log.log("Metadata source changed to \(newSource.rawValue), re-matching channels", category: .sxm)
         // Fall back to pendingResumeChannel so a second toggle before the first
         // re-match lands doesn't drop the channel to resume.
@@ -530,7 +534,8 @@ public final class SXMMetadataService: ObservableObject {
                 if let track = snapshot.tracks[identifier] {
                     newFeedTracks[channelID] = track
                     lastRealSeen[identifier] = now
-                } else if shouldHoldThroughAd(identifier, now: now), let held = feedTracks[channelID] {
+                    feedLastRealSeen[identifier] = now
+                } else if shouldHoldThroughAd(identifier, now: now, seen: feedLastRealSeen), let held = feedTracks[channelID] {
                     newFeedTracks[channelID] = held  // ad cut on a talk channel
                 }
             }
@@ -738,7 +743,7 @@ public final class SXMMetadataService: ObservableObject {
                     log.log("Now playing: \"\(latest.title)\" by \(latest.artistDisplay)", category: .sxm)
                     currentTrack = latest
                 }
-            } else if currentTrack != nil, !shouldHoldThroughAd(deeplink, now: now) {
+            } else if currentTrack != nil, !shouldHoldThroughAd(deeplink, now: now, seen: lastRealSeen) {
                 // Talk channels keep their last segment through ad cuts, up to
                 // adHoldLimit since the last real track (beads_mobilemusic-qz8).
                 log.log("Track cleared (commercial break?)", category: .sxm)
