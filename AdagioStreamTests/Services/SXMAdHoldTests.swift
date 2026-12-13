@@ -146,6 +146,40 @@ final class SXMAdHoldTests: XCTestCase {
         XCTAssertEqual(service.feedTracks, [:])
     }
 
+    /// The poll refreshing lastRealSeen while the list is hidden must not let
+    /// the feed resurrect its own hours-old row (beads_mobilemusic-fhj).
+    func testFeedDoesNotHoldStaleRowRefreshedOnlyByPoll() async {
+        let service = await tuned(nonMusic: true, responses: [[segment("a")], [segment("b")], [segment("c")]])
+        var feeds: [[String: SXMTrack]] = [["andy-id": segment("final score")], [:]]
+        service.feedFetcher = { feeds.removeFirst() }
+        await fetchFeed(service)
+        now += 3600
+        await poll(service)
+        now += 3600
+        await poll(service)
+        await fetchFeed(service)
+        XCTAssertNil(service.feedTracks["c1"])
+    }
+
+    func testFeedHoldsRowWhoseOwnLastSeenIsWithinLimit() async {
+        let service = await tuned(nonMusic: true, responses: [[segment("a")], [segment("b")]])
+        var feeds: [[String: SXMTrack]] = [["andy-id": segment("show")], [:]]
+        service.feedFetcher = { feeds.removeFirst() }
+        await fetchFeed(service)
+        now += SXMMetadataService.adHoldLimit - 60
+        await poll(service)
+        await fetchFeed(service)
+        XCTAssertEqual(service.feedTracks["c1"], segment("show"))
+    }
+
+    func testPollUpdatesLastRealSeenWhileDisplaySuspended() async {
+        let service = await tuned(nonMusic: true, responses: [[segment("a")], [segment("b")]])
+        service.suspendForTimeShift()
+        now += 600
+        await poll(service)
+        XCTAssertEqual(service.lastRealSeen["andy-id"], now)
+    }
+
     // MARK: - Wiring
 
     func testCatalogFetchCapturesNonMusicIDsAndSourceSwitchClears() async {
