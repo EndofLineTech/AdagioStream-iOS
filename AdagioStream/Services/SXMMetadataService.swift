@@ -49,6 +49,11 @@ public final class SXMMetadataService: ObservableObject {
     /// When true, polls continue but currentTrack is driven by showTrack(at:) instead of live data.
     private var isDisplaySuspended = false
 
+    /// STL channel ids classified non-music (talk/comedy/sports/news) from the
+    /// last catalog fetch. Their last segment is held through ad cuts instead of
+    /// clearing (beads_mobilemusic-qz8). Empty for xmplaylist (no such fields).
+    var nonMusicSTLIDs: Set<String> = []
+
     private func session(for source: SXMMetadataSource) -> URLSession {
         source == .stellartunerlog ? APISession.stellartunerlog : APISession.xmplaylist
     }
@@ -234,6 +239,7 @@ public final class SXMMetadataService: ObservableObject {
                 let (data, _) = try await session(for: source).data(from: url)
                 let response = try JSONDecoder().decode(STLChannelListResponse.self, from: data)
                 log.log("Fetched \(response.channels.count) channels from stellartunerlog", category: .sxm)
+                if source == self.source { nonMusicSTLIDs = response.nonMusicIDs }
                 // Dictionary iteration order is nondeterministic — sort so
                 // word-boundary matching always picks the same station.
                 return response.channels.values.sorted { $0.id < $1.id }.map { ($0.name, $0.id) }
@@ -366,6 +372,7 @@ public final class SXMMetadataService: ObservableObject {
         let newSource = SXMMetadataSource.current
         guard newSource != source else { return }
         source = newSource
+        nonMusicSTLIDs = []
         log.log("Metadata source changed to \(newSource.rawValue), re-matching channels", category: .sxm)
         // Fall back to pendingResumeChannel so a second toggle before the first
         // re-match lands doesn't drop the channel to resume.
@@ -496,6 +503,8 @@ public final class SXMMetadataService: ObservableObject {
             for (channelID, identifier) in mapping {
                 if let track = snapshot.tracks[identifier] {
                     newFeedTracks[channelID] = track
+                } else if nonMusicSTLIDs.contains(identifier), let held = feedTracks[channelID] {
+                    newFeedTracks[channelID] = held  // ad cut on a talk channel
                 }
             }
             if feedTracks != newFeedTracks { feedTracks = newFeedTracks }
@@ -663,7 +672,8 @@ public final class SXMMetadataService: ObservableObject {
         trackHistory.first(where: { ($0.startedAt ?? .distantPast) <= date })
     }
 
-    private func fetchCurrentTrack(deeplink: String) {
+    /// Internal for tests (beads_mobilemusic-qz8).
+    func fetchCurrentTrack(deeplink: String) {
         trackTask?.cancel()
         guard let channel = currentChannel else {
             trackTask = nil
@@ -699,7 +709,8 @@ public final class SXMMetadataService: ObservableObject {
                     log.log("Now playing: \"\(latest.title)\" by \(latest.artistDisplay)", category: .sxm)
                     currentTrack = latest
                 }
-            } else if currentTrack != nil {
+            } else if currentTrack != nil, !nonMusicSTLIDs.contains(deeplink) {
+                // Talk channels keep their last segment through ad cuts (beads_mobilemusic-qz8).
                 log.log("Track cleared (commercial break?)", category: .sxm)
                 currentTrack = nil
             }
