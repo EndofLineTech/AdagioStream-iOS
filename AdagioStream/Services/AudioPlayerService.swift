@@ -58,6 +58,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public let timeShiftBuffer = TimeShiftBufferService.shared
     public let sxmService = SXMMetadataService.shared
 
+    /// Placeholder player that exists only so `mediaPlayer` is non-optional.
+    /// It never plays: every play path (radio `startStream`, library
+    /// `startTrackStream`, audiobook `startAudiobookStream`) swaps it out via
+    /// `retirePlayer(options:)` with its caching options before setting media,
+    /// and `playBufferedFile` only runs on a time-shift buffer captured by an
+    /// earlier live stream, which already replaced it. So it carries only the
+    /// audio-only flags and no caching options. Like every creation site, it
+    /// goes through `VLCPlayerOptions.make` (guarded by VLCPlayerOptionsTests).
     internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
     private var sxmCancellable: AnyCancellable?
     private var espnCancellable: AnyCancellable?
@@ -550,13 +558,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         stateTimer?.invalidate()
         endBufferingBackgroundTask()
 
-        // Destroy the old VLCMediaPlayer entirely and create a fresh one.
         // Stop the current player so Xtream Codes' per-account connection
         // limit isn't hit when the new stream opens.  Don't replace the
-        // VLCMediaPlayer here — startStream() will call retirePlayer(options:)
-        // with the correct caching args.  Creating an intermediate player
-        // without options poisons VLCKit's shared VLCLibrary instance,
-        // causing all subsequent players to lose their caching settings.
+        // VLCMediaPlayer here — startStream() replaces it via
+        // retirePlayer(options:) with the caching args after the debounce;
+        // an intermediate player here would just be thrown away.
         let hadActiveMedia = mediaPlayer.media != nil || isActiveSession
         let otherPlayingBeforeStop = AVAudioSession.sharedInstance().isOtherAudioPlaying
         log.log("play() entry: otherAudio=\(otherPlayingBeforeStop), hadActiveMedia=\(hadActiveMedia)", category: .audioSession)
@@ -764,9 +770,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             // cellular drives.  Tried --ipv4-timeout / --ipv6-timeout in
             // build 144 and they crashed the libvlc instance init
             // (libvlc_media_player_new with NULL p_libvlc) — those options
-            // are not recognized by this MobileVLCKit's bundled libvlc,
-            // and passing them poisons VLCLibrary so the next player creation
-            // segfaults.  Steady-state socket reads can NOT be bounded via
+            // are not recognized by this MobileVLCKit's bundled libvlc, and
+            // an unrecognized instance option fails libvlc_new, so creating
+            // the player crashes.  Steady-state socket reads can NOT be bounded via
             // libvlc options anyway; the data-flow stale watchdog in
             // syncState() is the only mechanism for that.
             "--http-reconnect",
