@@ -34,7 +34,10 @@ extension AudioPlayerService {
         let artist = currentTrackArtistName ?? ""
         let artwork = currentTrackArtwork
         let isLive = false
-        // Rate: 1.0 while playing or buffering (iOS interpolates); 0.0 when paused.
+        // Rate: 1.0 only while audio is actually playing (iOS interpolates);
+        // 0.0 when paused or buffering, so the scrubber holds still during a
+        // fill.  Buffering still reports playbackState .playing (see
+        // NowPlayingInfoBuilder.playbackState) so we stay the now-playing app.
         let rate: Double = isPlaying ? 1.0 : 0.0
         let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
         let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
