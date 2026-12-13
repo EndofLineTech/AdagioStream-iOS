@@ -12,10 +12,7 @@ extension AudioPlayerService {
 
         pendingPlayWorkItem?.cancel()
         pendingPlayWorkItem = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
 

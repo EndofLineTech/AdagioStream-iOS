@@ -15,6 +15,7 @@
 //   5. Restore target: library snapshot carries the right index into the queue.
 //   6. Elapsed position is threaded through correctly.
 
+import AVFoundation
 import XCTest
 @testable import AdagioStream
 
@@ -522,7 +523,9 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
         defer { service.interruptedQueueAPI = nil; service.interruptedElapsedSeconds = nil }
 
         service.interruptedQueueContext = .init(displayArtistName: "X", shuffleOrder: [0], shufflePosition: 0)
+        service.interruptedSource = .library(queue: [makeTrack(id: "a", title: "A")], index: 0)
         let taken = service.takeInterruptedLibraryState()
+        XCTAssertNil(service.interruptedSource, "take clears all interruption state (short path reads before clearing)")
 
         XCTAssertNotNil(taken.api, "captured API must survive to the delayed restart")
         XCTAssertEqual(taken.elapsed, 42.5)
@@ -637,6 +640,82 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
             service.interruptedChannel = nil
             service.interruptedQueueAPI = makeAPI()
             service.interruptedElapsedSeconds = 12
+        }
+    }
+
+    // MARK: beads_mobilemusic-lir round 3
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool = false) async throws {
+        let service = AudioPlayerService.shared
+        let before = service.interruptionBeganCount + service.interruptionEndedCount
+        var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+        if shouldResume { info[AVAudioSessionInterruptionOptionKey] = AVAudioSession.InterruptionOptions.shouldResume.rawValue }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification,
+                                        object: AVAudioSession.sharedInstance(), userInfo: info)
+        for _ in 0..<200 where service.interruptionBeganCount + service.interruptionEndedCount == before {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotEqual(service.interruptionBeganCount + service.interruptionEndedCount, before, "handler never ran")
+    }
+
+    /// A missed .ended (and missed hint .end) left an old library snapshot.
+    /// The next .began with nothing capturable must drop it, or that .ended
+    /// resumes the old track (or tears down whatever is playing now).
+    func testBeganWithNothingCapturableClearsStaleInterruptionState() async throws {
+        let service = AudioPlayerService.shared
+        service.stop()
+        simulateBegan(service, source: .library(queue: [makeTrack(id: "old", title: "Old")], index: 0))
+        service.interruptedQueueContext = .init(displayArtistName: nil, shuffleOrder: [], shufflePosition: 0)
+
+        try await postInterruption(.began)
+        XCTAssertNil(service.interruptedSource)
+        XCTAssertNil(service.interruptedChannel)
+        XCTAssertNil(service.interruptedQueueAPI)
+        XCTAssertNil(service.interruptedElapsedSeconds)
+        XCTAssertNil(service.interruptedQueueContext)
+        try await postInterruption(.ended)  // rebalance counts + 46u gate
+    }
+
+    /// Long-path .ended while something else is loaded: the captured source is
+    /// stale — must not tear down the current audio.
+    func testLongEndedWithOtherSourceLoadedDoesNotTearDown() async throws {
+        let service = AudioPlayerService.shared
+        let book = Audiobook(id: "b9", libraryItemId: "b9", libraryId: "lib1", title: "Book", updatedAt: 0)
+        defer { service.playbackSource = nil; service.interruptionTime = nil; service.stopFromUser() }
+        service.stop()
+        simulateBegan(service, source: .library(queue: [makeTrack(id: "old", title: "Old")], index: 0))
+        service.playbackSource = .audiobook(book)
+        let marker = Date()
+        service.interruptionTime = marker
+
+        try await postInterruption(.ended, shouldResume: false)
+        XCTAssertEqual(service.interruptionTime, marker, "no-resume teardown must not run against a different source")
+        XCTAssertNil(service.interruptedSource, "stale capture must be dropped")
+    }
+
+    /// A queue that finished (end-of-queue stop) must never be resumed by a
+    /// later .ended. Queue state set via applyLibraryQueueState, as the resume
+    /// path does, so this also proves playNextInQueue isn't a no-op after it.
+    func testEndOfQueueStopClearsInterruptionState() {
+        let service = AudioPlayerService.shared
+        let prevShuffle = service.shuffleEnabled, prevRepeat = service.repeatMode
+        defer { service.shuffleEnabled = prevShuffle; service.repeatMode = prevRepeat; service.stopFromUser() }
+        service.repeatMode = .off
+        for shuffle in [false, true] {
+            service.shuffleEnabled = shuffle
+            service.stop()
+            let queue = [makeTrack(id: "a", title: "A"), makeTrack(id: "b", title: "B")]
+            service.playbackSource = .library(queue: queue, index: 1)
+            service.applyLibraryQueueState(queueCount: 2, index: 1, displayArtistName: nil, api: makeAPI(),
+                                           shuffleOrder: [0, 1], shufflePosition: 1)
+            simulateBegan(service, source: .library(queue: queue, index: 1))
+
+            service.playNextInQueue()
+
+            XCTAssertNil(service.playbackSource, "end of queue must stop (shuffle=\(shuffle))")
+            XCTAssertNil(service.interruptedSource, "finished queue must not be resumable (shuffle=\(shuffle))")
+            XCTAssertNil(service.interruptedQueueAPI)
+            XCTAssertNil(service.interruptedElapsedSeconds)
         }
     }
 

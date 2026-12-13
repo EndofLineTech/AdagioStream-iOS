@@ -542,10 +542,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         streamProbeTask?.cancel()
         streamProbeTask = nil
         probeStartTime = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
@@ -703,10 +700,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isRidingOutInterruption {
             log.log("Clearing stale interruption state before stream start", category: .audioSession)
             isRidingOutInterruption = false
-            interruptedChannel = nil
-            interruptedSource = nil        // d6q.8
-            interruptedQueueAPI = nil      // d6q.8
-            interruptedElapsedSeconds = nil // d6q.8
+            clearInterruptionState()
             interruptionFallbackWorkItem?.cancel()
             interruptionFallbackWorkItem = nil
         }
@@ -954,10 +948,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         interruptionTime = nil
         timeShiftBuffer.cancelAndCleanup()
 
@@ -989,10 +980,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         log.log("pause() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         // Audiobookshelf E2: flush a progress sync before the stream pauses.
         if audiobookSession != nil { pauseAudiobook() }
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
@@ -1105,11 +1093,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// pending interruption resume. Plain stop() keeps interrupted* because
     /// the ride-out fallback calls it and still needs .ended to resume.
     public func stopFromUser() {
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
-        interruptedQueueContext = nil
+        clearInterruptionState()
         interruptionTime = nil
         stop()
     }

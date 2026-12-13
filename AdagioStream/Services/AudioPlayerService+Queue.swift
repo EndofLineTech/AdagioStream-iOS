@@ -234,7 +234,7 @@ extension AudioPlayerService {
                 } else {
                     // No repeat (or .one — same behaviour as .off for manual nav): stop.
                     log.log("playNextInQueue(shuffle): reached end of shuffle order (\(shufflePosition + 1)/\(shuffleOrder.count)) — stopping", category: .player)
-                    stop()
+                    stopFromUser()  // lir: a finished queue is never resumable
                     return
                 }
             } else {
@@ -256,7 +256,7 @@ extension AudioPlayerService {
             } else {
                 // No repeat (or .one — one is a no-trap for manual nav): stop.
                 log.log("playNextInQueue: reached end of queue (\(index + 1)/\(queue.count)) — stopping", category: .player)
-                stop()
+                stopFromUser()  // lir: a finished queue is never resumable
                 return
             }
         } else {
@@ -613,10 +613,7 @@ extension AudioPlayerService {
         streamProbeTask?.cancel()
         streamProbeTask = nil
         probeStartTime = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
