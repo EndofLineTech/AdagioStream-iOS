@@ -58,24 +58,46 @@ final class NeverPlayedStopTests: XCTestCase {
     private var stub: StubPlayer!
     private let neverPlayedMessage = AudioPlayerService.neverPlayedMessage
 
+    private let lastPlayedSuiteName = "NeverPlayedStopTests"
+    private var savedLastPlayedChannelID: Any?
+
     override func setUp() async throws {
+        // Clear anything a previous test (or the app) left on the shared service.
+        service.interruptedChannel = nil
+        service.stop()
+        service.audiobookSession = nil
+        service.isRidingOutInterruption = false
+        service.hasReceivedData = false
+        service.wasAwaitingInitialBuffer = false
+        service.error = nil
+        service.releaseReconnectGuard()
+
+        // play() (time-shift "caught up to live") persists the last-played
+        // channel; keep it off the simulator app's real defaults.
+        savedLastPlayedChannelID = UserDefaults.standard.object(forKey: "lastPlayedChannelID")
+        let suite = UserDefaults(suiteName: lastPlayedSuiteName)!
+        suite.removePersistentDomain(forName: lastPlayedSuiteName)
+        LastPlayedItem.defaults = suite
+
         originalPlayer = service.mediaPlayer
         stub = StubPlayer()
         service.mediaPlayer = stub
-        service.error = nil
-        service.playbackSource = nil
-        service.currentTrack = nil
-        service.isPlayingBufferedFile = false
-        service.bufferedChannel = nil
-        service.probeStartTime = nil
-        service.releaseReconnectGuard()
     }
 
     override func tearDown() async throws {
+        // play() schedules a debounced startStream that stop() doesn't cancel.
+        service.pendingPlayWorkItem?.cancel()
+        service.pendingPlayWorkItem = nil
+        // stop() also nils currentChannel, so a pending probe re-schedule
+        // (which checks the channel id) bails.
         service.stop()
         service.releaseReconnectGuard()
         service.mediaPlayer = originalPlayer
         service.error = nil
+
+        UserDefaults(suiteName: lastPlayedSuiteName)?.removePersistentDomain(forName: lastPlayedSuiteName)
+        LastPlayedItem.defaults = .standard
+        UserDefaults.standard.set(savedLastPlayedChannelID, forKey: "lastPlayedChannelID")
     }
 
     /// Mirrors the state startLibraryTrack() leaves behind, without starting VLC.
@@ -144,6 +166,7 @@ final class NeverPlayedStopTests: XCTestCase {
         service.syncState()
 
         XCTAssertTrue(service.isBuffering, "Initial buffer fill must keep the spinner", file: file, line: line)
+        XCTAssertFalse(service.isPlaying, file: file, line: line)
         XCTAssertNil(service.error, file: file, line: line)
         XCTAssertTrue(service.isActiveSession, file: file, line: line)
     }
@@ -241,14 +264,24 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertNil(service.error, "Buffer file end must not be reported as never-played")
         XCTAssertFalse(service.isPlayingBufferedFile, "Caught up to live: buffer state cleared")
         XCTAssertNil(service.bufferedChannel)
-        XCTAssertEqual(service.currentChannel?.id, radioChannel.id, "Reconnects live to the same channel")
+        // Only play() schedules this (debounced: the stub had media, so play()
+        // stamped lastTeardownTime). tearDown cancels it before it can fire.
+        XCTAssertNotNil(service.pendingPlayWorkItem, "Reconnects live via play()")
+        XCTAssertTrue(service.isBuffering, "play() raises the spinner")
     }
 
     /// An Icecast server at its listener cap closes with an empty body: VLC
     /// reaches .ended with 0 bytes.  Treat it like a 0-byte .stopped — probe
     /// and retry — instead of failing immediately.
+    /// Residual risk: sends a real HEAD to 127.0.0.1:9 (no probe seam); a 2 s re-probe may outlive the test but bails on its own channel id.
     func testRadioEndedZeroBytesProbesAndRetries() {
-        activateRadio(decodedSoFar: 0)
+        service.currentChannel = Channel(
+            id: "j41-radio-probe", name: "J41 Probe",
+            streamURL: URL(string: "http://127.0.0.1:9/radio")!, group: "Test"
+        )
+        service.streamStartTime = Date()
+        service.lastActiveDecodedAudio = 0
+        service.isActiveSession = true
         vlc(.ended, readBytes: 0, playedBuffers: 0, timeMs: 0, decoded: 0)
 
         service.syncState()

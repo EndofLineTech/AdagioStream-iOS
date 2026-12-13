@@ -1233,8 +1233,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// at its listener cap closing with an empty body.  Probe the server with a
     /// lightweight HTTP request before retrying VLC, so we don't burn attempts
     /// on a dead network.
-    private func probeZeroByteRadio() {
-        log.log("VLC \(vlcStateName(mediaPlayer.state)) with 0 bytes — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+    private func probeZeroByteRadio(vlcState: VLCMediaPlayerState) {
+        log.log("VLC \(vlcStateName(vlcState)) with 0 bytes — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
@@ -1403,7 +1403,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     if isActiveSession {
                         let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
                         if bytesRead == 0 {
-                            probeZeroByteRadio()
+                            probeZeroByteRadio(vlcState: vlcState)
                         } else {
                             isBuffering = false
                             log.log("VLC stopped unexpectedly after \(bytesRead) bytes, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
@@ -1455,7 +1455,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // cap closes with an empty body) — same as a 0-byte .stopped.
                     // isPlaying/isBuffering were reset above; the probe re-raises
                     // the spinner.
-                    probeZeroByteRadio()
+                    probeZeroByteRadio(vlcState: vlcState)
                 } else if neverPlayedAudio {
                     // j41: a source "ended" without ever playing — report it
                     // instead of silently skipping ahead (or, for radio, going
@@ -1473,7 +1473,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // `default` (Swift cases don't fall through): a 0-byte end
                     // probes and retries (above); one that never played hits
                     // the j41 never-played branch; one after real playback
-                    // matches no branch here and is a silent no-op.
+                    // matches no branch here, so it only clears the
+                    // isPlaying/isBuffering flags above — the audio session
+                    // stays active, nothing reconnects, and the silent-dropout
+                    // watchdog doesn't run (it only runs on .buffering).
                     //
                     // Runaway-advance guard: we call advance() ONLY on
                     // .ended (genuine track completion), never on .error or
