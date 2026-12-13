@@ -19,8 +19,9 @@ extension AudioPlayerService {
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
 
-        // Destroy old player — always pass caching options to avoid
-        // poisoning VLCKit's shared VLCLibrary with option-less defaults.
+        // Replace the old player with one carrying the same caching options
+        // as the live stream.  When nothing is active the current player is
+        // the one retired by that earlier stream and is reused as-is.
         let hadActiveMedia = mediaPlayer.media != nil || isActiveSession
         if hadActiveMedia {
             let cacheMs = Int(bufferDuration * 1000)

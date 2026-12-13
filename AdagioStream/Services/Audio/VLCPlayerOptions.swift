@@ -3,10 +3,12 @@ import Foundation
 /// Single source of truth for libVLC instance options. Every `VLCMediaPlayer`
 /// is created with `VLCMediaPlayer(options: VLCPlayerOptions.make(...))`.
 ///
-/// Instance-level (not per-media `:no-video`) because there is no option-less
-/// creation path: `VLCMediaPlayer()` would init VLCKit's shared VLCLibrary
-/// with defaults (see the "poisoning" notes in AudioPlayerService), so every
-/// creation site passes options and gets these.
+/// Instance-level (not per-media `:no-video`) because every creation site
+/// already passes instance options (caching options must be instance-level;
+/// per-media `addOptions` rejects them — see `retirePlayer(options:)`), so
+/// these ride along everywhere. VLCPlayerOptionsTests fails the build if any
+/// source constructs a `VLCMediaPlayer`/`VLCLibrary` outside this builder,
+/// and plays an A/V fixture to prove no video frame is decoded.
 ///
 /// AdagioStream is audio-only. Disabling video and sub-picture (subtitle)
 /// decoding removes those decoder paths from the attack surface (gnm.4).
