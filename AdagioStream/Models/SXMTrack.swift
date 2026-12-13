@@ -174,15 +174,35 @@ public struct STLChannel: Decodable {
     public let id: String
     public let name: String
     public let channelNumber: Int?
+    public let contentType: String?
+    public let primaryGenre: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name
         case channelNumber = "channel_number"
+        case contentType = "channel_content_type"
+        case primaryGenre = "primary_genre"
+    }
+
+    /// Talk genres the catalog files under content type "music" (2026-12
+    /// survey of 763 channels: 275 non-music; 14 music-typed talk channels —
+    /// 8 Comedy incl. Pure Comedy, 4 More Talk, SiriusXM Comedy Club as
+    /// Canadian Talk, Joel Osteen Radio as Entertainment).
+    private static let talkGenres: Set<String> = ["Comedy", "More Talk", "Canadian Talk", "Entertainment"]
+
+    /// Talk/comedy/sports/news: holds its last segment through ad cuts.
+    /// ponytail: genre allowlist from one catalog survey — a new talk genre
+    /// mislabelled "music" will clear during ads until added here.
+    public var isNonMusic: Bool {
+        contentType == "non-music" || primaryGenre.map(Self.talkGenres.contains) == true
     }
 }
 
 public struct STLChannelListResponse: Decodable {
     public let channels: [String: STLChannel]
+    public var nonMusicIDs: Set<String> {
+        Set(channels.values.filter(\.isNonMusic).map(\.id))
+    }
 
     enum CodingKeys: String, CodingKey { case channels }
 
