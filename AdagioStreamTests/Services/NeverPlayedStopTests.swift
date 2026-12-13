@@ -58,17 +58,46 @@ final class NeverPlayedStopTests: XCTestCase {
     private var stub: StubPlayer!
     private let neverPlayedMessage = AudioPlayerService.neverPlayedMessage
 
+    private let lastPlayedSuiteName = "NeverPlayedStopTests"
+    private var savedLastPlayedChannelID: Any?
+
     override func setUp() async throws {
+        // Clear anything a previous test (or the app) left on the shared service.
+        service.interruptedChannel = nil
+        service.stop()
+        service.audiobookSession = nil
+        service.isRidingOutInterruption = false
+        service.hasReceivedData = false
+        service.wasAwaitingInitialBuffer = false
+        service.error = nil
+        service.releaseReconnectGuard()
+
+        // play() (time-shift "caught up to live") persists the last-played
+        // channel; keep it off the simulator app's real defaults.
+        savedLastPlayedChannelID = UserDefaults.standard.object(forKey: "lastPlayedChannelID")
+        let suite = UserDefaults(suiteName: lastPlayedSuiteName)!
+        suite.removePersistentDomain(forName: lastPlayedSuiteName)
+        LastPlayedItem.defaults = suite
+
         originalPlayer = service.mediaPlayer
         stub = StubPlayer()
         service.mediaPlayer = stub
-        service.error = nil
     }
 
     override func tearDown() async throws {
+        // play() schedules a debounced startStream that stop() doesn't cancel.
+        service.pendingPlayWorkItem?.cancel()
+        service.pendingPlayWorkItem = nil
+        // stop() also nils currentChannel, so a pending probe re-schedule
+        // (which checks the channel id) bails.
         service.stop()
+        service.releaseReconnectGuard()
         service.mediaPlayer = originalPlayer
         service.error = nil
+
+        UserDefaults(suiteName: lastPlayedSuiteName)?.removePersistentDomain(forName: lastPlayedSuiteName)
+        LastPlayedItem.defaults = .standard
+        UserDefaults.standard.set(savedLastPlayedChannelID, forKey: "lastPlayedChannelID")
     }
 
     /// Mirrors the state startLibraryTrack() leaves behind, without starting VLC.
@@ -84,12 +113,14 @@ final class NeverPlayedStopTests: XCTestCase {
         service.isActiveSession = true
     }
 
+    private let radioChannel = Channel(
+        id: "j41-radio", name: "J41 Radio",
+        streamURL: URL(string: "http://127.0.0.1:9/radio")!, group: "Test"
+    )
+
     /// Mirrors the state startStream(for:) leaves behind, without starting VLC.
     private func activateRadio(decodedSoFar: Int32) {
-        service.currentChannel = Channel(
-            id: "j41-radio", name: "J41 Radio",
-            streamURL: URL(string: "http://127.0.0.1:9/radio")!, group: "Test"
-        )
+        service.currentChannel = radioChannel
         service.streamStartTime = Date()
         service.lastActiveDecodedAudio = decodedSoFar
         service.isActiveSession = true
@@ -124,6 +155,36 @@ final class NeverPlayedStopTests: XCTestCase {
     func testLibraryStoppedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.stopped, radio: false) }
     func testRadioStoppedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.stopped, radio: true) }
     func testRadioEndedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.ended, radio: true) }
+
+    // MARK: - Still filling: non-terminal states keep the spinner
+
+    private func assertStillFilling(_ state: VLCMediaPlayerState, radio: Bool,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        if radio { activateRadio(decodedSoFar: 0) } else { activateLibrary(decodedSoFar: 0) }
+        vlc(state, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0, inputBitrate: 0.9)
+
+        service.syncState()
+
+        XCTAssertTrue(service.isBuffering, "Initial buffer fill must keep the spinner", file: file, line: line)
+        XCTAssertFalse(service.isPlaying, file: file, line: line)
+        XCTAssertNil(service.error, file: file, line: line)
+        XCTAssertTrue(service.isActiveSession, file: file, line: line)
+    }
+
+    func testBufferingStillFillingKeepsSpinner() { assertStillFilling(.buffering, radio: false) }
+    func testOpeningStillFillingKeepsSpinner() { assertStillFilling(.opening, radio: false) }
+    func testRadioBufferingStillFillingKeepsSpinner() { assertStillFilling(.buffering, radio: true) }
+    func testRadioOpeningStillFillingKeepsSpinner() { assertStillFilling(.opening, radio: true) }
+
+    func testErrorWithStaleBitrateShowsPlaybackError() {
+        activateRadio(decodedSoFar: 0)
+        vlc(.error, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0, inputBitrate: 0.9)
+
+        service.syncState()
+
+        XCTAssertEqual(service.error, "Stream playback error")
+        XCTAssertFalse(service.isBuffering)
+    }
 
     // MARK: - Library
 
@@ -180,6 +241,55 @@ final class NeverPlayedStopTests: XCTestCase {
         service.syncState()
 
         XCTAssertNil(service.error, "Unchanged: a stream that did play keeps the old no-error behaviour")
+    }
+
+    func testRadioEndedAfterRealPlaybackIsSilentNoOp() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+        service.syncState()
+
+        XCTAssertNil(service.error)
+        XCTAssertFalse(service.isBuffering)
+    }
+
+    func testRadioEndedTimeShiftBufferTakesBufferPathNotNeverPlayed() {
+        activateRadio(decodedSoFar: 0)
+        service.isPlayingBufferedFile = true
+        service.bufferedChannel = radioChannel
+        vlc(.ended, readBytes: 907_986, playedBuffers: 0, timeMs: 0, decoded: 0)
+
+        service.syncState()
+
+        XCTAssertNil(service.error, "Buffer file end must not be reported as never-played")
+        XCTAssertFalse(service.isPlayingBufferedFile, "Caught up to live: buffer state cleared")
+        XCTAssertNil(service.bufferedChannel)
+        // Only play() schedules this (debounced: the stub had media, so play()
+        // stamped lastTeardownTime). tearDown cancels it before it can fire.
+        XCTAssertNotNil(service.pendingPlayWorkItem, "Reconnects live via play()")
+        XCTAssertTrue(service.isBuffering, "play() raises the spinner")
+    }
+
+    /// An Icecast server at its listener cap closes with an empty body: VLC
+    /// reaches .ended with 0 bytes.  Treat it like a 0-byte .stopped — probe
+    /// and retry — instead of failing immediately.
+    /// Residual risk: sends a real HEAD to 127.0.0.1:9 (no probe seam); a 2 s re-probe may outlive the test but bails on its own channel id.
+    func testRadioEndedZeroBytesProbesAndRetries() {
+        service.currentChannel = Channel(
+            id: "j41-radio-probe", name: "J41 Probe",
+            streamURL: URL(string: "http://127.0.0.1:9/radio")!, group: "Test"
+        )
+        service.streamStartTime = Date()
+        service.lastActiveDecodedAudio = 0
+        service.isActiveSession = true
+        vlc(.ended, readBytes: 0, playedBuffers: 0, timeMs: 0, decoded: 0)
+
+        service.syncState()
+
+        XCTAssertNil(service.error, "0-byte end must retry, not fail")
+        XCTAssertTrue(service.isBuffering, "Spinner stays up while probing")
+        XCTAssertNotNil(service.probeStartTime, "Probe-and-retry chain started")
+        XCTAssertFalse(service.isActiveSession)
     }
 
     // MARK: - User stop
