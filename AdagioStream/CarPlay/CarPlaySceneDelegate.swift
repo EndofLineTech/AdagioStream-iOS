@@ -42,6 +42,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         SXMMetadataService.shared.setFeedPollingEnabled(false)
         ESPNScoreService.shared.setPollingEnabled(false)
         self.interfaceController = nil
+        templateManager?.detach()
         self.templateManager = nil
         AudioPlayerService.shared.stopAndClearInterruption()
     }

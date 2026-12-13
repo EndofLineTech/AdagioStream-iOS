@@ -90,6 +90,13 @@ class CarPlayTemplateManager: NSObject {
         super.init()
     }
 
+    /// beads_mobilemusic-obr: unregister the Now Playing observer on disconnect so
+    /// the shared template doesn't keep the old browser (and its stale
+    /// interfaceController/audioPlayer/providerManager) alive across reconnects.
+    func detach() {
+        CPNowPlayingTemplate.shared.remove(musicBrowser)
+    }
+
     func configure() {
         log.log("configure() starting", category: .carplay)
         // j7d.3: register musicBrowser as the CPNowPlayingTemplateObserver so the

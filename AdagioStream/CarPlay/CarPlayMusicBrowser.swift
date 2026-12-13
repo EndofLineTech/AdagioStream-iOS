@@ -42,6 +42,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
     let log = DebugLogger.shared
 
     private let pushNowPlayingAction: () -> Void
+    // Callers fall back to AppSettings.default.sortPrefixes because the weakly captured manager can be gone while this browser is still alive.
     private let sortPrefixesProvider: () -> [String]
 
     init(
