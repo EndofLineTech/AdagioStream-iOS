@@ -260,15 +260,17 @@ class CarPlayTemplateManager: NSObject {
         case dismiss
     }
 
-    /// Shapes `$error` for the alert:
-    /// - `dropFirst` skips the @Published replay, i.e. an error left over from
-    ///   before this CarPlay connection.
-    /// - `removeDuplicates` BEFORE `debounce`, so the same message re-set
-    ///   repeatedly (e.g. VLC re-entering .error) can't keep restarting the
-    ///   timer and starve the alert, and so a real X→nil→X (a repeat failure
-    ///   after the driver tapped OK) still reaches the sink and re-alerts.
-    ///   A same-message emission while that alert is still up is already a
-    ///   no-op in `playbackErrorAlertAction`, so no duplicate alert results.
+    /// Shapes `$error` for the alert. Order matters:
+    /// - `removeDuplicates` FIRST, so `dropFirst` drops the whole run of the
+    ///   @Published replay, not just its first copy: a stale error from before
+    ///   this CarPlay connection stays skipped even while VLC, sitting in
+    ///   .error, keeps re-setting the same string every state tick.
+    /// - `dropFirst` then skips that replayed value.
+    /// - Both BEFORE `debounce`, so a repeatedly re-set message can't keep
+    ///   restarting the timer and starve the alert.
+    /// - A real X→nil→X (a repeat failure after the driver tapped OK) still
+    ///   reaches the sink and re-alerts; a same-message emission while that
+    ///   alert is still up is a no-op in `playbackErrorAlertAction`.
     /// - `debounce(2.5s)` only lets a value through once it has held still, so
     ///   a network blip (VLC "Stream playback error", cleared ~1.5s later by
     ///   the NetworkPathMonitor reconnect) never flashes an alert at the driver.
@@ -276,8 +278,8 @@ class CarPlayTemplateManager: NSObject {
         _ errors: some Publisher<String?, Never>, scheduler: S
     ) -> AnyPublisher<String?, Never> {
         errors
-            .dropFirst()
             .removeDuplicates()
+            .dropFirst()
             .debounce(for: .seconds(2.5), scheduler: scheduler)
             .eraseToAnyPublisher()
     }
@@ -297,10 +299,10 @@ class CarPlayTemplateManager: NSObject {
             dismissPlaybackErrorAlert { _ in }
         case .present(let message):
             dismissPlaybackErrorAlert { [weak self] dismissed in
-                // A failed dismiss leaves the old alert up (state kept to match):
-                // don't stack a second modal on it. And `error` may have moved on
-                // (e.g. to nil) while the old alert animated out: present only if
-                // this message is still current.
+                // If dismissTemplate fails, the old message stays on screen until the
+                // driver taps OK (state kept to match); deliberate: no stacking.
+                // And `error` may have moved on (e.g. to nil) while the old alert
+                // animated out: present only if this message is still current.
                 guard dismissed, let self, self.audioPlayer.error == message else { return }
                 self.presentPlaybackErrorAlert(message)
             }

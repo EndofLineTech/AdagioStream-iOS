@@ -31,7 +31,7 @@ final class CarPlayPlaybackErrorAlertTests: XCTestCase {
         XCTAssertEqual(action(nil, nil), .none)
     }
 
-    // MARK: - Pipeline (dropFirst / removeDuplicates / debounce)
+    // MARK: - Pipeline (removeDuplicates / dropFirst / debounce)
 
     private let subject = CurrentValueSubject<String?, Never>(nil)
     private let scheduler = VirtualScheduler()
@@ -47,6 +47,11 @@ final class CarPlayPlaybackErrorAlertTests: XCTestCase {
         let stale = CurrentValueSubject<String?, Never>("Stale error")
         var out: [String?] = []
         let c = CarPlayTemplateManager.playbackErrorPipeline(stale, scheduler: scheduler).sink { out.append($0) }
+        // VLC sitting in .error re-sets the same stale string every state tick.
+        for _ in 0..<3 {
+            stale.send("Stale error")
+            scheduler.advance(by: 1)
+        }
         scheduler.advance(by: 10)
         XCTAssertEqual(out, [])
         c.cancel()
