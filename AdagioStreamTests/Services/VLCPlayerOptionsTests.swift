@@ -11,9 +11,15 @@ final class VLCPlayerOptionsTests: XCTestCase {
             let opts = VLCPlayerOptions.make(extra)
             XCTAssertTrue(opts.contains("--no-video"), "\(extra)")
             XCTAssertTrue(opts.contains("--no-spu"), "\(extra)")
-            XCTAssertEqual(Array(opts.suffix(extra.count)), extra, "caller options preserved")
+            XCTAssertEqual(Array(opts.prefix(extra.count)), extra, "caller options preserved")
+            XCTAssertEqual(Array(opts.suffix(2)), VLCPlayerOptions.audioOnly, "audio-only flags last")
         }
         XCTAssertEqual(VLCPlayerOptions.make(), VLCPlayerOptions.audioOnly)
+    }
+
+    /// libVLC: last occurrence of an option wins, so audio-only flags must come last.
+    func testAudioOnlyFlagsOverrideCallerVideoFlags() {
+        XCTAssertEqual(Array(VLCPlayerOptions.make(["--video", "--spu"]).suffix(2)), ["--no-video", "--no-spu"])
     }
 
     /// End-to-end: a real libVLC player built from the builder decodes the
@@ -21,28 +27,30 @@ final class VLCPlayerOptionsTests: XCTestCase {
     /// Fixture: 3 s 64x48 H.264 testsrc + 440 Hz AAC sine (~10 KB).
     func testAudioOnlyPlayerSkipsVideoDecoding() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "video-av-fixture", withExtension: "mp4"))
-        let player = VLCMediaPlayer(options: VLCPlayerOptions.make())
+        // adummy aout: discards samples without touching the shared AVAudioSession
+        // (the default audiounit_ios output would activate/reconfigure it).
+        let player = VLCMediaPlayer(options: VLCPlayerOptions.make(["--aout=adummy"]))
         let media = VLCMedia(url: url)
         player.media = media
         player.play()
         defer { player.stop() }
 
-        // Video and audio ES start together, so 2 s past first decoded audio
-        // is ample time for a video decoder to have produced frames.
-        let deadline = Date().addingTimeInterval(8)
-        var firstAudio: Date?
-        while Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            if firstAudio == nil, media.statistics.decodedAudio > 0 { firstAudio = Date() }
-            if let firstAudio, Date().timeIntervalSince(firstAudio) > 2 { break }
+        func pump(until done: () -> Bool, timeout: TimeInterval) {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !done(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
         }
+        pump(until: { media.statistics.decodedAudio > 0 }, timeout: 8)
+        XCTAssertGreaterThan(media.statistics.decodedAudio, 0, "audio must decode")
+        // Video and audio ES start together, so a full 2 s past first decoded
+        // audio is ample time for a video decoder to have produced frames.
+        pump(until: { false }, timeout: 2)
         let stats = media.statistics
+        // displayedPictures/hasVideoOut are informational only: with no drawable
+        // they read 0/false even when video decodes. decodedVideo is the signal.
         print("VLC stats: decodedAudio=\(stats.decodedAudio) decodedVideo=\(stats.decodedVideo) " +
               "displayedPictures=\(stats.displayedPictures) videoTracks=\(player.numberOfVideoTracks) " +
               "hasVideoOut=\(player.hasVideoOut)")
-        XCTAssertGreaterThan(stats.decodedAudio, 0, "audio must decode")
         XCTAssertEqual(stats.decodedVideo, 0, "video must not decode")
-        XCTAssertEqual(stats.displayedPictures, 0, "no pictures displayed")
     }
 
     // Every VLCMediaPlayer construction must be exactly `VLCMediaPlayer(options: VLCPlayerOptions.make…`;
@@ -54,6 +62,8 @@ final class VLCPlayerOptionsTests: XCTestCase {
             #"VLCMediaPlayer\s*\((?!\s*options\s*:\s*VLCPlayerOptions\s*\.\s*make\b)"#,
             #"VLCMediaPlayer\s*\.\s*(init|self)\b"#,
             #"VLCLibrary\s*(\(|\.\s*(init|self)\b)"#,
+            // Each creates its own internal player on a default-options library.
+            #"(VLCMediaListPlayer|VLCMediaThumbnailer)\s*(\(|\.\s*(init|self|thumbnailer)\b)"#,
             #"typealias\s+\w+\s*=\s*(VLCMediaPlayer|VLCLibrary)\b"#,
         ]
         // swiftlint:disable:next force_try
@@ -73,7 +83,10 @@ final class VLCPlayerOptionsTests: XCTestCase {
         let bad = ["VLCMediaPlayer()", "VLCMediaPlayer ( )", "VLCMediaPlayer(\n  options: [\"--x\"])",
                    "VLCMediaPlayer(options: opts)", "VLCMediaPlayer(library: lib)",
                    "VLCMediaPlayer.init()", "let t = VLCMediaPlayer.self", "VLCLibrary(options: [])",
-                   "VLCLibrary ()", "VLCLibrary.init()", "typealias P = VLCMediaPlayer"]
+                   "VLCLibrary ()", "VLCLibrary.init()", "typealias P = VLCMediaPlayer",
+                   "VLCMediaListPlayer()", "VLCMediaListPlayer(options: VLCPlayerOptions.make())",
+                   "VLCMediaThumbnailer(media: m, andDelegate: d)",
+                   "VLCMediaThumbnailer.thumbnailer(with: m, andDelegate: d)"]
         for snippet in bad { XCTAssertFalse(Self.violations(in: snippet).isEmpty, snippet) }
         let good = ["VLCMediaPlayer(options: VLCPlayerOptions.make())",
                     "VLCMediaPlayer(\n options:\n VLCPlayerOptions.make(opts))",

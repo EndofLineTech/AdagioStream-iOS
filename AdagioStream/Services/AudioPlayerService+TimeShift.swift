@@ -21,7 +21,8 @@ extension AudioPlayerService {
 
         // Replace the old player with one carrying the same caching options
         // as the live stream.  When nothing is active the current player is
-        // the one retired by that earlier stream and is reused as-is.
+        // the one created by that earlier stream's `retirePlayer` call and is
+        // reused as-is.
         let hadActiveMedia = mediaPlayer.media != nil || isActiveSession
         if hadActiveMedia {
             let cacheMs = Int(bufferDuration * 1000)

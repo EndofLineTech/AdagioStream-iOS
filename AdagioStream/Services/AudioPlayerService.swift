@@ -770,9 +770,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             // cellular drives.  Tried --ipv4-timeout / --ipv6-timeout in
             // build 144 and they crashed the libvlc instance init
             // (libvlc_media_player_new with NULL p_libvlc) — those options
-            // are not recognized by this MobileVLCKit's bundled libvlc,
-            // and passing them poisons VLCLibrary so the next player creation
-            // segfaults.  Steady-state socket reads can NOT be bounded via
+            // are not recognized by this MobileVLCKit's bundled libvlc, and
+            // an unrecognized instance option fails libvlc_new, so creating
+            // the player crashes.  Steady-state socket reads can NOT be bounded via
             // libvlc options anyway; the data-flow stale watchdog in
             // syncState() is the only mechanism for that.
             "--http-reconnect",
