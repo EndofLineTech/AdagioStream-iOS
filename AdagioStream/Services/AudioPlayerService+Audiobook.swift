@@ -168,6 +168,10 @@ extension AudioPlayerService {
     /// files instead. Respects the existing `offlineMode` app setting.
     public func playAudiobook(_ book: Audiobook, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil) {
         log.log("playAudiobook: \"\(book.title)\" id=\(book.id)", category: .player)
+        // evf: clear any prior error up front (as play(channel:) does) so a
+        // repeated failure is a fresh value change and no stale error lingers.
+        // Covers the playDownloaded* variants, which are only reached from here.
+        error = nil
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -308,6 +312,10 @@ extension AudioPlayerService {
     /// server session can't be opened, play from the local file instead.
     public func playPodcastEpisode(_ episode: ABSEpisodeDTO, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil) {
         log.log("playPodcastEpisode: \"\(episode.title ?? episode.id)\" show=\(context.showTitle ?? context.libraryItemId)", category: .player)
+        // evf: clear any prior error up front (as play(channel:) does) so a
+        // repeated failure is a fresh value change and no stale error lingers.
+        // Covers the playDownloaded* variants, which are only reached from here.
+        error = nil
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one

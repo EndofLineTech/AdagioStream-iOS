@@ -49,6 +49,10 @@ class CarPlayTemplateManager: NSObject {
     private var playbackSourceCancellable: AnyCancellable?
     private var isLoadingCancellable: AnyCancellable?
     private var hydrationCancellable: AnyCancellable?
+    private var playbackErrorCancellable: AnyCancellable?
+    /// evf: the playback-error alert currently up (nil when none) and its message.
+    private var playbackErrorAlert: CPAlertTemplate?
+    private var shownPlaybackError: String?
     private var groupSortCancellables = Set<AnyCancellable>()
     private var rootTemplate: CPListTemplate?
     private var favoritesItem: CPListItem?
@@ -239,7 +243,132 @@ class CarPlayTemplateManager: NSObject {
                 self?.updateRootSections()
             }
 
+        // evf: surface AudioPlayerService.error as an alert (pipeline below).
+        playbackErrorCancellable = Self.playbackErrorPipeline(audioPlayer.$error, scheduler: DispatchQueue.main)
+            .sink { [weak self] error in
+                self?.handlePlaybackError(error)
+            }
+
         scheduleProviderRecoveryCheck(after: 15)
+    }
+
+    // MARK: - Playback Error Alert (evf)
+
+    enum PlaybackErrorAlertAction: Equatable {
+        case none
+        case present(String)
+        case dismiss
+    }
+
+    /// Shapes `$error` for the alert. Order matters:
+    /// - `removeDuplicates` FIRST, so `dropFirst` drops the whole run of the
+    ///   @Published replay, not just its first copy: a stale error from before
+    ///   this CarPlay connection stays skipped even while VLC, sitting in
+    ///   .error, keeps re-setting the same string every state tick.
+    /// - `dropFirst` then skips that replayed value.
+    /// - Both BEFORE `debounce`, so a repeatedly re-set message can't keep
+    ///   restarting the timer and starve the alert.
+    /// - A real X→nil→X (a repeat failure after the driver tapped OK) still
+    ///   reaches the sink and re-alerts; a same-message emission while that
+    ///   alert is still up is a no-op in `playbackErrorAlertAction`.
+    /// - `debounce(2.5s)` only lets a value through once it has held still, so
+    ///   a network blip (VLC "Stream playback error", cleared ~1.5s later by
+    ///   the NetworkPathMonitor reconnect) never flashes an alert at the driver.
+    nonisolated static func playbackErrorPipeline<S: Scheduler>(
+        _ errors: some Publisher<String?, Never>, scheduler: S
+    ) -> AnyPublisher<String?, Never> {
+        errors
+            .removeDuplicates()
+            .dropFirst()
+            .debounce(for: .seconds(2.5), scheduler: scheduler)
+            .eraseToAnyPublisher()
+    }
+
+    /// Pure decision for an `error` transition given the alert currently shown.
+    /// Same message → no duplicate; different message → replace; nil → dismiss.
+    nonisolated static func playbackErrorAlertAction(shownError: String?, newError: String?) -> PlaybackErrorAlertAction {
+        guard let newError else { return shownError == nil ? .none : .dismiss }
+        return newError == shownError ? .none : .present(newError)
+    }
+
+    private func handlePlaybackError(_ error: String?) {
+        switch Self.playbackErrorAlertAction(shownError: shownPlaybackError, newError: error) {
+        case .none:
+            return
+        case .dismiss:
+            dismissPlaybackErrorAlert { _ in }
+        case .present(let message):
+            dismissPlaybackErrorAlert { [weak self] dismissed in
+                // If dismissTemplate fails, the old message stays on screen until the
+                // driver taps OK (state kept to match); deliberate: no stacking.
+                // And `error` may have moved on (e.g. to nil) while the old alert
+                // animated out: present only if this message is still current.
+                guard dismissed, let self, self.audioPlayer.error == message else { return }
+                self.presentPlaybackErrorAlert(message)
+            }
+        }
+    }
+
+    private func presentPlaybackErrorAlert(_ message: String) {
+        // The OK button owns its own alert: it dismisses whenever that alert is
+        // the presented modal, whatever the manager's state says (like the
+        // "Set Up Music" hint), so an orphaned alert can never have a dead OK.
+        weak var weakAlert: CPAlertTemplate?
+        let ok = CPAlertAction(title: "OK", style: .default) { [weak self] _ in
+            guard let self, let alert = weakAlert else { return }
+            if self.interfaceController.presentedTemplate === alert {
+                self.interfaceController.dismissTemplate(animated: true, completion: nil)
+            }
+            if self.playbackErrorAlert === alert {
+                self.playbackErrorAlert = nil
+                self.shownPlaybackError = nil
+            }
+        }
+        let alert = CPAlertTemplate(titleVariants: [message, "Playback Error"], actions: [ok])
+        weakAlert = alert
+        playbackErrorAlert = alert
+        shownPlaybackError = message
+        log.log("CarPlay playback error alert: \(message)", category: .carplay)
+        interfaceController.presentTemplate(alert, animated: true) { [weak self] success, _ in
+            guard let self else { return }
+            guard success else {
+                // Another modal is up (e.g. the "Set Up Music" hint): this error is
+                // intentionally dropped rather than queued. Don't wedge state.
+                if self.playbackErrorAlert === alert {
+                    self.playbackErrorAlert = nil
+                    self.shownPlaybackError = nil
+                }
+                return
+            }
+            // Superseded while animating in (error cleared/replaced): take the
+            // orphan down so it can't block every later present.
+            if self.playbackErrorAlert !== alert, self.interfaceController.presentedTemplate === alert {
+                self.interfaceController.dismissTemplate(animated: true, completion: nil)
+            }
+        }
+    }
+
+    /// Dismisses our alert only if it's the presented modal (never someone
+    /// else's), then calls `then(dismissed)`. State is cleared only once the
+    /// alert is actually gone, so a failed dismiss leaves it describing the
+    /// alert still on screen.
+    private func dismissPlaybackErrorAlert(then: @escaping (Bool) -> Void) {
+        guard let alert = playbackErrorAlert else { return then(true) }
+        guard interfaceController.presentedTemplate === alert else {
+            // Already gone (or never made it up): nothing to dismiss.
+            playbackErrorAlert = nil
+            shownPlaybackError = nil
+            return then(true)
+        }
+        // ponytail: a second transition during the ~0.3s dismiss animation could
+        // re-dismiss; the 2.5s debounce upstream makes that practically unreachable.
+        interfaceController.dismissTemplate(animated: true) { [weak self] success, _ in
+            if success, self?.playbackErrorAlert === alert {
+                self?.playbackErrorAlert = nil
+                self?.shownPlaybackError = nil
+            }
+            then(success)
+        }
     }
 
     /// Detect cold-launch provider load failures (XC's three sequential

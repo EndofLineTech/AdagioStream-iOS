@@ -60,10 +60,18 @@ struct MiniPlayerView: View {
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .lineLimit(1)
-                            Text(book.title)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            if let error = audioPlayer.error {
+                                // evf: a failed audiobook must say so, like j41.
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                            } else {
+                                Text(book.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         } else {
                         // d6q.2: use nowPlaying.displayTitle for both radio and library.
                         Text(audioPlayer.nowPlaying?.displayTitle ?? "")
