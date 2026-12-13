@@ -523,8 +523,9 @@ extension AudioPlayerService {
                     // time-shift capture for radio).  Dispatch on source type.
                     self.interruptedChannel = nil
                     self.interruptedSource = nil
-                    self.interruptedQueueAPI = nil
-                    self.interruptedElapsedSeconds = nil
+                    // beads_mobilemusic-lir: capture BEFORE clearing, or the
+                    // library restart below always sees nil and no-ops.
+                    let (savedAPI, savedElapsed) = self.takeInterruptedLibraryState()
 
                     switch capturedSource {
                     case .radio(let channel):
@@ -548,8 +549,6 @@ extension AudioPlayerService {
                         // the fallback; no time-shift buffer is involved.
                         // Restart the track at the captured index and seek to
                         // the saved position.
-                        let savedAPI = self.interruptedQueueAPI
-                        let savedElapsed = self.interruptedElapsedSeconds
                         self.log.log("Scheduling 500ms delayed restart for library track index=\(index)", category: .interruption)
                         // beads_mobilemusic-crr: a stop() in the 0.5s gap (e.g.
                         // CarPlay disconnect) must cancel this restart.
@@ -581,6 +580,13 @@ extension AudioPlayerService {
             }
         }
     }
+
+    /// Returns the captured library API/elapsed and clears both fields.
+    internal func takeInterruptedLibraryState() -> (api: NavidromeAPI?, elapsed: Double?) {
+        defer { interruptedQueueAPI = nil; interruptedElapsedSeconds = nil }
+        return (interruptedQueueAPI, interruptedElapsedSeconds)
+    }
+
     private func logAudioSessionSnapshot(_ context: String) {
         let session = AVAudioSession.sharedInstance()
         let outputs = session.currentRoute.outputs.map { "\($0.portName) (\($0.portType.rawValue))" }.joined(separator: ", ")

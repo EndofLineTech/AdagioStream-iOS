@@ -510,6 +510,25 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
         XCTAssertTrue(service.hasActivePlayback, "hasActivePlayback must be true while an audiobook is playing")
     }
 
+    /// beads_mobilemusic-lir: the long-interruption `.ended` branch cleared
+    /// interruptedQueueAPI/ElapsedSeconds before the library restart read them,
+    /// so the restart always no-opped. The take helper must return the captured
+    /// values AND clear the fields.
+    func testTakeInterruptedLibraryStateReturnsCapturedValuesAndClears() {
+        let service = AudioPlayerService.shared
+        let api = NavidromeAPI(host: URL(string: "http://navidrome.example.com")!, username: "a", password: "b")
+        service.interruptedQueueAPI = api
+        service.interruptedElapsedSeconds = 42.5
+        defer { service.interruptedQueueAPI = nil; service.interruptedElapsedSeconds = nil }
+
+        let taken = service.takeInterruptedLibraryState()
+
+        XCTAssertNotNil(taken.api, "captured API must survive to the delayed restart")
+        XCTAssertEqual(taken.elapsed, 42.5)
+        XCTAssertNil(service.interruptedQueueAPI)
+        XCTAssertNil(service.interruptedElapsedSeconds)
+    }
+
     func testHasActivePlaybackTrueForLibraryTrackWhileCurrentChannelIsNil() {
         let service = AudioPlayerService.shared
         let previousSource = service.playbackSource
