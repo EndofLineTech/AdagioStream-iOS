@@ -95,7 +95,116 @@ final class SXMAdHoldTests: XCTestCase {
         XCTAssertEqual(service.feedTracks, ["c1": segment("show")])
     }
 
+    // MARK: - Hold time limit
+
+    func testPollHoldPersistsWithinLimit() async {
+        let service = await tuned(nonMusic: true, responses: [[segment("show")], [], []])
+        now += SXMMetadataService.adHoldLimit - 60
+        await poll(service)
+        XCTAssertEqual(service.currentTrack, segment("show"))
+    }
+
+    func testPollHoldClearsOnceLimitPasses() async {
+        let service = await tuned(nonMusic: true, responses: [[segment("show")], [], []])
+        now += SXMMetadataService.adHoldLimit - 60
+        await poll(service)
+        now += 120
+        await poll(service)
+        XCTAssertNil(service.currentTrack, "idle Perm after a game must not hold the final score forever")
+    }
+
+    /// A displayable cut with no artist and no title yields no track, so it is
+    /// treated like an ad cut and holds the last segment within the limit.
+    func testEmptyDisplayableCutHoldsWithinLimit() async {
+        let empty = STLStation(id: "andy-id", name: "Radio Andy", artist: " ", title: "",
+                               album: nil, cutType: "talk", artworkURL: nil)
+        XCTAssertTrue(empty.isDisplayable)
+        let cut = SXMMetadataService.stlTrack(from: empty, history: [], now: now)
+        XCTAssertNil(cut)
+        let service = await tuned(nonMusic: true, responses: [[segment("show")], cut.map { [$0] } ?? []])
+        now += 60
+        await poll(service)
+        XCTAssertEqual(service.currentTrack, segment("show"))
+    }
+
+    func testFeedHoldPersistsWithinLimitThenClears() async {
+        let service = feedService(feeds: [["andy-id": segment("show")], [:], [:]])
+        await fetchFeed(service)
+        now += SXMMetadataService.adHoldLimit - 60
+        await fetchFeed(service)
+        XCTAssertEqual(service.feedTracks, ["c1": segment("show")])
+        now += 120
+        await fetchFeed(service)
+        XCTAssertEqual(service.feedTracks, [:])
+    }
+
+    func testFeedRowFromBeforeLongBackgroundGapIsNotHeld() async {
+        let service = feedService(feeds: [["andy-id": segment("final score")], [:]])
+        await fetchFeed(service)
+        now += 8 * 3600  // overnight in the background; feedTracks is not cleared
+        await fetchFeed(service)
+        XCTAssertEqual(service.feedTracks, [:])
+    }
+
+    // MARK: - Wiring
+
+    func testCatalogFetchCapturesNonMusicIDsAndSourceSwitchClears() async {
+        let defaults = UserDefaults.standard
+        let key = SXMMetadataSource.defaultsKey
+        let oldValue = defaults.object(forKey: key)
+        defer {
+            if let oldValue { defaults.set(oldValue, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+        defaults.set(SXMMetadataSource.stellartunerlog.rawValue, forKey: key)
+
+        let service = SXMMetadataService()
+        service.clock = { [unowned self] in self.now }
+        service.stationListData = { _ in
+            Data("""
+            { "channels": {
+              "andy-id": { "id": "andy-id", "name": "Radio Andy", "channel_content_type": "non-music" },
+              "8206": { "id": "8206", "name": "90s on 9", "channel_content_type": "music", "primary_genre": "Pop" }
+            } }
+            """.utf8)
+        }
+        service.trackFetcher = { _ in [self.segment("show")] }
+        service.matchChannels([channel()], selectedGroupNames: ["SXM"], sortPrefixes: [])
+        await service.matchTask?.value
+        XCTAssertEqual(service.nonMusicSTLIDs, ["andy-id"])
+        service.channelChanged(to: channel())
+        await service.trackTask?.value
+        XCTAssertNotNil(service.lastRealSeen["andy-id"])
+
+        service.stationListFetcher = { [] }
+        defaults.set(SXMMetadataSource.xmplaylist.rawValue, forKey: key)
+        service.sourceChanged()
+        XCTAssertEqual(service.nonMusicSTLIDs, [])
+        XCTAssertEqual(service.lastRealSeen, [:])
+        await service.matchTask?.value
+        service.stopPolling()
+    }
+
     // MARK: - Helpers
+
+    private var now = Date(timeIntervalSince1970: 1_000_000)
+
+    private func feedService(feeds: [[String: SXMTrack]]) -> SXMMetadataService {
+        let service = SXMMetadataService()
+        var queue = feeds
+        service.clock = { [unowned self] in self.now }
+        service.stationListFetcher = { [(name: "Radio Andy", identifier: "andy-id")] }
+        service.nonMusicSTLIDs = ["andy-id"]
+        service.feedFetcher = { queue.removeFirst() }
+        service.matchChannels([channel()], selectedGroupNames: ["SXM"], sortPrefixes: [])
+        return service
+    }
+
+    private func fetchFeed(_ service: SXMMetadataService) async {
+        await service.matchTask?.value
+        service.setFeedPollingEnabled(true)
+        await service.feedTask?.value
+        service.setFeedPollingEnabled(false)
+    }
 
     private func channel() -> Channel {
         Channel(id: "c1", name: "Radio Andy", streamURL: URL(string: "http://e/c1")!, group: "SXM")
@@ -110,6 +219,7 @@ final class SXMAdHoldTests: XCTestCase {
     private func tuned(nonMusic: Bool, responses: [[SXMTrack]]) async -> SXMMetadataService {
         let service = SXMMetadataService()
         var queue = responses
+        service.clock = { [unowned self] in self.now }
         service.stationListFetcher = { [(name: "Radio Andy", identifier: "andy-id"), (name: "ESPN Radio", identifier: "espn-id")] }
         service.trackFetcher = { _ in queue.isEmpty ? [] : queue.removeFirst() }
         service.matchChannels([channel()], selectedGroupNames: ["SXM"], sortPrefixes: [])
