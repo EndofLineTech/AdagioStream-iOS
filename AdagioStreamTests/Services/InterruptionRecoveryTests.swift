@@ -693,6 +693,49 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
         XCTAssertNil(service.interruptedSource, "stale capture must be dropped")
     }
 
+    /// Secondary hint .end after a long interruption whose .ended was missed:
+    /// the user has since started an audiobook, so the old library capture is
+    /// stale and must not hijack the audiobook.
+    func testHintEndWithOtherSourceLoadedDoesNotResumeStaleLibrary() async throws {
+        let service = AudioPlayerService.shared
+        let book = Audiobook(id: "b10", libraryItemId: "b10", libraryId: "lib1", title: "Book", updatedAt: 0)
+        defer { service.playbackSource = nil; service.stopFromUser() }
+        service.stop()
+        simulateBegan(service, source: .library(queue: [makeTrack(id: "old", title: "Old")], index: 0))
+        service.playbackSource = .audiobook(book)
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.silenceSecondaryAudioHintNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionSilenceSecondaryAudioHintTypeKey: AVAudioSession.SilenceSecondaryAudioHintType.end.rawValue])
+        for _ in 0..<200 where service.interruptedSource != nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertNil(service.interruptedSource, "stale capture must be dropped")
+        try await Task.sleep(nanoseconds: 800_000_000)  // past the 0.5s delayed restart
+        guard case .audiobook = service.playbackSource else {
+            return XCTFail("stale library capture hijacked the audiobook: \(String(describing: service.playbackSource))")
+        }
+    }
+
+    /// Dropping a stale RADIO capture must also undo what the fallback stop()
+    /// kept alive for it: time-shift recording and interruptionTime.
+    func testDroppingStaleRadioCaptureCancelsTimeShift() async throws {
+        let service = AudioPlayerService.shared
+        defer { service.stopFromUser() }
+        // Unroutable local port: no external traffic; isTimeShifted stays true
+        // until cancelAndCleanup() even if the download fails.
+        let channel = Channel(id: "r-stale", name: "Stale", streamURL: URL(string: "http://127.0.0.1:1/stream")!)
+        service.stop()
+        simulateBegan(service, source: .radio(channel))
+        service.interruptionTime = Date()
+        service.timeShiftBuffer.startCapture(for: channel)
+        XCTAssertTrue(service.timeShiftBuffer.isTimeShifted, "Precondition")
+
+        try await postInterruption(.began)  // nothing capturable → drop
+        XCTAssertNil(service.interruptedChannel)
+        XCTAssertFalse(service.timeShiftBuffer.isTimeShifted, "time-shift must be cancelled")
+        XCTAssertNil(service.interruptionTime)
+        try await postInterruption(.ended)  // rebalance counts + 46u gate
+    }
+
     /// A queue that finished (end-of-queue stop) must never be resumed by a
     /// later .ended. Queue state set via applyLibraryQueueState, as the resume
     /// path does, so this also proves playNextInQueue isn't a no-op after it.

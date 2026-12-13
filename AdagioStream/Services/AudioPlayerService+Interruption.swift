@@ -133,6 +133,11 @@ extension AudioPlayerService {
         // (long path below) deliberately doesn't apply here.
         if type == .end {
             Task { @MainActor in
+                // lir: same stale-capture rule as the long .ended path.
+                if self.interruptionCaptureIsStale {
+                    self.log.log("Secondary audio hint .end: captured source is stale (another source is loaded), dropping it", category: .interruption)
+                    self.dropStaleInterruptionCapture()
+                }
                 guard let capturedSource = self.interruptedSource else { return }
                 let sourceDesc: String = {
                     switch capturedSource {
@@ -337,7 +342,7 @@ extension AudioPlayerService {
                     // lir: nothing capturable now, so any leftover capture is from
                     // an older interruption whose .ended was missed — drop it, or
                     // this interruption's .ended would resume/tear down that.
-                    self.clearInterruptionState()
+                    self.dropStaleInterruptionCapture()
                 }
 
             case .ended:
@@ -380,9 +385,9 @@ extension AudioPlayerService {
                 // lir: on the long path the fallback's stop() cleared playbackSource;
                 // anything loaded now isn't the interrupted source — never resume
                 // over it or tear it down.
-                if !self.isRidingOutInterruption, self.playbackSource != nil, self.interruptedSource != nil {
+                if self.interruptionCaptureIsStale {
                     self.log.log("Interruption ended — captured source is stale (another source is loaded), dropping it", category: .interruption)
-                    self.clearInterruptionState()
+                    self.dropStaleInterruptionCapture()
                 }
                 guard let capturedSource = self.interruptedSource else {
                     if AudioPlayerService.shouldRestartEngineForBareInterruptionEnded(
@@ -586,6 +591,29 @@ extension AudioPlayerService {
     internal func takeInterruptedLibraryState() -> (api: NavidromeAPI?, elapsed: Double?, context: InterruptionSnapshot.LibraryQueueContext?) {
         defer { clearInterruptionState() }
         return (interruptedQueueAPI, interruptedElapsedSeconds, interruptedQueueContext)
+    }
+
+    /// lir: long-path capture (fallback stop() cleared playbackSource) while
+    /// something else has since loaded — resuming it would hijack that source.
+    internal var interruptionCaptureIsStale: Bool {
+        !isRidingOutInterruption && playbackSource != nil && interruptedSource != nil
+    }
+
+    /// lir: drops a capture that will never be resumed AND undoes what the
+    /// fallback stop() kept alive for it. A radio capture kept time-shift
+    /// recording, interruptionTime and SXM polling; the engine was left flagged
+    /// to run (bd tpu). The engine is only torn down when nothing is loaded, so
+    /// a loaded audiobook keeps playing.
+    internal func dropStaleInterruptionCapture() {
+        guard interruptedSource != nil || interruptedChannel != nil else { return }
+        let wasRadio = interruptedChannel != nil
+        clearInterruptionState()
+        if wasRadio {
+            timeShiftBuffer.cancelAndCleanup()
+            interruptionTime = nil
+            sxmService.stopPolling()
+        }
+        if playbackSource == nil { finishGenuineStopTeardown() }
     }
 
     /// Drops every captured interrupted* field — cancels any pending resume.
