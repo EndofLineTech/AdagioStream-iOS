@@ -1,0 +1,197 @@
+// NeverPlayedStopTests.swift
+//
+// beads_mobilemusic-j41: when VLC stops or ends a source it never decoded a
+// single audio frame of (e.g. an MP4 with its moov atom at the end, served
+// without Range support), syncState() must surface an error and must not
+// auto-advance. Observed real sequence for that reproducer:
+//   stopped → opening → buffering → esAdded → playing → ended (time 0)
+//   → stopped, readBytes ≈ 2× file size, time 0, playedAudioBuffers 0
+//   (decodedAudio is 0 or 1 depending on timing, so it is not the signal).
+// syncState() reads mediaPlayer.state on the main actor, so it may see
+// either .ended or .stopped — both are covered.
+//
+// Drives the real syncState() with a stubbed VLCMediaPlayer.
+
+#if os(iOS)
+import XCTest
+@testable import AdagioStream
+@preconcurrency import VLCKitSPM
+
+private final class StubMedia: VLCMedia {
+    var readBytes: Int32 = 0
+    var playedAudioBuffers: Int32 = 0
+    var stubDecodedAudio: Int32 = 1  // reproducer decodes 0 or 1 block, plays none
+    // VLC 3 keeps the last stats snapshot after the input ends, so a download
+    // that took over ~1 s still reports inputBitrate > 0 at .ended/.stopped.
+    var stubInputBitrate: Float = 0
+    override var statistics: VLCMedia.Stats {
+        VLCMedia.Stats(
+            readBytes: readBytes, inputBitrate: stubInputBitrate, demuxReadBytes: 0, demuxBitrate: 0,
+            demuxCorrupted: 0, demuxDiscontinuity: 0, decodedVideo: 0, decodedAudio: stubDecodedAudio,
+            displayedPictures: 0, lostPictures: 0, playedAudioBuffers: playedAudioBuffers, lostAudioBuffers: 0,
+            sentPackets: 0, sentBytes: 0, sendBitrate: 0
+        )
+    }
+}
+
+private final class StubPlayer: VLCMediaPlayer {
+    var stubState: VLCMediaPlayerState = .stopped
+    let stubMedia = StubMedia(url: URL(string: "http://127.0.0.1:9/stub")!)
+    override var state: VLCMediaPlayerState { stubState }
+    var stubTimeMs: Int32 = 0
+    override var isPlaying: Bool { false }
+    override var time: VLCTime {
+        get { VLCTime(int: stubTimeMs) }
+        set { _ = newValue }
+    }
+    override var media: VLCMedia? {
+        get { stubMedia }
+        set { _ = newValue }
+    }
+}
+
+@MainActor
+final class NeverPlayedStopTests: XCTestCase {
+
+    private let service = AudioPlayerService.shared
+    private var originalPlayer: VLCMediaPlayer!
+    private var stub: StubPlayer!
+    private let neverPlayedMessage = AudioPlayerService.neverPlayedMessage
+
+    override func setUp() async throws {
+        originalPlayer = service.mediaPlayer
+        stub = StubPlayer()
+        service.mediaPlayer = stub
+        service.error = nil
+    }
+
+    override func tearDown() async throws {
+        service.stop()
+        service.mediaPlayer = originalPlayer
+        service.error = nil
+    }
+
+    /// Mirrors the state startLibraryTrack() leaves behind, without starting VLC.
+    private func activateLibrary(decodedSoFar: Int32) {
+        let tracks = [makeTrack(id: "j41-a", title: "A"), makeTrack(id: "j41-b", title: "B")]
+        service.currentChannel = nil
+        service.currentTrack = tracks[0]
+        service.playbackSource = .library(queue: tracks, index: 0)
+        service.currentQueueIndex = 0
+        service.queueAPI = NavidromeAPI(host: URL(string: "http://127.0.0.1:9")!, username: "u", password: "p")
+        service.streamStartTime = Date()
+        service.lastActiveDecodedAudio = decodedSoFar
+        service.isActiveSession = true
+    }
+
+    /// Mirrors the state startStream(for:) leaves behind, without starting VLC.
+    private func activateRadio(decodedSoFar: Int32) {
+        service.currentChannel = Channel(
+            id: "j41-radio", name: "J41 Radio",
+            streamURL: URL(string: "http://127.0.0.1:9/radio")!, group: "Test"
+        )
+        service.streamStartTime = Date()
+        service.lastActiveDecodedAudio = decodedSoFar
+        service.isActiveSession = true
+    }
+
+    private func vlc(_ state: VLCMediaPlayerState, readBytes: Int32, playedBuffers: Int32, timeMs: Int32,
+                     decoded: Int32? = nil, inputBitrate: Float = 0) {
+        stub.stubState = state
+        stub.stubMedia.readBytes = readBytes
+        stub.stubMedia.playedAudioBuffers = playedBuffers
+        stub.stubMedia.stubDecodedAudio = decoded ?? playedBuffers * 2 + 1
+        stub.stubMedia.stubInputBitrate = inputBitrate
+        stub.stubTimeMs = timeMs
+    }
+
+    // MARK: - Slow download: decodedAudio 0 with a stale inputBitrate > 0
+
+    private func assertNeverPlayedHalts(_ state: VLCMediaPlayerState, radio: Bool,
+                                        file: StaticString = #filePath, line: UInt = #line) {
+        if radio { activateRadio(decodedSoFar: 0) } else { activateLibrary(decodedSoFar: 0) }
+        vlc(state, readBytes: 907_986, playedBuffers: 0, timeMs: 0, decoded: 0, inputBitrate: 0.9)
+
+        service.syncState()
+
+        XCTAssertEqual(service.error, neverPlayedMessage, file: file, line: line)
+        XCTAssertFalse(service.isBuffering, "Must not spin forever", file: file, line: line)
+        XCTAssertFalse(service.isActiveSession, file: file, line: line)
+        if !radio { XCTAssertEqual(service.currentQueueIndex, 0, file: file, line: line) }
+    }
+
+    func testLibraryEndedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.ended, radio: false) }
+    func testLibraryStoppedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.stopped, radio: false) }
+    func testRadioStoppedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.stopped, radio: true) }
+    func testRadioEndedNoDecodeStaleBitrateShowsError() { assertNeverPlayedHalts(.ended, radio: true) }
+
+    // MARK: - Library
+
+    func testLibraryEndedWithoutPlayingShowsErrorAndDoesNotAdvance() {
+        activateLibrary(decodedSoFar: 0)
+        vlc(.ended, readBytes: 907_986, playedBuffers: 0, timeMs: 0)
+
+        service.syncState()
+
+        XCTAssertEqual(service.error, neverPlayedMessage)
+        XCTAssertEqual(service.currentQueueIndex, 0, "A track that never played must not auto-advance")
+        XCTAssertFalse(service.isActiveSession)
+        XCTAssertFalse(service.isBuffering)
+    }
+
+    func testLibraryStoppedWithoutPlayingShowsError() {
+        activateLibrary(decodedSoFar: 0)
+        vlc(.stopped, readBytes: 907_986, playedBuffers: 0, timeMs: 0)
+
+        service.syncState()
+
+        XCTAssertEqual(service.error, neverPlayedMessage)
+        XCTAssertEqual(service.currentQueueIndex, 0)
+        XCTAssertFalse(service.isActiveSession)
+        XCTAssertFalse(service.isBuffering, "Must not leave a spinner up forever")
+    }
+
+    func testLibraryRealEndStillAdvances() {
+        activateLibrary(decodedSoFar: 800)
+        vlc(.ended, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
+
+        service.syncState()
+
+        XCTAssertNil(service.error)
+        XCTAssertEqual(service.currentQueueIndex, 1, "Natural end of a played track must auto-advance")
+    }
+
+    // MARK: - Radio
+
+    func testRadioStoppedWithBytesButNoAudioShowsError() {
+        activateRadio(decodedSoFar: 0)
+        vlc(.stopped, readBytes: 907_986, playedBuffers: 0, timeMs: 0)
+
+        service.syncState()
+
+        XCTAssertEqual(service.error, neverPlayedMessage)
+        XCTAssertFalse(service.isActiveSession)
+    }
+
+    func testRadioStoppedAfterRealPlaybackShowsNoError() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.stopped, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+        service.syncState()
+
+        XCTAssertNil(service.error, "Unchanged: a stream that did play keeps the old no-error behaviour")
+    }
+
+    // MARK: - User stop
+
+    func testUserStopShowsNoError() {
+        activateLibrary(decodedSoFar: 0)
+        vlc(.stopped, readBytes: 907_986, playedBuffers: 0, timeMs: 0)
+
+        service.stop()
+        service.syncState()
+
+        XCTAssertNil(service.error, "Pressing stop must never surface an error")
+    }
+}
+#endif

@@ -72,7 +72,14 @@ struct MiniPlayerView: View {
                             .lineLimit(1)
                         // Library track: show the threaded artist name (bug hzl).
                         if let item = audioPlayer.nowPlaying, !item.isLiveStream {
-                            if let subtitle = audioPlayer.nowPlayingSubtitle, !subtitle.isEmpty {
+                            if let error = audioPlayer.error {
+                                // j41: a failed library track must say so, not
+                                // keep showing the artist line.
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                            } else if let subtitle = audioPlayer.nowPlayingSubtitle, !subtitle.isEmpty {
                                 Text(subtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
