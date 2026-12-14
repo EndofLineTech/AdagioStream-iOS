@@ -128,7 +128,7 @@ extension AudioPlayerService {
         // play(channel:) early-exits when the channel matches and the session
         // is active.  Clear the flag so the full teardown/restart runs.
         isActiveSession = false
-        play(channel: channel, userInitiated: false)
+        if let hook = pathReconnectPlayHook { hook(channel) } else { play(channel: channel, userInitiated: false) }
     }
 
     /// Re-attempt an automatic reconnect that was deferred because other audio

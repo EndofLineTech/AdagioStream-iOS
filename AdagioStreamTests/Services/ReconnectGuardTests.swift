@@ -152,5 +152,40 @@ final class ReconnectGuardSingletonTests: XCTestCase {
         XCTAssertTrue(service.claimReconnectGuard(path: "test-reclaim-after-release"), "Guard must be reclaimable after release")
         service.releaseReconnectGuard() // leave clean for other tests
     }
+
+    // MARK: - beads_mobilemusic-aqz.5: NetworkPathMonitor -> reconnect guard wiring
+
+    @MainActor
+    func testPathMonitorTransitionClaimsReconnectGuard() {
+        // Drives the monitor's onTransition exactly as configureNetworkPathMonitor
+        // installed it — deleting that assignment makes this fail. play() is
+        // replaced by a recorder so no session/work-item/persisted state is touched.
+        let service = AudioPlayerService.shared
+        let savedChannel = service.currentChannel
+        let savedSource = service.interruptedSource
+        let savedActive = service.isActiveSession
+        let savedPathTime = service.lastPathReconnectTime
+        service.releaseReconnectGuard()
+        service.lastPathReconnectTime = .distantPast
+        service.interruptedSource = nil // else the interruption gate suppresses the reconnect
+        let channel = Channel(id: "aqz5", name: "aqz5", streamURL: URL(string: "http://127.0.0.1:9/x")!)
+        service.currentChannel = channel
+        var played: [Channel] = []
+        service.pathReconnectPlayHook = { played.append($0) }
+        defer {
+            service.pathReconnectPlayHook = nil
+            service.releaseReconnectGuard()
+            service.currentChannel = savedChannel
+            service.interruptedSource = savedSource
+            service.isActiveSession = savedActive
+            service.lastPathReconnectTime = savedPathTime
+        }
+
+        XCTAssertNotNil(service.networkPathMonitor.onTransition, "onTransition must be wired by the service")
+        service.networkPathMonitor.onTransition?("test transition")
+
+        XCTAssertNotNil(service.reconnectInFlightSince, "A path transition must claim the reconnect guard")
+        XCTAssertEqual(played.map(\.id), ["aqz5"], "The reconnect must play the current channel")
+    }
 }
 #endif
