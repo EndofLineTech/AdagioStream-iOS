@@ -106,8 +106,9 @@ final class NeverPlayedStopTests: XCTestCase {
         service.currentChannel = nil
         service.currentTrack = tracks[0]
         service.playbackSource = .library(queue: tracks, index: 0)
-        service.currentQueueIndex = 0
-        service.queueAPI = NavidromeAPI(host: URL(string: "http://127.0.0.1:9")!, username: "u", password: "p")
+        // aqz.4: queue index/API are owned by PlaybackQueue; load them the way setQueue does.
+        service.applyLibraryQueueState(queueCount: tracks.count, index: 0, displayArtistName: nil,
+                                       api: NavidromeAPI(host: URL(string: "http://127.0.0.1:9")!, username: "u", password: "p"))
         service.streamStartTime = Date()
         service.lastActiveDecodedAudio = decodedSoFar
         service.isActiveSession = true

@@ -95,39 +95,10 @@ extension AudioPlayerService {
         shuffleOrder savedOrder: [Int] = [],
         shufflePosition savedPosition: Int = 0
     ) {
-        queueDisplayArtistName = displayArtistName
-        queueAPI = api
-        currentQueueIndex = index
-        if !shuffleEnabled {
-            shuffleOrder = []
-            shufflePosition = 0
-        } else if savedOrder.count == queueCount,
-                  savedOrder.indices.contains(savedPosition),
-                  savedOrder[savedPosition] == index {
-            shuffleOrder = savedOrder
-            shufflePosition = savedPosition
-        } else {
-            shuffleOrder = buildShuffleOrder(queueCount: queueCount, pinning: index)
-            shufflePosition = 0
-        }
-    }
-
-    // MARK: - Shuffle helpers (d6q.4)
-
-    /// Builds a shuffle permutation for `queueCount` tracks with `pinned`
-    /// fixed at position 0 (so the current track is first in the play order).
-    private func buildShuffleOrder(queueCount: Int, pinning pinnedIndex: Int) -> [Int] {
-        var rest = Array(0..<queueCount).filter { $0 != pinnedIndex }
-        rest.shuffle()
-        return [pinnedIndex] + rest
-    }
-
-    /// Builds a full shuffle permutation for `queueCount` tracks with no
-    /// position pinned (used on repeat-all wrap).
-    private func buildShuffleOrderFull(queueCount: Int) -> [Int] {
-        var order = Array(0..<queueCount)
-        order.shuffle()
-        return order
+        playbackQueue.load(
+            count: queueCount, index: index, displayArtistName: displayArtistName, api: api,
+            shuffleOrder: savedOrder, shufflePosition: savedPosition
+        )
     }
 
     // MARK: - Auto-advance (d6q.3 / d6q.4)
@@ -165,42 +136,29 @@ extension AudioPlayerService {
             return
         }
 
-        switch repeatMode {
-        case .one:
-            // Repeat current track: restart at the same index.
-            log.log("advance (repeat=.one): restarting track at index=\(index)", category: .player)
-            currentQueueIndex = index
-            startLibraryTrack(queue[index], inQueue: queue, at: index, via: api)
-
-        case .all:
-            if shuffleEnabled {
-                // Advance the shuffle cursor; wrap at the end.
-                let nextShufflePos = shufflePosition + 1
-                if nextShufflePos >= shuffleOrder.count {
-                    // Wrap: reshuffle the whole order (current track may reappear
-                    // at any position — that is the intended behaviour on wrap).
-                    log.log("advance (repeat=.all, shuffle): wrap — reshuffling \(queue.count) tracks", category: .player)
-                    shuffleOrder = buildShuffleOrderFull(queueCount: queue.count)
-                    shufflePosition = 0
-                } else {
-                    shufflePosition = nextShufflePos
-                    log.log("advance (repeat=.all, shuffle): shufflePos \(shufflePosition - 1) → \(shufflePosition)", category: .player)
-                }
-                let nextIndex = shuffleOrder[shufflePosition]
-                currentQueueIndex = nextIndex
-                startLibraryTrack(queue[nextIndex], inQueue: queue, at: nextIndex, via: api)
-            } else {
-                // No shuffle: advance linearly, wrap at the last track.
-                let nextIndex = (index + 1) % queue.count
-                log.log("advance (repeat=.all): \(index) → \(nextIndex) of \(queue.count)", category: .player)
-                currentQueueIndex = nextIndex
-                startLibraryTrack(queue[nextIndex], inQueue: queue, at: nextIndex, via: api)
-            }
-
-        case .off:
-            // Existing behaviour: next; stop at end of queue.
+        // .off: existing behaviour — next; stop at end of queue.
+        guard repeatMode != .off else {
             playNextInQueue()
+            return
         }
+
+        // .one restarts `index`; .all steps/wraps (shuffle wrap reshuffles the
+        // whole order — the current track may reappear anywhere). Neither can
+        // end a non-empty queue, so nil is unreachable here.
+        let fromShufflePos = shufflePosition
+        guard let nextIndex = playbackQueue.advance(from: index, count: queue.count) else { return }
+        if repeatMode == .one {
+            log.log("advance (repeat=.one): restarting track at index=\(index)", category: .player)
+        } else if shuffleEnabled {
+            if shufflePosition == 0 {
+                log.log("advance (repeat=.all, shuffle): wrap — reshuffling \(queue.count) tracks", category: .player)
+            } else {
+                log.log("advance (repeat=.all, shuffle): shufflePos \(fromShufflePos) → \(shufflePosition)", category: .player)
+            }
+        } else {
+            log.log("advance (repeat=.all): \(index) → \(nextIndex) of \(queue.count)", category: .player)
+        }
+        startLibraryTrack(queue[nextIndex], inQueue: queue, at: nextIndex, via: api)
     }
 
     /// Advances to the next track in the library queue (user-initiated).
@@ -222,49 +180,23 @@ extension AudioPlayerService {
             return
         }
 
-        if shuffleEnabled {
-            // Advance the shuffle cursor.
-            let nextShufflePos = shufflePosition + 1
-            if nextShufflePos >= shuffleOrder.count {
-                // End of shuffle order.
-                if repeatMode == .all {
-                    // Repeat-all: reshuffle and wrap.
-                    shuffleOrder = buildShuffleOrderFull(queueCount: queue.count)
-                    shufflePosition = 0
-                } else {
-                    // No repeat (or .one — same behaviour as .off for manual nav): stop.
-                    log.log("playNextInQueue(shuffle): reached end of shuffle order (\(shufflePosition + 1)/\(shuffleOrder.count)) — stopping", category: .player)
-                    stopFromUser()  // lir: a finished queue is never resumable
-                    return
-                }
+        guard let nextIndex = playbackQueue.next(from: index, count: queue.count) else {
+            // End of queue / shuffle order with no repeat (or .one — a no-trap
+            // for manual nav): stop.
+            if shuffleEnabled {
+                log.log("playNextInQueue(shuffle): reached end of shuffle order (\(shufflePosition + 1)/\(shuffleOrder.count)) — stopping", category: .player)
             } else {
-                shufflePosition = nextShufflePos
+                log.log("playNextInQueue: reached end of queue (\(index + 1)/\(queue.count)) — stopping", category: .player)
             }
-            let nextIndex = shuffleOrder[shufflePosition]
-            log.log("playNextInQueue(shuffle): shufflePos \(shufflePosition), queueIndex \(index) → \(nextIndex)", category: .player)
-            currentQueueIndex = nextIndex
-            startLibraryTrack(queue[nextIndex], inQueue: queue, at: nextIndex, via: api)
+            stopFromUser()  // lir: a finished queue is never resumable
             return
         }
 
-        // No shuffle.
-        let nextIndex: Int
-        if index + 1 >= queue.count {
-            if repeatMode == .all {
-                // Wrap to start.
-                nextIndex = 0
-            } else {
-                // No repeat (or .one — one is a no-trap for manual nav): stop.
-                log.log("playNextInQueue: reached end of queue (\(index + 1)/\(queue.count)) — stopping", category: .player)
-                stopFromUser()  // lir: a finished queue is never resumable
-                return
-            }
+        if shuffleEnabled {
+            log.log("playNextInQueue(shuffle): shufflePos \(shufflePosition), queueIndex \(index) → \(nextIndex)", category: .player)
         } else {
-            nextIndex = index + 1
+            log.log("playNextInQueue: \(index) → \(nextIndex) of \(queue.count) (repeat=\(repeatMode))", category: .player)
         }
-
-        log.log("playNextInQueue: \(index) → \(nextIndex) of \(queue.count) (repeat=\(repeatMode))", category: .player)
-        currentQueueIndex = nextIndex
         startLibraryTrack(queue[nextIndex], inQueue: queue, at: nextIndex, via: api)
     }
 
@@ -286,37 +218,12 @@ extension AudioPlayerService {
             return
         }
 
+        let prevIndex = playbackQueue.previous(from: index, count: queue.count)
         if shuffleEnabled {
-            if shufflePosition > 0 {
-                shufflePosition -= 1
-            } else if repeatMode == .all {
-                // Wrap to end of shuffle order.
-                shufflePosition = shuffleOrder.count - 1
-            }
-            // else: at start with no repeat — stay (restart current track).
-            let prevIndex = shuffleOrder[shufflePosition]
             log.log("playPreviousInQueue(shuffle): shufflePos \(shufflePosition), queueIndex \(index) → \(prevIndex)", category: .player)
-            currentQueueIndex = prevIndex
-            startLibraryTrack(queue[prevIndex], inQueue: queue, at: prevIndex, via: api)
-            return
-        }
-
-        // No shuffle.
-        let prevIndex: Int
-        if index == 0 {
-            if repeatMode == .all {
-                // Wrap to last track.
-                prevIndex = queue.count - 1
-            } else {
-                // No repeat (or .one): restart current track.
-                prevIndex = 0
-            }
         } else {
-            prevIndex = index - 1
+            log.log("playPreviousInQueue: \(index) → \(prevIndex) of \(queue.count) (repeat=\(repeatMode))", category: .player)
         }
-
-        log.log("playPreviousInQueue: \(index) → \(prevIndex) of \(queue.count) (repeat=\(repeatMode))", category: .player)
-        currentQueueIndex = prevIndex
         startLibraryTrack(queue[prevIndex], inQueue: queue, at: prevIndex, via: api)
     }
 
@@ -342,21 +249,18 @@ extension AudioPlayerService {
     ///
     /// Applies only to the `.library` queue; radio is unaffected.
     public func toggleShuffle() {
-        shuffleEnabled.toggle()
+        var playing: (count: Int, index: Int)?
+        if case .library(let queue, let index) = playbackSource {
+            playing = (queue.count, index)
+        }
+        playbackQueue.toggleShuffle(playing: playing)
         log.log("toggleShuffle: → \(shuffleEnabled)", category: .player)
 
         if shuffleEnabled {
-            // Build a new shuffle order, pinning the current track at position 0.
-            if case .library(let queue, let index) = playbackSource {
-                shuffleOrder = buildShuffleOrder(queueCount: queue.count, pinning: index)
-                shufflePosition = 0
-                log.log("toggleShuffle: built order for \(queue.count) tracks, current=\(index) pinned at pos 0", category: .player)
+            if let playing {
+                log.log("toggleShuffle: built order for \(playing.count) tracks, current=\(playing.index) pinned at pos 0", category: .player)
             }
         } else {
-            // Restore natural order — currentQueueIndex already holds the correct
-            // canonical index, so just clear the shuffle structures.
-            shuffleOrder = []
-            shufflePosition = 0
             log.log("toggleShuffle: cleared shuffle order, resuming from queueIndex=\(currentQueueIndex.map(String.init) ?? "nil")", category: .player)
         }
 
@@ -442,18 +346,10 @@ extension AudioPlayerService {
 
         log.log("playQueueItem(at:): jumping to index=\(index) (\"\(queue[index].title)\")", category: .player)
 
-        currentQueueIndex = index
-
-        // Update shuffle cursor to match the new position.
-        if shuffleEnabled {
-            if let pos = shuffleOrder.firstIndex(of: index) {
-                shufflePosition = pos
-            } else {
-                // index not in current shuffle order — rebuild from this track.
-                shuffleOrder = buildShuffleOrder(queueCount: queue.count, pinning: index)
-                shufflePosition = 0
-                log.log("playQueueItem(at:): index=\(index) not in shuffle order — rebuilt order", category: .player)
-            }
+        // Sets the index and moves the shuffle cursor to it (rebuilding the
+        // order from this track if it isn't in it).
+        if playbackQueue.jump(to: index, count: queue.count) {
+            log.log("playQueueItem(at:): index=\(index) not in shuffle order — rebuilt order", category: .player)
         }
 
         startLibraryTrack(queue[index], inQueue: queue, at: index, via: api)
@@ -493,38 +389,14 @@ extension AudioPlayerService {
         let item = newQueue.remove(at: sourceIndex)
         newQueue.insert(item, at: destinationIndex)
 
-        // Compute the new canonical index of the currently-playing track.
-        // A move can shift the playing index when:
-        //   - sourceIndex < playingIndex and destinationIndex >= playingIndex: index shifts down by 1
-        //   - sourceIndex > playingIndex and destinationIndex <= playingIndex: index shifts up by 1
-        //   - sourceIndex == playingIndex: the playing track moved; index = destinationIndex
-        let newPlayingIndex: Int
-        if sourceIndex == playingIndex {
-            newPlayingIndex = destinationIndex
-        } else if sourceIndex < playingIndex && destinationIndex >= playingIndex {
-            newPlayingIndex = playingIndex - 1
-        } else if sourceIndex > playingIndex && destinationIndex <= playingIndex {
-            newPlayingIndex = playingIndex + 1
-        } else {
-            newPlayingIndex = playingIndex
-        }
-
-        // Remap shuffleOrder: each element is a canonical-queue index, so apply
-        // the same index-shift logic to every element in shuffleOrder.
+        // New canonical index of the playing track; the shuffle order (canonical
+        // indices) gets the same shift, so the cursor still points at it.
+        let newPlayingIndex = playbackQueue.move(from: sourceIndex, to: destinationIndex, playingIndex: playingIndex)
         if shuffleEnabled && !shuffleOrder.isEmpty {
-            shuffleOrder = shuffleOrder.map { idx -> Int in
-                if idx == sourceIndex { return destinationIndex }
-                if sourceIndex < idx && idx <= destinationIndex { return idx - 1 }
-                if destinationIndex <= idx && idx < sourceIndex { return idx + 1 }
-                return idx
-            }
-            // shufflePosition still points to the playing track's shuffle slot —
-            // no change needed there since shuffleOrder[shufflePosition] was remapped.
             let remappedIdx = shufflePosition < shuffleOrder.count ? shuffleOrder[shufflePosition] : -1
             log.log("moveQueueItem: shuffleOrder remapped, shufflePosition=\(shufflePosition) now points to queueIndex=\(remappedIdx)", category: .player)
         }
 
-        currentQueueIndex = newPlayingIndex
         // Update playbackSource with the new queue snapshot and playing index.
         playbackSource = .library(queue: newQueue, index: newPlayingIndex)
 
