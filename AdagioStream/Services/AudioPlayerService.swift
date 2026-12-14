@@ -365,6 +365,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     // see a stale "unknown" instead of live network status.
     internal let networkPathMonitor = NetworkPathMonitor()
     internal let remoteCommands = RemoteCommandConfigurator()
+    /// Test seam: replaces the play() call a path-transition reconnect makes.
+    internal var pathReconnectPlayHook: ((Channel) -> Void)?
     internal var lastPathReconnectTime: Date = .distantPast
     /// Minimum interval between path-monitor-triggered reconnects.  A subway
     /// or tower handoff can fire several path events in quick succession;
