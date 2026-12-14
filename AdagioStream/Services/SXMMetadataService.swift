@@ -72,6 +72,19 @@ public final class SXMMetadataService: ObservableObject {
         return now.timeIntervalSince(seen) < Self.adHoldLimit
     }
 
+    /// Drops feed rows the feed hasn't confirmed within adHoldLimit, so a list
+    /// reopened after a long stop, or a failing feed, never shows hours-old
+    /// rows (beads_mobilemusic-e2k). Same bound as the ad hold: every row the
+    /// feed publishes is at most that old, so this never cuts a live row.
+    private func dropStaleFeedRows() {
+        let now = clock()
+        let fresh = feedTracks.filter { id, _ in
+            guard let identifier = channelDeeplinkMap[id], let seen = feedLastRealSeen[identifier] else { return false }
+            return now.timeIntervalSince(seen) < Self.adHoldLimit
+        }
+        if fresh != feedTracks { feedTracks = fresh }
+    }
+
     private func session(for source: SXMMetadataSource) -> URLSession {
         source == .stellartunerlog ? APISession.stellartunerlog : APISession.xmplaylist
     }
@@ -482,6 +495,7 @@ public final class SXMMetadataService: ObservableObject {
 
     private func startFeedPolling() {
         stopFeedPolling()
+        dropStaleFeedRows()
         log.log("Starting feed polling (interval=\(feedPollInterval)s)", category: .sxm)
         fetchFeed()
         feedTimer = Timer.scheduledTimer(withTimeInterval: feedPollInterval, repeats: true) { [weak self] _ in
@@ -520,13 +534,16 @@ public final class SXMMetadataService: ObservableObject {
                     snapshot = await fetchStellarTunerLogFeed(source: feedSource)
                 }
             }
-            guard let snapshot,
-                  isFeedCurrent(
+            guard isFeedCurrent(
                     generation: generation,
                     source: feedSource,
                     mapping: mapping,
                     identities: identities
                   ) else { return }
+            guard let snapshot else {
+                dropStaleFeedRows()
+                return
+            }
 
             let now = clock()
             var newFeedTracks: [String: SXMTrack] = [:]

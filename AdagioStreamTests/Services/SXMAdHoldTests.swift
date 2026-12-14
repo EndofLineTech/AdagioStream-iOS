@@ -180,6 +180,36 @@ final class SXMAdHoldTests: XCTestCase {
         XCTAssertEqual(service.lastRealSeen["andy-id"], now)
     }
 
+    // MARK: - Feed staleness (beads_mobilemusic-e2k)
+
+    func testFeedRestartDropsRowsStaleAfterLongStop() async {
+        let service = feedService(feeds: [["andy-id": segment("final score")], nil])
+        await fetchFeed(service)
+        now += 2 * 3600
+        service.setFeedPollingEnabled(true)  // first fetch not yet landed
+        XCTAssertEqual(service.feedTracks, [:])
+        await service.feedTask?.value
+        service.setFeedPollingEnabled(false)
+    }
+
+    func testFeedFailurePastLimitDropsRows() async {
+        let service = feedService(feeds: [["andy-id": segment("show")], nil])
+        await fetchFeed(service)
+        service.setFeedPollingEnabled(true)
+        now += SXMMetadataService.adHoldLimit + 60  // failure lands after the limit
+        await service.feedTask?.value
+        service.setFeedPollingEnabled(false)
+        XCTAssertEqual(service.feedTracks, [:])
+    }
+
+    func testSingleFeedFailureWithinLimitKeepsRows() async {
+        let service = feedService(feeds: [["andy-id": segment("show")], nil])
+        await fetchFeed(service)
+        now += 30
+        await fetchFeed(service)
+        XCTAssertEqual(service.feedTracks, ["c1": segment("show")])
+    }
+
     // MARK: - Wiring
 
     func testCatalogFetchCapturesNonMusicIDsAndSourceSwitchClears() async {
@@ -222,7 +252,7 @@ final class SXMAdHoldTests: XCTestCase {
 
     private var now = Date(timeIntervalSince1970: 1_000_000)
 
-    private func feedService(feeds: [[String: SXMTrack]]) -> SXMMetadataService {
+    private func feedService(feeds: [[String: SXMTrack]?]) -> SXMMetadataService {
         let service = SXMMetadataService()
         var queue = feeds
         service.clock = { [unowned self] in self.now }
