@@ -109,8 +109,11 @@ final class RemoteCommandConfiguratorTests: XCTestCase {
         configurator.configure(target: target)
         configurator.configure(target: target)
 
-        for command in all {
-            XCTAssertLessThanOrEqual(command.handlers.count, 1)
+        for i in [0, 1, 2, 3, 4, 5, 10] {
+            XCTAssertEqual(all[i].handlers.count, 1, "registered command \(i)")
+        }
+        for i in 6...9 {
+            XCTAssertEqual(all[i].handlers.count, 0, "unregistered command \(i)")
         }
         let calls = await dispatch(c.play)
         XCTAssertEqual(calls, ["resume"])

@@ -82,33 +82,6 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
             ".radio source item must be live-stream (no progress bar or scrubber)")
     }
 
-    // MARK: - changePlaybackPosition command enablement decision
-
-    /// Pure decision: library → scrubber enabled, radio → disabled.
-    /// This mirrors the logic in RemoteCommandConfigurator.update(for:).
-    func testChangePlaybackPositionEnabledForLibrary() {
-        let source = PlaybackSource.library(queue: [makeTrack()], index: 0)
-        XCTAssertTrue(
-            isChangePlaybackPositionEnabled(for: source),
-            "MPChangePlaybackPositionCommand must be enabled for .library (finite track scrubber)"
-        )
-    }
-
-    func testChangePlaybackPositionDisabledForRadio() {
-        let source = PlaybackSource.radio(makeChannel())
-        XCTAssertFalse(
-            isChangePlaybackPositionEnabled(for: source),
-            "MPChangePlaybackPositionCommand must be disabled for .radio (live, non-seekable)"
-        )
-    }
-
-    func testChangePlaybackPositionDisabledWhenNoSource() {
-        XCTAssertFalse(
-            isChangePlaybackPositionEnabled(for: nil),
-            "MPChangePlaybackPositionCommand must be disabled when no source is active"
-        )
-    }
-
     // MARK: - next/prev always enabled
 
     func testNextPrevAlwaysEnabled() {
@@ -238,12 +211,6 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
     }
 
     // MARK: - Remote-command decision mirrors (no VLC)
-
-    /// Mirror of RemoteCommandConfigurator.update(for:) enablement decision.
-    private func isChangePlaybackPositionEnabled(for source: PlaybackSource?) -> Bool {
-        if case .library = source { return true }
-        return false
-    }
 
     /// next/prev are always enabled regardless of source.
     private func isNextPrevEnabled(for source: PlaybackSource?) -> Bool {
