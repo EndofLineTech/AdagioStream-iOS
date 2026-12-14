@@ -39,7 +39,8 @@ final class VLCPlayerOptionsTests: XCTestCase {
             let deadline = Date().addingTimeInterval(timeout)
             while !done(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
         }
-        pump(until: { media.statistics.decodedAudio > 0 }, timeout: 8)
+        // 30 s: slow CI runners took >8 s to start decoding (q4v); exits early on success.
+        pump(until: { media.statistics.decodedAudio > 0 }, timeout: 30)
         XCTAssertGreaterThan(media.statistics.decodedAudio, 0, "audio must decode")
         // Video and audio ES start together, so a full 2 s past first decoded
         // audio is ample time for a video decoder to have produced frames.
