@@ -589,11 +589,13 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
     func testSnapshotCapturesLibraryQueueContext() {
         let service = AudioPlayerService.shared
         let prevSource = service.playbackSource
-        defer { service.playbackSource = prevSource; service.shuffleOrder = []; service.shufflePosition = 0; service.queueDisplayArtistName = nil }
+        let prevShuffle = service.shuffleEnabled
+        defer { service.stop(); service.playbackSource = prevSource; service.shuffleEnabled = prevShuffle }
         service.playbackSource = .library(queue: [makeTrack(id: "a", title: "A"), makeTrack(id: "b", title: "B")], index: 1)
-        service.shuffleOrder = [0, 1]
-        service.shufflePosition = 1
-        service.queueDisplayArtistName = "Album Artist"
+        // aqz.4: shuffle state is owned by PlaybackQueue; load it the way the lir resume does.
+        service.shuffleEnabled = true
+        service.applyLibraryQueueState(queueCount: 2, index: 1, displayArtistName: "Album Artist", api: makeAPI(),
+                                       shuffleOrder: [0, 1], shufflePosition: 1)
 
         XCTAssertEqual(service.captureInterruptionSnapshot()?.queueContext,
                        .init(displayArtistName: "Album Artist", shuffleOrder: [0, 1], shufflePosition: 1))

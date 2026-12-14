@@ -155,12 +155,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// The current chapter, derived from `audiobookGlobalTime`. nil when none.
     @Published public internal(set) var currentChapter: AudiobookChapter?
 
-    // MARK: - Queue state (d6q.1)
-
-    /// The index of the currently-playing track within the `.library` queue.
-    /// Nil when in radio mode or when nothing is playing.
-    @Published public internal(set) var currentQueueIndex: Int?
-
     // MARK: - Elapsed + Duration (d6q.6)
 
     /// Current playback position in seconds for the active library track.
@@ -174,7 +168,20 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// Sourced first from VLC's parsed media length; falls back to `Track.duration`.
     @Published public internal(set) var trackDuration: Double? = nil
 
-    // MARK: - Repeat + Shuffle (d6q.4)
+    // MARK: - Queue state + Repeat + Shuffle (d6q.1 / d6q.4, aqz.4)
+
+    /// Library queue navigation state and math (index, shuffle order/cursor,
+    /// repeat/shuffle modes, display artist, API). The tracks stay in
+    /// `playbackSource`. One `@Published` value: views observing the facades
+    /// below update via `objectWillChange`; Combine subscribers map
+    /// `$playbackQueue` (see CarPlayTemplateManager). Settable only because the
+    /// service is split across files; its fields are private(set), so it
+    /// changes only through PlaybackQueue methods (and the two preferences).
+    @Published internal var playbackQueue = PlaybackQueue()
+
+    /// The index of the currently-playing track within the `.library` queue.
+    /// Nil when in radio mode or when nothing is playing.
+    public var currentQueueIndex: Int? { playbackQueue.currentIndex }
 
     /// Repeat mode for the library queue (`.off` / `.all` / `.one`).
     ///
@@ -185,55 +192,34 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     ///           governs auto-advance, not user-initiated navigation.
     ///
     /// Radio is unaffected; this value is ignored when `playbackSource == .radio`.
-    @Published public var repeatMode: RepeatMode = .off
+    public var repeatMode: RepeatMode {
+        get { playbackQueue.repeatMode }
+        set { playbackQueue.repeatMode = newValue }
+    }
 
     /// Whether the library queue plays in shuffled order.
     ///
     /// **Order model:** the canonical `[Track]` queue inside `PlaybackSource`
-    /// is never mutated.  When shuffle is enabled, `shuffleOrder` holds a
-    /// permutation of indices into that queue.  `shufflePosition` is the
-    /// cursor into `shuffleOrder` (so `shuffleOrder[shufflePosition]` is the
-    /// index of the currently-playing track in the canonical queue).
-    ///
-    /// **Toggle-on behaviour:** the current track keeps playing; the remaining
-    /// positions in `shuffleOrder` after the current one are shuffled randomly.
-    ///
-    /// **Toggle-off behaviour:** `shuffleOrder` is cleared.  Navigation resumes
-    /// using the track's natural index in the canonical queue (the value already
-    /// stored in `currentQueueIndex`).
-    ///
-    /// **Wrap-on-repeat-all:** when `repeatMode == .all` and the shuffle cursor
-    /// reaches the end, the order is reshuffled from scratch (the current track
-    /// is allowed to appear at any position in the new order — it may repeat
-    /// back-to-back).
+    /// is never mutated by shuffle.  `PlaybackQueue.shuffleOrder` holds a
+    /// permutation of indices into it; `shufflePosition` is the cursor.
+    /// Toggle-on pins the current track first; toggle-off clears the order and
+    /// resumes from `currentQueueIndex`; repeat-all wrap reshuffles from
+    /// scratch.  Setting this directly (preferences) does not rebuild the
+    /// order — use `toggleShuffle()`.
     ///
     /// Radio is unaffected.
-    @Published public var shuffleEnabled: Bool = false
+    public var shuffleEnabled: Bool {
+        get { playbackQueue.shuffleEnabled }
+        set { playbackQueue.shuffleEnabled = newValue }
+    }
 
-    /// The shuffled index sequence.  Each element is an index into the
-    /// canonical queue.  Empty when shuffle is off.
-    ///
-    /// Invariant while shuffle is on: `shuffleOrder` is a permutation of
-    /// `0..<queue.count`.  The element at `shufflePosition` equals
-    /// `currentQueueIndex`.
-    internal var shuffleOrder: [Int] = []
-
-    /// Cursor into `shuffleOrder` pointing at the currently-playing track.
-    /// Undefined when `shuffleEnabled == false`.
-    internal var shufflePosition: Int = 0
-
-    /// The display artist name that applies to every track in the current
-    /// library queue (e.g. the album artist).  Stored alongside the queue so
-    /// it carries forward as next/previous advance the index.
-    /// Per-track artist is preferred if the track itself exposes one; this
-    /// value is the queue-level fallback when the track's own subtitle is
-    /// just an `artistId`.
-    internal var queueDisplayArtistName: String?
-
-    /// The NavidromeAPI instance in use for the current library queue.
-    /// Retained so `playNextInQueue()` and `playPreviousInQueue()` can build
-    /// stream URLs without the UI having to re-supply `api` on every call.
-    internal var queueAPI: NavidromeAPI?
+    /// Read-only views onto queue-owned state (mutated only by PlaybackQueue).
+    internal var shuffleOrder: [Int] { playbackQueue.shuffleOrder }
+    internal var shufflePosition: Int { playbackQueue.shufflePosition }
+    internal var queueDisplayArtistName: String? { playbackQueue.displayArtistName }
+    /// The NavidromeAPI the current library queue was started with; nil when
+    /// no library queue is loaded (next/previous/advance no-op).
+    internal var queueAPI: NavidromeAPI? { playbackQueue.api }
 
     /// The ordered list of `Track` objects in the current library queue.
     /// Derived from `playbackSource` so it is always in sync with the
@@ -1155,11 +1141,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         currentTrackArtistName = nil
         nowPlayingSubtitle = nil           // bug hzl: clear in-app player subtitle
         nowPlayingArtworkURL = nil         // clear in-app player artwork on stop
-        currentQueueIndex = nil            // d6q.1: clear queue index on stop
-        queueAPI = nil
-        queueDisplayArtistName = nil
-        shuffleOrder = []                  // d6q.4: clear shuffle state on stop
-        shufflePosition = 0
+        playbackQueue.clear()              // d6q.1/d6q.4: clear queue index, API, artist, shuffle state on stop
         trackElapsed = 0.0                 // d6q.6: clear scrubber on stop
         trackDuration = nil
         playbackSource = nil               // d6q.7: mirror into PlaybackSource seam

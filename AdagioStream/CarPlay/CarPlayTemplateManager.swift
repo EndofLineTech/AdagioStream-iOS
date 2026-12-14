@@ -214,13 +214,19 @@ class CarPlayTemplateManager: NSObject {
 
         // 8rg.2: observe shuffle + repeat so the CarPlay now-playing buttons
         // stay in sync with the player state for library playback.
-        shuffleCancellable = audioPlayer.$shuffleEnabled
+        // aqz.4: both live in the single @Published playbackQueue; map + dedupe
+        // so only shuffle/repeat changes (not index moves) rebuild the buttons.
+        shuffleCancellable = audioPlayer.$playbackQueue
+            .map(\.shuffleEnabled)
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateNowPlayingButtons()
             }
 
-        repeatCancellable = audioPlayer.$repeatMode
+        repeatCancellable = audioPlayer.$playbackQueue
+            .map(\.repeatMode)
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateNowPlayingButtons()
@@ -783,7 +789,7 @@ class CarPlayTemplateManager: NSObject {
         let shuffleButton = CPNowPlayingShuffleButton { [weak self] _ in
             Task { @MainActor in
                 self?.audioPlayer.toggleShuffle()
-                // updateNowPlayingButtons is driven by the $shuffleEnabled
+                // updateNowPlayingButtons is driven by the $playbackQueue shuffle
                 // publisher so no explicit call is needed here.
             }
         }
@@ -792,7 +798,7 @@ class CarPlayTemplateManager: NSObject {
         let repeatButton = CPNowPlayingRepeatButton { [weak self] _ in
             Task { @MainActor in
                 self?.audioPlayer.cycleRepeatMode()
-                // updateNowPlayingButtons is driven by the $repeatMode
+                // updateNowPlayingButtons is driven by the $playbackQueue repeat
                 // publisher so no explicit call is needed here.
             }
         }
