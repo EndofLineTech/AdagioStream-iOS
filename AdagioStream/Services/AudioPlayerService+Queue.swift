@@ -74,22 +74,42 @@ extension AudioPlayerService {
         log.log("setQueue: \(tracks.count) tracks, startIndex=\(clampedIndex), artist=\"\(displayArtistName ?? "nil")\", shuffle=\(shuffleEnabled)", category: .player)
 
         // Store queue-level state before calling the internal player setup.
-        queueDisplayArtistName = displayArtistName
-        queueAPI = api
-        currentQueueIndex = clampedIndex
-
-        // (Re-)build the shuffle order for the new queue when shuffle is on.
-        // The start track is pinned to position 0; the rest are randomised.
-        if shuffleEnabled {
-            shuffleOrder = buildShuffleOrder(queueCount: tracks.count, pinning: clampedIndex)
-            shufflePosition = 0
-        } else {
-            shuffleOrder = []
-            shufflePosition = 0
-        }
+        applyLibraryQueueState(queueCount: tracks.count, index: clampedIndex, displayArtistName: displayArtistName, api: api)
 
         let track = tracks[clampedIndex]
         startLibraryTrack(track, inQueue: tracks, at: clampedIndex, via: api)
+    }
+
+    /// Sets the queue-level state next/previous/advance() depend on.
+    ///
+    /// setQueue() passes no saved shuffle order, so a fresh one is built with
+    /// `index` pinned first. Long-interruption resume (beads_mobilemusic-lir)
+    /// passes the pre-stop order/cursor so navigation continues where it was;
+    /// a saved order that no longer fits this queue/index (or shuffle toggled
+    /// since) falls back to the fresh-order rule.
+    internal func applyLibraryQueueState(
+        queueCount: Int,
+        index: Int,
+        displayArtistName: String?,
+        api: NavidromeAPI,
+        shuffleOrder savedOrder: [Int] = [],
+        shufflePosition savedPosition: Int = 0
+    ) {
+        queueDisplayArtistName = displayArtistName
+        queueAPI = api
+        currentQueueIndex = index
+        if !shuffleEnabled {
+            shuffleOrder = []
+            shufflePosition = 0
+        } else if savedOrder.count == queueCount,
+                  savedOrder.indices.contains(savedPosition),
+                  savedOrder[savedPosition] == index {
+            shuffleOrder = savedOrder
+            shufflePosition = savedPosition
+        } else {
+            shuffleOrder = buildShuffleOrder(queueCount: queueCount, pinning: index)
+            shufflePosition = 0
+        }
     }
 
     // MARK: - Shuffle helpers (d6q.4)
@@ -214,7 +234,7 @@ extension AudioPlayerService {
                 } else {
                     // No repeat (or .one — same behaviour as .off for manual nav): stop.
                     log.log("playNextInQueue(shuffle): reached end of shuffle order (\(shufflePosition + 1)/\(shuffleOrder.count)) — stopping", category: .player)
-                    stop()
+                    stopFromUser()  // lir: a finished queue is never resumable
                     return
                 }
             } else {
@@ -236,7 +256,7 @@ extension AudioPlayerService {
             } else {
                 // No repeat (or .one — one is a no-trap for manual nav): stop.
                 log.log("playNextInQueue: reached end of queue (\(index + 1)/\(queue.count)) — stopping", category: .player)
-                stop()
+                stopFromUser()  // lir: a finished queue is never resumable
                 return
             }
         } else {
@@ -593,10 +613,7 @@ extension AudioPlayerService {
         streamProbeTask?.cancel()
         streamProbeTask = nil
         probeStartTime = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil

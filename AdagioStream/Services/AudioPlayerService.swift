@@ -267,6 +267,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var interruptedSource: PlaybackSource?
     internal var interruptedQueueAPI: NavidromeAPI?
     internal var interruptedElapsedSeconds: Double?
+    /// beads_mobilemusic-lir: queue-level state stop() wipes (display artist,
+    /// shuffle order/cursor), carried so a long-interruption resume can
+    /// restore next/previous navigation. Library only.
+    internal var interruptedQueueContext: InterruptionSnapshot.LibraryQueueContext?
 
     // Gates the wedge watchdog (see startWedgeWatchdog/stopWedgeWatchdog): the
     // watchdog only matters while we intend to be playing, which is exactly
@@ -538,10 +542,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         streamProbeTask?.cancel()
         streamProbeTask = nil
         probeStartTime = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
@@ -699,10 +700,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isRidingOutInterruption {
             log.log("Clearing stale interruption state before stream start", category: .audioSession)
             isRidingOutInterruption = false
-            interruptedChannel = nil
-            interruptedSource = nil        // d6q.8
-            interruptedQueueAPI = nil      // d6q.8
-            interruptedElapsedSeconds = nil // d6q.8
+            clearInterruptionState()
             interruptionFallbackWorkItem?.cancel()
             interruptionFallbackWorkItem = nil
         }
@@ -950,10 +948,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         interruptionTime = nil
         timeShiftBuffer.cancelAndCleanup()
 
@@ -985,10 +980,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         log.log("pause() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         // Audiobookshelf E2: flush a progress sync before the stream pauses.
         if audiobookSession != nil { pauseAudiobook() }
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
@@ -1053,7 +1045,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
            let api = queueAPI, index < queue.count {
             let track = queue[index]
             log.log("resume() library track=\"\(track.title)\" index=\(index)", category: .player)
-            reactivateAndPlayLibraryTrack(track, inQueue: queue, at: index, via: api, seekTo: trackElapsed)
+            reactivateAndPlayLibraryTrack(track, inQueue: queue, at: index, via: api, seekTo: trackElapsed,
+                                          queueContext: .init(displayArtistName: queueDisplayArtistName, shuffleOrder: shuffleOrder, shufflePosition: shufflePosition))
             return
         }
 
@@ -1092,10 +1085,15 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // predicate needs distinguishing evidence for — no-op if nothing is
         // currently interrupted.
         AudioOutput.shared.noteInterruptionDropRisk()
-        interruptedChannel = nil
-        interruptedSource = nil        // d6q.8
-        interruptedQueueAPI = nil      // d6q.8
-        interruptedElapsedSeconds = nil // d6q.8
+        stopFromUser()
+    }
+
+    /// beads_mobilemusic-lir (PO): a user-initiated Stop (mini-player button,
+    /// remote stop command) withdraws intent, so it must also cancel any
+    /// pending interruption resume. Plain stop() keeps interrupted* because
+    /// the ride-out fallback calls it and still needs .ended to resume.
+    public func stopFromUser() {
+        clearInterruptionState()
         interruptionTime = nil
         stop()
     }
@@ -1179,14 +1177,21 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             // engine down too. Without this the config-change observer restarts
             // it on the post-stop route change and leaves it running idle,
             // which reads as "the session never ended" (bd tpu).
-            interruptionTime = nil
-            bufferPlaybackStartedAt = nil
-            sxmService.stopPolling()
-            AudioOutput.shared.stop()
+            finishGenuineStopTeardown()
         }
         streamTitle = nil
         streamArtist = nil
         clearNowPlayingInfo()
+    }
+
+    /// Tail of a genuine (non-interruption) stop: drop the time-shift bookkeeping,
+    /// stop SXM polling and the render engine. Also used when a long
+    /// interruption ends without a resume (beads_mobilemusic-lir).
+    internal func finishGenuineStopTeardown() {
+        interruptionTime = nil
+        bufferPlaybackStartedAt = nil
+        sxmService.stopPolling()
+        AudioOutput.shared.stop()
     }
 
     public func playNext() {

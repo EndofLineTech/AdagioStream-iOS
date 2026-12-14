@@ -290,7 +290,7 @@ extension AudioPlayerService {
 
         commandCenter.stopCommand.addTarget { [weak self] _ in
             DebugLogger.shared.log("Remote command: STOP", category: .remoteCommand)
-            Task { @MainActor in self?.stop() }
+            Task { @MainActor in self?.stopFromUser() }
             return .success
         }
 
