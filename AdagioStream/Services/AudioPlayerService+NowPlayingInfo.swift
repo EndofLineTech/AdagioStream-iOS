@@ -3,8 +3,8 @@ import MediaPlayer
 
 // beads_mobilemusic-t96.14: mechanical split of AudioPlayerService along MARK
 // boundaries. Zero behavior change from the pre-split file.
-// MPNowPlayingInfoCenter publishing (radio + library track) and
-// MPRemoteCommandCenter registration.
+// MPNowPlayingInfoCenter publishing (radio + library track) and the
+// remote-command seek action (registration: RemoteCommandConfigurator).
 extension AudioPlayerService {
     /// Updates `MPNowPlayingInfoCenter` for a track playing in `.library` mode.
     ///
@@ -235,136 +235,19 @@ extension AudioPlayerService {
 
     // MARK: - Remote Commands
 
-    /// Update the enable/disable state of source-dependent remote commands.
-    ///
-    /// Called whenever `playbackSource` changes (track start, radio start, stop).
-    /// Keeps the radio path unchanged and enables the library-specific controls
-    /// (scrubber, per-track next/prev) only when in `.library` mode.
-    ///
-    /// **Why a separate helper instead of inline in `configureRemoteCommands`:**
-    /// `configureRemoteCommands` runs once at init and registers handlers.
-    /// Enable/disable must respond to runtime source changes — radio vs library —
-    /// without re-registering handlers (which would double-fire them).
-    internal func updateRemoteCommandsForSource(_ source: PlaybackSource?) {
-        let commandCenter = MPRemoteCommandCenter.shared()
-        let isLibrary: Bool
-        if case .library = source {
-            isLibrary = true
-        } else {
-            isLibrary = false
-        }
-
-        // next/prev: enabled for both modes (radio: channel cycling, library: queue nav).
-        // Already wired in configureRemoteCommands; ensure enabled state is correct.
-        commandCenter.nextTrackCommand.isEnabled = true
-        commandCenter.previousTrackCommand.isEnabled = true
-
-        // Scrubber (changePlaybackPosition): enabled only for finite library tracks.
-        // Live radio is seekable=false at the VLC level and must NOT advertise
-        // scrubbing — it would confuse the lock-screen and CarPlay UI.
-        commandCenter.changePlaybackPositionCommand.isEnabled = isLibrary
-
-        log.log("RemoteCommands updated: isLibrary=\(isLibrary), changePlaybackPosition=\(isLibrary)", category: .remoteCommand)
-    }
-
-    internal func configureRemoteCommands() {
-        let commandCenter = MPRemoteCommandCenter.shared()
-
-        commandCenter.playCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: PLAY", category: .remoteCommand)
-            Task { @MainActor in self?.resume() }
-            return .success
-        }
-
-        commandCenter.pauseCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: PAUSE", category: .remoteCommand)
-            Task { @MainActor in self?.pause() }
-            return .success
-        }
-
-        commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: TOGGLE_PLAY_PAUSE", category: .remoteCommand)
-            Task { @MainActor in self?.togglePlayPause() }
-            return .success
-        }
-
-        commandCenter.stopCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: STOP", category: .remoteCommand)
-            Task { @MainActor in self?.stopFromUser() }
-            return .success
-        }
-
-        commandCenter.nextTrackCommand.isEnabled = true
-        commandCenter.nextTrackCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: NEXT_TRACK", category: .remoteCommand)
-            Task { @MainActor in
-                guard let self else { return }
-                // ciu.1: an active audiobook maps next/prev-track to chapter skip
-                // (CarPlay now-playing + lock screen both route through here).
-                if self.currentAudiobook != nil {
-                    self.skipToNextChapter()
-                    return
-                }
-                // d6q.1: route to queue navigation in library mode;
-                // retain existing radio channel-cycling otherwise.
-                if case .library = self.playbackSource {
-                    self.playNextInQueue()
-                } else {
-                    self.playNext()
-                }
-            }
-            return .success
-        }
-
-        commandCenter.previousTrackCommand.isEnabled = true
-        commandCenter.previousTrackCommand.addTarget { [weak self] _ in
-            DebugLogger.shared.log("Remote command: PREVIOUS_TRACK", category: .remoteCommand)
-            Task { @MainActor in
-                guard let self else { return }
-                // ciu.1: an active audiobook maps next/prev-track to chapter skip.
-                if self.currentAudiobook != nil {
-                    self.skipToPreviousChapter()
-                    return
-                }
-                // d6q.1: route to queue navigation in library mode;
-                // retain existing radio channel-cycling otherwise.
-                if case .library = self.playbackSource {
-                    self.playPreviousInQueue()
-                } else {
-                    self.playPrevious()
-                }
-            }
-            return .success
-        }
-
-        commandCenter.skipForwardCommand.isEnabled = false
-        commandCenter.skipBackwardCommand.isEnabled = false
-        commandCenter.seekForwardCommand.isEnabled = false
-        commandCenter.seekBackwardCommand.isEnabled = false
-
-        // Scrubber: enabled dynamically per source via updateRemoteCommandsForSource().
-        // Disabled here at init; enabled when a library queue starts.
-        commandCenter.changePlaybackPositionCommand.isEnabled = false
-        commandCenter.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let self,
-                  let seekEvent = event as? MPChangePlaybackPositionCommandEvent else {
-                return .commandFailed
-            }
-            let positionSeconds = seekEvent.positionTime
-            DebugLogger.shared.log("Remote command: CHANGE_PLAYBACK_POSITION pos=\(String(format: "%.1f", positionSeconds))s", category: .remoteCommand)
-            Task { @MainActor [weak self] in
-                guard let self, case .library = self.playbackSource else { return }
-                // VLCTime takes milliseconds as Int32.
-                let ms = Int32(exactly: max(0, positionSeconds * 1000).rounded()) ?? Int32(max(0, positionSeconds * 1000))
-                self.mediaPlayer.time = VLCTime(int: ms)
-                // Force an immediate now-playing update so the lock-screen
-                // scrubber snaps to the new position without waiting for the
-                // next timer tick.
-                self.lastNowPlayingElapsed = nil
-                self.updateNowPlayingInfoForTrack()
-                self.log.log("Seek via remote command: pos=\(String(format: "%.1f", positionSeconds))s, vlcTimeMs=\(ms)", category: .player)
-            }
-            return .success
-        }
+    /// Seek requested by the lock-screen / CarPlay scrubber. Registration and
+    /// the library-mode gate live in RemoteCommandConfigurator (aqz.3).
+    internal func seekFromRemoteCommand(toSeconds positionSeconds: Double) {
+        // VLCTime takes milliseconds as Int32.
+        let ms = Int32(exactly: max(0, positionSeconds * 1000).rounded()) ?? Int32(max(0, positionSeconds * 1000))
+        mediaPlayer.time = VLCTime(int: ms)
+        // Force an immediate now-playing update so the lock-screen
+        // scrubber snaps to the new position without waiting for the
+        // next timer tick.
+        lastNowPlayingElapsed = nil
+        updateNowPlayingInfoForTrack()
+        log.log("Seek via remote command: pos=\(String(format: "%.1f", positionSeconds))s, vlcTimeMs=\(ms)", category: .player)
     }
 }
+
+extension AudioPlayerService: RemoteCommandTarget {}

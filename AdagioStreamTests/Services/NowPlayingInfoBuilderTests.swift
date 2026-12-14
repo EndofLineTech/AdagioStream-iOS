@@ -6,7 +6,7 @@
 // exercise the production builder directly (no VLC, no audio session).
 //
 // The remote-command tests below still mirror the decision in
-// AudioPlayerService.updateRemoteCommandsForSource; VLC itself and the
+// RemoteCommandConfigurator.update(for:); VLC itself and the
 // MPNowPlayingInfoCenter write are integration-only (launch smoke).
 
 import XCTest
@@ -80,33 +80,6 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
         let source = PlaybackSource.radio(ch)
         XCTAssertTrue(source.currentItem.isLiveStream,
             ".radio source item must be live-stream (no progress bar or scrubber)")
-    }
-
-    // MARK: - changePlaybackPosition command enablement decision
-
-    /// Pure decision: library → scrubber enabled, radio → disabled.
-    /// This mirrors the logic in AudioPlayerService.updateRemoteCommandsForSource(_:).
-    func testChangePlaybackPositionEnabledForLibrary() {
-        let source = PlaybackSource.library(queue: [makeTrack()], index: 0)
-        XCTAssertTrue(
-            isChangePlaybackPositionEnabled(for: source),
-            "MPChangePlaybackPositionCommand must be enabled for .library (finite track scrubber)"
-        )
-    }
-
-    func testChangePlaybackPositionDisabledForRadio() {
-        let source = PlaybackSource.radio(makeChannel())
-        XCTAssertFalse(
-            isChangePlaybackPositionEnabled(for: source),
-            "MPChangePlaybackPositionCommand must be disabled for .radio (live, non-seekable)"
-        )
-    }
-
-    func testChangePlaybackPositionDisabledWhenNoSource() {
-        XCTAssertFalse(
-            isChangePlaybackPositionEnabled(for: nil),
-            "MPChangePlaybackPositionCommand must be disabled when no source is active"
-        )
     }
 
     // MARK: - next/prev always enabled
@@ -238,12 +211,6 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
     }
 
     // MARK: - Remote-command decision mirrors (no VLC)
-
-    /// Mirror of AudioPlayerService.updateRemoteCommandsForSource enablement decision.
-    private func isChangePlaybackPositionEnabled(for source: PlaybackSource?) -> Bool {
-        if case .library = source { return true }
-        return false
-    }
 
     /// next/prev are always enabled regardless of source.
     private func isNextPrevEnabled(for source: PlaybackSource?) -> Bool {

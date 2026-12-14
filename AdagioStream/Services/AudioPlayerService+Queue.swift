@@ -664,7 +664,7 @@ extension AudioPlayerService {
         scrobbler.reset()
         fireNowPlayingScrobble(trackID: track.id, via: api)
         // d6q.5: enable scrubber + ensure next/prev are on for library mode.
-        updateRemoteCommandsForSource(playbackSource)
+        remoteCommands.update(for: playbackSource)
 
         isActiveSession = false
         isBuffering = true
