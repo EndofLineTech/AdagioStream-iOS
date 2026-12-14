@@ -364,6 +364,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     // the wedge watchdog is — a paused user opening the debug snapshot would
     // see a stale "unknown" instead of live network status.
     internal let networkPathMonitor = NetworkPathMonitor()
+    internal let remoteCommands = RemoteCommandConfigurator()
     internal var lastPathReconnectTime: Date = .distantPast
     /// Minimum interval between path-monitor-triggered reconnects.  A subway
     /// or tower handoff can fire several path events in quick succession;
@@ -458,7 +459,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         log.log("AudioPlayerService init", category: .player)
         mediaPlayer.delegate = self
         configureAudioSession()
-        configureRemoteCommands()
+        remoteCommands.configure(target: self)
         configureNetworkPathMonitor()
         // Live Activity disabled — system Now Playing widget is sufficient
 
@@ -604,7 +605,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         currentChannel = channel
         playbackSource = .radio(channel)   // d6q.7: mirror into PlaybackSource seam
         // d6q.5: disable scrubber for radio (live streams are not seekable).
-        updateRemoteCommandsForSource(playbackSource)
+        remoteCommands.update(for: playbackSource)
         UserDefaults.standard.set(channel.id, forKey: "lastPlayedChannelID")
         LastPlayedItem.channel(id: channel.id, providerName: channel.providerName).save()
         isActiveSession = false
@@ -1161,7 +1162,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         trackDuration = nil
         playbackSource = nil               // d6q.7: mirror into PlaybackSource seam
         // d6q.5: disable scrubber when no source is active.
-        updateRemoteCommandsForSource(nil)
+        remoteCommands.update(for: nil)
         isPlaying = false
         isBuffering = false
         currentArtwork = nil
