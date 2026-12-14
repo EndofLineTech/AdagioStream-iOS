@@ -92,7 +92,7 @@ extension AudioPlayerService {
 
     /// Reconnect policy for a path transition NetworkPathMonitor reported
     /// (already logged there as "Path transition: ...").
-    private func handlePathTransition(reason: String) {
+    internal func handlePathTransition(reason: String) {
         guard let channel = currentChannel else { return }
 
         // beads_mobilemusic-crr: while an interruption is in progress (riding

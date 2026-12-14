@@ -152,5 +152,31 @@ final class ReconnectGuardSingletonTests: XCTestCase {
         XCTAssertTrue(service.claimReconnectGuard(path: "test-reclaim-after-release"), "Guard must be reclaimable after release")
         service.releaseReconnectGuard() // leave clean for other tests
     }
+
+    // MARK: - beads_mobilemusic-aqz.5: NetworkPathMonitor -> reconnect guard wiring
+
+    @MainActor
+    func testPathMonitorTransitionClaimsReconnectGuard() {
+        // Drives the monitor's onTransition exactly as configureNetworkPathMonitor
+        // installed it — deleting that assignment makes this fail.
+        let service = AudioPlayerService.shared
+        service.stop()
+        service.releaseReconnectGuard()
+        service.lastPathReconnectTime = .distantPast
+        // Recent teardown => play() debounces 1.5s and holds the guard across it
+        // (without this play() runs synchronously and releases it before we can observe).
+        service.lastTeardownTime = Date()
+        service.currentChannel = Channel(id: "aqz5", name: "aqz5", streamURL: URL(string: "http://127.0.0.1:9/x")!)
+        defer {
+            service.stop()
+            service.releaseReconnectGuard()
+            service.currentChannel = nil
+        }
+
+        XCTAssertNotNil(service.networkPathMonitor.onTransition, "onTransition must be wired by the service")
+        service.networkPathMonitor.onTransition?("test transition")
+
+        XCTAssertNotNil(service.reconnectInFlightSince, "A path transition must claim the reconnect guard")
+    }
 }
 #endif
