@@ -125,8 +125,10 @@ final class PlaybackQueueNavigationTests: XCTestCase {
         var all = shuffled(.all, atPosition: 0)
         XCTAssertEqual(all.advance(from: order[0], count: count), order[1])
         all = shuffled(.all, atPosition: 4)
-        XCTAssertNotNil(all.advance(from: order[4], count: count))
+        let wrapped = all.advance(from: order[4], count: count)
         XCTAssertEqual(all.shufflePosition, 0)
+        XCTAssertEqual(all.shuffleOrder.sorted(), [0, 1, 2, 3, 4], "reshuffle is a permutation")
+        XCTAssertEqual(wrapped, all.shuffleOrder[0])
     }
 
     // MARK: - Shuffle on: previous

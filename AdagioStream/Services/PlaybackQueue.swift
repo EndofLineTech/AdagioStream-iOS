@@ -12,8 +12,9 @@ import Foundation
 /// AudioPlayerService: it asks this type "what's next" and then acts.
 ///
 /// A value type so AudioPlayerService can hold it in one `@Published` property:
-/// every mutation publishes exactly once, like the per-field `@Published`
-/// properties it replaces.
+/// any mutating call publishes, even a no-op (e.g. `next()` returning nil at
+/// queue end). shuffleOrder, shufflePosition, api and displayArtistName now
+/// publish where they previously didn't; the extra view invalidation is harmless.
 struct PlaybackQueue {
     /// See `AudioPlayerService.repeatMode`. User preference; survives `clear()`.
     var repeatMode: RepeatMode = .off
