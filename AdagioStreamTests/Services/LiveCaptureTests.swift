@@ -299,6 +299,31 @@ final class LiveCaptureTests: XCTestCase {
         XCTAssertEqual(segments.count, Set(segments).count, "none fetched twice: \(segments)")
     }
 
+    /// Nor does one that is empty for a moment.
+    func testAnEmptyPlaylistIsIgnored() {
+        let lock = NSLock(); var count = 0
+        serveHLS { lines, _ in
+            guard lock.withLock({ count += 1; return count }) % 3 == 0 else { return }
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:0"]
+        }
+        let store = capture("/media.m3u8")
+        wait(12) { store.snapshot.received >= Int64(8 * 20 * 417) }
+        let segments = segmentRequests()
+        XCTAssertEqual(segments.count, Set(segments).count, "none fetched twice: \(segments)")
+        XCTAssertEqual(store.cushion, 3)
+    }
+
+    /// Not behind, just nothing new: a drop, retried once.
+    func testAFrozenPlaylistIsADrop() {
+        serveHLS { lines, _ in
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:8"]
+            for n in 8..<13 { lines += ["#EXTINF:1,", "\(n).mp3"] }
+        }
+        let store = capture("/media.m3u8")
+        wait(12) { store.snapshot.finished }
+        XCTAssertEqual(segmentRequests(), ["/10.mp3", "/11.mp3", "/12.mp3"])
+    }
+
     /// Restarted at a number only a little lower: not "behind" for ever.
     func testAServerThatRestartsALittleLowerIsRejoined() {
         let start = Date()

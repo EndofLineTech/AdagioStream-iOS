@@ -398,6 +398,55 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertNil(service.error)
     }
 
+    func testNetworkBackAfterStopConnectsToNothing() async throws {
+        server.stop()
+        server = LocalStreamServer { $0.head("403 Forbidden") }
+        service.play(channel: channel)
+        try await wait { service.error != nil }
+        service.stopFromUser()
+        let before = server.requests.count
+        service.networkPathMonitor.onTransition?("test")
+        try await pass(1)
+        XCTAssertEqual(server.requests.count, before)
+        XCTAssertNil(service.currentChannel)
+    }
+
+    /// libVLC can end although our connection is fine. Nothing saved is lost,
+    /// live or behind.
+    func testPlayerThatEndsByItselfIsReopened() async throws {
+        try await playLive()
+        for pause in [0.0, 30] {
+            if pause > 0 {
+                service.pause()
+                age(pause)
+                service.resume()
+                try await waitForSound()
+            }
+            let player = service.mediaPlayer
+            service.liveStream?.playerStarted = Date().addingTimeInterval(-11)
+            player.stop()
+            try await wait { service.mediaPlayer !== player }
+            try await waitForSound()
+            XCTAssertEqual(service.radioDelay, pause, accuracy: 1)
+            XCTAssertNil(service.probeStartTime)
+        }
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
+    /// The server never hangs up by itself here.
+    func testStopAndSleepTimerAreSilentAtOnce() async throws {
+        for stop in [{ self.service.stopFromUser() }, { self.service.pause(bufferingRadio: false) }] {
+            service.lastTeardownTime = .distantPast
+            try await playLive()
+            let start = Date()
+            stop()
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.2)
+            speaker.clear()
+            try await pass(0.5)
+            XCTAssertEqual(speaker.seconds, 0)
+        }
+    }
+
     /// The same when the station drops in the middle of listening.
     func testNetworkBackAfterADropMidListeningConnectsAgain() async throws {
         let live = answer

@@ -211,6 +211,15 @@ extension AudioPlayerService {
             return
         }
         if case .discontinuity(let offset) = pipe.end, startPipe(stream, at: offset) { return }
+        // libVLC gave up although our connection is fine: go on from what is
+        // stored. Not again and again, though.
+        if pipe.end == nil, stream.playerHasPlayedAudio, Date().timeIntervalSince(stream.playerStarted) > 10 {
+            let position = Date().addingTimeInterval(-stream.pauses - stream.store.cushion)
+            if startPipe(stream, at: stream.store.startOffset(at: position)) {
+                log.log("The player ended by itself, reopened", category: .timeShift)
+                return
+            }
+        }
         if stream.delay > 0 {
             rejoinLive()
         } else if !stream.hasPlayedAudio {

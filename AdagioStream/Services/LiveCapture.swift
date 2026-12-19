@@ -209,6 +209,7 @@ final class LiveCapture: @unchecked Sendable {
             data.append(more)
             if data.count > Constants.TimeShift.maxPlaylistBytes { throw Failure.notBufferable("playlist too large") }
         }
+        if data.isEmpty { throw Failure.dropped("empty body") }
         // A stray byte in a title must not make the playlist unreadable.
         // swiftlint:disable:next optional_data_string_conversion
         return HLSPlaylist(String(decoding: data, as: UTF8.self))
@@ -231,28 +232,31 @@ final class LiveCapture: @unchecked Sendable {
     private func captureHLS(playlist first: HLSPlaylist, at firstURL: URL) throws {
         var (playlist, url) = (first, firstURL)
         if case .variant(let uri) = playlist { (playlist, url) = try load(resolve(uri, url)) }
-        var lastData = Date()
+        func isStalled() -> Bool { Date().timeIntervalSince(store.snapshot.lastArrival) > store.stallLimit }
         while true {
             guard case .media(let media) = playlist else { throw Failure.notBufferable("this kind of HLS can't be buffered") }
             if nextSegment == nil, media.ended { throw Failure.notBufferable("a finished playlist, not a live stream") }
-            let next = media.nextSequence(after: nextSegment, stalled: Date().timeIntervalSince(lastData) > store.stallLimit)
-            let fresh = media.segments.dropFirst(next - media.firstSequence)
-            store.setSegments(preroll: nextSegment == nil ? fresh.reduce(0) { $0 + $1.duration } : nil, target: media.target)
-            if let expected = nextSegment, next != expected {
-                partialSegment = 0
-                // Segments went missing, so the timestamps jump.
-                if format == .transportStream { needsDiscontinuity = true }
-            }
-            nextSegment = next
-            for segment in fresh {
-                if segment.discontinuity, isPlayable, partialSegment == 0 { needsDiscontinuity = true }
-                try fetch(segment, relativeTo: url)
-                lastData = Date()
-            }
+            if !media.segments.isEmpty { try fetchNew(of: media, relativeTo: url, stalled: isStalled()) }
             if media.ended { throw Failure.finished }
-            if Date().timeIntervalSince(lastData) > store.stallLimit { throw Failure.dropped("playlist stalled") }
+            if isStalled() { throw Failure.dropped("playlist stalled") }
             http.sleep(max(media.target / 2, 0.5))
             (playlist, url) = try load(url)
+        }
+    }
+
+    private func fetchNew(of media: HLSPlaylist.Media, relativeTo url: URL, stalled: Bool) throws {
+        let next = media.nextSequence(after: nextSegment, stalled: stalled)
+        let fresh = media.segments.dropFirst(next - media.firstSequence)
+        store.setSegments(preroll: nextSegment == nil ? fresh.reduce(0) { $0 + $1.duration } : nil, target: media.target)
+        if let expected = nextSegment, next != expected {
+            partialSegment = 0
+            // Segments went missing, so the timestamps jump.
+            if format == .transportStream { needsDiscontinuity = true }
+        }
+        nextSegment = next
+        for segment in fresh {
+            if segment.discontinuity, isPlayable, partialSegment == 0 { needsDiscontinuity = true }
+            try fetch(segment, relativeTo: url)
         }
     }
 

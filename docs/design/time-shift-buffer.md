@@ -103,8 +103,12 @@ holds at most 128 MB, two minutes at about 8 Mbps; a faster stream keeps less ti
   with several quality levels**, so the player can keep switching quality. Also
   any station the app can't open or that stays silent this way. Pause shows
   `Paused` and play is live.
-- An HLS playlist that steps back by no more than its own length comes from a
-  server that lags behind. Nothing is played twice.
+- **HLS position:** capture starts three segments from the end. A playlist that
+  ends before the next segment by no more than its own number of segments comes
+  from a server that lags behind: keep the place. Further behind, or still behind
+  after three target durations without new audio, rejoin three segments from its
+  end. Not behind but nothing new for that long is a drop. Empty playlists are
+  ignored.
 
 ### Off switch
 
