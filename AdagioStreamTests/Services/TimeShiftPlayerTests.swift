@@ -288,6 +288,23 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 1)
     }
 
+    /// A fresh player reports .stopped until it opens, also when the data of a
+    /// fast server is already there.
+    func testAVeryFastServerOnTheDirectPath() async throws {
+        service.directStations = [channel.streamURL]
+        for round in 0..<8 {
+            service.lastTeardownTime = .distantPast
+            service.play(channel: channel)
+            for _ in 0..<30 {
+                service.syncState()
+                try await pass(0.01)
+            }
+            XCTAssertNil(service.error, "round \(round)")
+            XCTAssertTrue(service.isActiveSession, "round \(round)")
+            service.stopFromUser()
+        }
+    }
+
     /// Only a number for the next start: what is opening goes on as it was.
     func testChangingTheBufferWhileBufferingChangesNothing() async throws {
         for direct in [false, true] {

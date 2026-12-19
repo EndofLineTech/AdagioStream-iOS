@@ -335,6 +335,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var holdBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
     internal var streamStartTime: Date?
+    /// When the current player was made, which is right before it plays.
+    internal var playerStartTime: Date = .distantPast
     /// The player is done with a track or book file, but the last of it is
     /// still being heard.
     internal var hasPlayerEnded = false
@@ -475,6 +477,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         timed("retirePlayer: new VLCMediaPlayer") {
             mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make(options))
         }
+        playerStartTime = Date()
         hasPlayerEnded = false
         mediaPlayer.delegate = self
         // Release on a background thread so pthread_join can't block main.
@@ -1480,7 +1483,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isPlaying = false
                 isBuffering = false
             case .stopped:
-                if currentChannel == nil, playbackSource != nil, neverPlayedAudio,
+                // A fresh player is also .stopped until it opens, even when a
+                // fast server's data is already there.
+                if Date().timeIntervalSince(playerStartTime) < 2 {
+                    isBuffering = true
+                } else if currentChannel == nil, playbackSource != nil, neverPlayedAudio,
                    (mediaPlayer.media?.statistics.readBytes ?? 0) > 0 {
                     // j41: library track / audiobook got data but never played.
                     failNeverPlayed()
