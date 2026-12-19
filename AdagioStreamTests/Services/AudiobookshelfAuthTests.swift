@@ -234,6 +234,42 @@ final class AudiobookshelfAuthTests: XCTestCase {
         XCTAssertEqual(refreshCount, 1, "concurrent 401s must trigger exactly one refresh")
     }
 
+    // MARK: - Every screen and the player have their own client for the same account
+
+    func testAnotherClientHasRefreshed() async throws {
+        let player = makeAuth(seed: .init(accessToken: "STALE", refreshToken: "R1"))
+        _ = await player.currentAccessToken()
+        stored["k"] = .init(accessToken: "FRESH", refreshToken: "R2")
+        MockURLProtocolHandler.responder = { req in
+            if req.url?.path.hasSuffix("/auth/refresh") == true {
+                guard req.value(forHTTPHeaderField: "x-refresh-token") == "R2" else { return .init(json: "{}", statusCode: 401) }
+                return .init(json: #"{"user":{"accessToken":"FRESH2"},"refreshToken":"R3"}"#)
+            }
+            let bearer = req.value(forHTTPHeaderField: "Authorization")
+            return .init(json: "{}", statusCode: bearer == "Bearer FRESH2" ? 200 : 401)
+        }
+        let request = URLRequest(url: URL(string: "https://abs.example.com/api/me")!)
+        let status = try? await player.authorizedData(for: request).1.statusCode
+        XCTAssertEqual(status, 200)
+        XCTAssertEqual(stored["k"]?.refreshToken, "R3")
+    }
+
+    func testAnotherClientRefreshesAtTheSameTime() async throws {
+        let player = makeAuth(seed: .init(accessToken: "STALE", refreshToken: "R1"))
+        MockURLProtocolHandler.responder = { req in
+            if req.url?.path.hasSuffix("/auth/refresh") == true {
+                self.stored["k"] = .init(accessToken: "FRESH", refreshToken: "R2")
+                return .init(json: "{}", statusCode: 401)  // R1 has just been used
+            }
+            let bearer = req.value(forHTTPHeaderField: "Authorization")
+            return .init(json: "{}", statusCode: bearer == "Bearer FRESH" ? 200 : 401)
+        }
+        let request = URLRequest(url: URL(string: "https://abs.example.com/api/me")!)
+        let status = try? await player.authorizedData(for: request).1.statusCode
+        XCTAssertEqual(status, 200)
+        XCTAssertEqual(stored["k"]?.refreshToken, "R2")
+    }
+
     // MARK: - ymf.5: background download 401 → force a fresh token to re-enqueue
 
     func testRefreshedAccessTokenRotatesForStaleToken() async throws {

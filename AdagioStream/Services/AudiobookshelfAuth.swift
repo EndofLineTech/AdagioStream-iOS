@@ -327,7 +327,14 @@ public actor AudiobookshelfAuth {
             try await existing.value
             return
         }
-        let task = Task { try await self.refresh() }
+        let task = Task {
+            do {
+                try await self.refresh()
+            } catch {
+                // Another client refreshed at the same time: go on with its tokens.
+                if self.tokens == nil { throw error }
+            }
+        }
         inFlightRefresh = task
         defer { inFlightRefresh = nil }
         try await task.value
@@ -336,6 +343,9 @@ public actor AudiobookshelfAuth {
     /// `POST /auth/refresh` with `x-refresh-token`. Persists the ROTATED pair on
     /// success. On failure, clears tokens and throws `.reauthRequired`.
     public func refresh() async throws {
+        // Each client of the account has its own copy, and a refresh token works
+        // once: what is stored is the latest.
+        if !isUnsaved, let stored = loadTokens(tokenStoreKey) { tokens = stored }
         guard let current = tokens?.refreshToken else {
             forgetTokens()
             throw AuthError.reauthRequired
@@ -379,8 +389,14 @@ public actor AudiobookshelfAuth {
     }
 
     private func forgetTokens() {
+        let refused = tokens
         tokens = nil
-        if !isUnsaved { clearTokens(tokenStoreKey) }
+        guard !isUnsaved else { return }
+        if let stored = loadTokens(tokenStoreKey), stored.refreshToken != refused?.refreshToken {
+            tokens = stored  // newer, from another client
+        } else {
+            clearTokens(tokenStoreKey)
+        }
     }
 
     // MARK: - Networking helper

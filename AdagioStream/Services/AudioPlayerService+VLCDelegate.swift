@@ -13,6 +13,8 @@ extension AudioPlayerService {
         // VLCKit stores the state and calls this in one main-queue block per
         // event. Read it here, not in a later task: "ended" is followed by
         // "stopped" at once, and behind a busy main thread the end was lost.
+        // When updating VLCKit, check that its default events configuration still
+        // calls the delegate on the main queue: assumeIsolated traps otherwise.
         MainActor.assumeIsolated {
             let newState = self.mediaPlayer.state
             let oldState = self.lastLoggedVLCState
