@@ -496,6 +496,33 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(saved, ["Two", "Three"])
     }
 
+    // MARK: - Exact copies in Favorites (beads_mobilemusic-m4bn)
+
+    func testRemovingAFavoriteRemovesItsExactCopiesToo() async throws {
+        let favorites = Constants.StorageKeys.favorites
+        for useOffsets in [false, true] {
+            try await persistence.save(["x", "x#2", "y"], to: favorites)
+            let manager = makeManager(["A": []])
+            manager.providerChannelLoader = { _ in
+                [("x", "same"), ("x#2", "same"), ("y", "other")].map { id, path in
+                    Channel(id: id, name: id, streamURL: URL(string: "https://example.com/\(path)")!, group: "G")
+                }
+            }
+            await manager.loadChannels()
+            let row = manager.favoriteChannels[0]
+            if useOffsets {
+                manager.removeFavorite(at: IndexSet(integer: 0))
+            } else {
+                await manager.toggleFavorite(row)
+            }
+            XCTAssertEqual(manager.favoriteOrder, ["y"])
+            XCTAssertEqual(manager.channels.filter(\.isFavorite).map(\.id), ["y"])
+            // Let the unawaited save land before the file is removed.
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await persistence.delete(favorites)
+    }
+
     // MARK: - Helpers
 
     private static func makePlaylist(_ groups: [String]) -> CustomPlaylist {

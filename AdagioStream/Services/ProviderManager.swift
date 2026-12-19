@@ -952,7 +952,10 @@ public final class ProviderManager: ObservableObject {
         if newValue {
             favoriteOrder.append(channel.id)
         } else {
-            favoriteOrder.removeAll { $0 == channel.id }
+            // Exact copies share one Favorites row: remove them all, or the row comes back.
+            let ids = favoriteRows().first { $0.ids.contains(channel.id) }?.ids ?? [channel.id]
+            for id in ids { setFavorite(false, forChannelID: id) }
+            favoriteOrder.removeAll(where: ids.contains)
         }
         await saveFavoriteOrder()
         rebuildVisibleGroups()
@@ -1020,12 +1023,9 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func removeFavorite(at offsets: IndexSet) {
-        // Map offsets through deduped favoriteChannels to get the actual channel IDs
-        let deduped = favoriteChannels
-        let idsToRemove = offsets.compactMap { idx -> String? in
-            guard deduped.indices.contains(idx) else { return nil }
-            return deduped[idx].id
-        }
+        // Map offsets through the deduped rows to every channel ID each row stands for
+        let rows = favoriteRows()
+        let idsToRemove = offsets.filter(rows.indices.contains).flatMap { rows[$0].ids }
         for id in idsToRemove {
             favoriteOrder.removeAll { $0 == id }
         }
