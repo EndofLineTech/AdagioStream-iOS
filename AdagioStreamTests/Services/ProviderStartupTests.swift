@@ -1,0 +1,283 @@
+import XCTest
+@testable import AdagioStream
+
+/// beads_mobilemusic-o4eg: accounts changed while the stored ones are still being read,
+/// or when they can't be read.
+@MainActor
+final class ProviderStartupTests: XCTestCase {
+    /// Stands in for the Keychain. The first read waits until `finishRead()`.
+    @MainActor
+    private final class SlowStore {
+        var data: Data?
+        var isReadable = true
+        var isWritable = true
+        let readStarted = XCTestExpectation(description: "read started")
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var wasRead = false
+
+        var names: [String] {
+            let stored = data.flatMap { try? JSONDecoder().decode([Provider].self, from: $0) }
+            return (stored ?? []).map(\.name)
+        }
+
+        var providerStore: ProviderStore {
+            ProviderStore(read: { try await self.read() }, save: { data in
+                guard self.isWritable else { throw KeychainService.KeychainError.saveFailed(-25308) }
+                self.data = data
+            })
+        }
+
+        private func read() async throws -> Data? {
+            let found = data
+            if !wasRead {
+                wasRead = true
+                await withCheckedContinuation { continuation in
+                    self.continuation = continuation
+                    readStarted.fulfill()
+                }
+            }
+            guard isReadable else { throw KeychainService.KeychainError.readFailed(-25308) }
+            return found
+        }
+
+        func finishRead() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private let store = SlowStore()
+    private let oldFile = Constants.StorageKeys.providers
+
+    override func setUp() async throws { await clear() }
+    override func tearDown() async throws { await clear() }
+
+    private func clear() async {
+        await PersistenceService.shared.delete(oldFile)
+        await PersistenceService.shared.delete(Constants.StorageKeys.enabledGroups)
+    }
+
+    /// The CI failure: the read ends after `addProvider` got as far as it can.
+    func testAccountAddedDuringTheFirstReadIsKept() async throws {
+        for stored in [[], ["Old"]] {
+            let store = SlowStore()
+            store.data = stored.isEmpty ? nil : try encoded(stored)
+            let manager = await startedManager(store)
+            await change(store, manager) { await manager.addProvider(self.account("New")) }
+            XCTAssertEqual(manager.providers.map(\.name), stored + ["New"])
+            XCTAssertEqual(store.names, stored + ["New"])
+        }
+    }
+
+    func testEditAndDeleteDuringTheFirstReadAreKept() async throws {
+        let edited = account("A")
+        var renamed = edited
+        renamed.name = "A2"
+        let removed = account("B")
+        store.data = try JSONEncoder().encode([edited, removed])
+        let manager = await startedManager(store)
+        await change(store, manager) { await manager.updateProvider(renamed) }
+        await manager.deleteProvider(removed)
+        XCTAssertEqual(manager.providers.map(\.name), ["A2"])
+        XCTAssertEqual(store.names, ["A2"])
+
+        let second = SlowStore()
+        second.data = try JSONEncoder().encode([edited, removed])
+        let other = await startedManager(second)
+        await change(second, other) { await other.deleteProvider(removed) }
+        XCTAssertEqual(other.providers.map(\.name), ["A"])
+        XCTAssertEqual(second.names, ["A"])
+    }
+
+    func testUnreadableAccountsAreNeverSavedOver() async throws {
+        let old = account("Old")
+        store.data = try JSONEncoder().encode([old])
+        store.isReadable = false
+        let manager = await startedManager(store)
+        await change(store, manager) { await manager.addProvider(self.account("New")) }
+        await manager.deleteProvider(old)
+        XCTAssertEqual(store.names, ["Old"])
+        XCTAssertTrue(manager.providers.isEmpty)
+        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+
+        store.isReadable = true
+        await manager.addProvider(account("New"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.providers.map(\.name), ["Old", "New"])
+        XCTAssertEqual(store.names, ["Old", "New"])
+    }
+
+    /// Accounts from before the Keychain: the old file goes only once they are stored.
+    func testOldFileIsKeptWhenItsAccountsCannotBeStored() async throws {
+        try await PersistenceService.shared.save([account("Old")], to: oldFile)
+        store.isWritable = false
+        let manager = await startedManager(store)
+        store.finishRead()
+        await waitForAccounts(manager)
+        XCTAssertEqual(manager.providers.map(\.name), ["Old"])
+        let fileIsThere = await PersistenceService.shared.fileExists(oldFile)
+        XCTAssertTrue(fileIsThere)
+    }
+
+    // MARK: - Failed saves, unreadable accounts (beads_mobilemusic-wx7o)
+
+    func testAFailedSaveChangesNothing() async throws {
+        let first = account("A")
+        store.data = try JSONEncoder().encode([first, account("B")])
+        let manager = await loadedManager(store)
+        store.isWritable = false
+        var renamed = first
+        renamed.name = "A2"
+        let changes: [@MainActor () async -> Void] = [
+            { await manager.addProvider(self.account("C")) },
+            { await manager.updateProvider(renamed) },
+            { await manager.deleteProvider(first) },
+            { await manager.toggleProviderEnabled(first) },
+        ]
+        for (index, change) in changes.enumerated() {
+            manager.error = nil
+            await change()
+            let expected = "Your accounts could not be saved on this device, so nothing was changed. Try again."
+            XCTAssertEqual(manager.error, expected, "change \(index)")
+            XCTAssertEqual(manager.providers.map(\.name), ["A", "B"], "change \(index)")
+            XCTAssertTrue(manager.providers.allSatisfy(\.isEnabled), "change \(index)")
+            XCTAssertEqual(store.names, ["A", "B"], "change \(index)")
+            XCTAssertEqual(manager.channels.map(\.group), ["A", "B"], "change \(index)")
+        }
+    }
+
+    func testAccountsThatCannotBeDecodedAreNeverSavedOver() async throws {
+        let unknown = Data("[\(unknownAccount)]".utf8)
+        for data in [Data("not json".utf8), Data("{}".utf8), unknown] {
+            let store = SlowStore()
+            store.data = data
+            let manager = await loadedManager(store)
+            await manager.addProvider(account("New"))
+            XCTAssertEqual(store.data, data)
+            XCTAssertTrue(manager.providers.isEmpty)
+            let expected = "Your saved accounts can't be read by this version of the app. Update the app, "
+                + "or start over with Settings → Advanced → Delete All My Data."
+            XCTAssertEqual(manager.error, expected)
+
+            // Delete All Data, then the steps AdvancedSettingsView takes.
+            store.data = nil
+            await manager.loadProviders()
+            await manager.loadChannels()
+            XCTAssertNil(manager.error)
+            await manager.addProvider(account("New"))
+            XCTAssertNil(manager.error)
+            XCTAssertEqual(store.names, ["New"])
+        }
+    }
+
+    func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
+        let known: [String] = try ["A", "B"].map { name in
+            try XCTUnwrap(String(bytes: JSONEncoder().encode(account(name)), encoding: .utf8))
+        }
+        store.data = Data("[\(known[0]),\(unknownAccount),\(known[1])]".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
+
+        await manager.addProvider(account("C"))
+        await manager.deleteProvider(manager.providers[0])
+        XCTAssertNil(manager.error)
+        let data = try XCTUnwrap(store.data)
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [NSDictionary])
+        let names: [String] = stored.compactMap { $0["name"] as? String }
+        XCTAssertEqual(Set(names), ["B", "C", "Future"])
+        let original = try JSONSerialization.jsonObject(with: Data(unknownAccount.utf8)) as? NSDictionary
+        XCTAssertEqual(stored.first { $0["name"] as? String == "Future" }, original)
+    }
+
+    /// Started while the Keychain is locked, then pulled to refresh.
+    func testLoadingChannelsReadsLockedAccountsAgain() async throws {
+        store.data = try encoded(["A"])
+        store.isReadable = false
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.providers.isEmpty)
+        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        // An empty list must not count as "this user has no groups".
+        XCTAssertFalse(manager.hasLoadedCompleteRawChannelGroupInventory)
+
+        store.isReadable = true
+        await manager.loadChannels()
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.channels.map(\.group), ["A"])
+    }
+
+    #if canImport(UIKit)
+    func testUnlockingAndComingToTheForegroundReadLockedAccountsAgain() async throws {
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIScene.willEnterForegroundNotification] {
+            let store = SlowStore()
+            store.data = try encoded(["A"])
+            store.isReadable = false
+            let manager = await loadedManager(store)
+            store.isReadable = true
+            NotificationCenter.default.post(name: name, object: nil)
+            for await channels in manager.$channels.values where !channels.isEmpty { break }
+            XCTAssertEqual(manager.providers.map(\.name), ["A"])
+        }
+    }
+    #endif
+
+    // MARK: - Helpers
+
+    /// Written by a newer version of the app.
+    private let unknownAccount = """
+    {"id":"6F0C6C1E-8C5B-4B7E-9B0E-0A1B2C3D4E5F","name":"Future","isEnabled":true,"type":{"jellyfin":{"host":"x","port":8096}}}
+    """
+
+    /// A manager that has read the accounts and loaded their channels.
+    private func loadedManager(_ store: SlowStore) async -> ProviderManager {
+        let manager = await startedManager(store)
+        store.finishRead()
+        await waitForAccounts(manager)
+        await manager.loadChannels()
+        return manager
+    }
+
+    private func account(_ name: String) -> Provider {
+        Provider(name: name, type: .m3u(url: URL(string: "https://example.com/\(name).m3u")!, epgURL: nil))
+    }
+
+    private func encoded(_ names: [String]) throws -> Data {
+        try JSONEncoder().encode(names.map(account))
+    }
+
+    /// A manager whose first read has started and is waiting.
+    private func startedManager(_ store: SlowStore) async -> ProviderManager {
+        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+        let manager = ProviderManager(
+            automaticallyLoad: true, customPlaylistManager: playlists, store: store.providerStore
+        )
+        manager.sxmChannelMatcher = { _, _ in }
+        manager.providerChannelLoader = { provider in
+            let url = URL(string: "https://example.com/\(provider.name)")!
+            return [Channel(id: provider.name, name: provider.name, streamURL: url, group: provider.name)]
+        }
+        await fulfillment(of: [store.readStarted], timeout: 5)
+        return manager
+    }
+
+    private func waitForAccounts(_ manager: ProviderManager) async {
+        for await isDone in manager.$didHydrateProviders.values where isDone { break }
+    }
+
+    /// Runs `action` while the read waits. The steps up to storing the change never leave
+    /// the main actor, so `action` is either waiting for the read or has stored its change
+    /// before the read is let go.
+    private func change(
+        _ store: SlowStore, _ manager: ProviderManager, _ action: @escaping @MainActor () async -> Void
+    ) async {
+        let started = expectation(description: "change started")
+        let task = Task {
+            started.fulfill()
+            await action()
+        }
+        await fulfillment(of: [started], timeout: 5)
+        store.finishRead()
+        await task.value
+        // Let the first read publish its list, also where nobody waits for it.
+        await waitForAccounts(manager)
+    }
+}

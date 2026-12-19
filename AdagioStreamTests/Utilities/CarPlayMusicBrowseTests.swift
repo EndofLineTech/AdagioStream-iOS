@@ -272,6 +272,18 @@ final class CarPlayMusicBrowseTests: XCTestCase {
         )
     }
 
+    /// beads_mobilemusic-ef0h: started while the phone is locked after a restart.
+    func testRootPlaceholderStateUnreadableIsNotUnconfigured() {
+        for problem in [StoredAccountsProblem.locked, .undecodable] {
+            let state = CarPlayTemplateManager.rootPlaceholderState(
+                accountsProblem: problem, providersEmpty: true, isLoading: false, hasError: false
+            )
+            XCTAssertEqual(state, .unreadable(problem))
+            XCTAssertEqual(state.text, "Can't read your accounts")
+        }
+        XCTAssertEqual(CarPlayTemplateManager.RootPlaceholder.unreadable(.locked).detailText, "Unlock your iPhone")
+    }
+
     func testRootPlaceholderStateLoadingWhenConfiguredAndLoading() {
         XCTAssertEqual(
             CarPlayTemplateManager.rootPlaceholderState(providersEmpty: false, isLoading: true, hasError: false),

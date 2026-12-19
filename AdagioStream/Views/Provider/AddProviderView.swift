@@ -80,6 +80,8 @@ struct AddProviderView: View {
     // beads_mobilemusic-uxb.1: Task handles for the in-flight save/sign-in so
     // Cancel (and swipe-to-dismiss, via onDisappear) can actually stop them
     // instead of merely dismissing the sheet while the mutation races on.
+    // The load after a save outlives the form, so a cancelled task must not call
+    // dismiss(): that could close another account form opened meanwhile.
     @State private var saveTask: Task<Void, Never>?
     @State private var signInTask: Task<Void, Never>?
 
@@ -459,7 +461,8 @@ struct AddProviderView: View {
                 // the sheet goes away, whether via Cancel or an interactive
                 // swipe-dismiss — otherwise the background Task can still call
                 // through to providerManager.addProvider after the user believed
-                // they'd aborted.
+                // they'd aborted. This stops only the check before saving: once the
+                // account is stored, ProviderManager finishes loading the channels.
                 saveTask?.cancel()
                 signInTask?.cancel()
             }
@@ -588,9 +591,8 @@ struct AddProviderView: View {
         }
     }
 
-    /// Runs the OpenID flow, seeds the returned tokens into the Keychain, then
-    /// creates a token-only ABS provider (empty username/password). The provider
-    /// validation reuses the seeded tokens (no password login).
+    /// Runs the OpenID flow, then saves a token-only ABS provider (empty
+    /// username/password) with the returned tokens (no password login).
     private func signInWithSSO() {
         guard let host = absSSOHost, !name.isEmpty else { return }
         error = nil
@@ -599,8 +601,7 @@ struct AddProviderView: View {
             do {
                 let tokens = try await oidcSession.signIn(host: host)
                 // Cancelled while the OAuth session was up (e.g. sheet dismissed
-                // mid-flow) — bail before seeding tokens or adding the provider so
-                // cancellation doesn't leave a half-added provider behind.
+                // mid-flow) — nothing to save.
                 guard !Task.isCancelled else {
                     await MainActor.run { isSigningIn = false }
                     return
@@ -611,40 +612,17 @@ struct AddProviderView: View {
                     type: .audiobookshelf(host: host, username: "", password: ""),
                     stripStreamIDs: false
                 )
-                // Seed BEFORE saving so its validation uses these tokens.
-                let auth = AudiobookshelfAuth(
-                    host: host, username: "", password: "",
-                    providerID: provider.id.uuidString
-                )
-                // beads_mobilemusic-uxb kickback finding 2: re-check right
-                // before the Keychain write — cancellation can land in the gap
-                // between the guard above and here.
-                guard !Task.isCancelled else {
-                    await MainActor.run { isSigningIn = false }
-                    return
-                }
-                await auth.seedTokens(tokens)
-                await providerManager.saveNewProvider(provider)
-
-                // If cancellation landed during addProvider, its own
-                // isCancelled guard skips the mutation and the provider never
-                // reaches providerManager.providers — but the tokens seeded
-                // above are now orphaned in the Keychain under provider.id.
-                // Clean them up rather than leaving a credential-less token
-                // pair behind for an account that was never added.
-                let wasAdded = providerManager.providers.contains { $0.id == provider.id }
-                if Task.isCancelled && !wasAdded {
-                    await auth.discardSeededTokens()
-                    await MainActor.run { isSigningIn = false }
-                    return
-                }
+                // ProviderManager checks the account with these tokens and stores them
+                // only if it saves it, so a rejected or cancelled try changes nothing.
+                let isSaved = await providerManager.saveNewProvider(provider, ssoTokens: tokens)
+                guard !Task.isCancelled else { return } // see saveTask
 
                 await MainActor.run {
                     isSigningIn = false
-                    if let loadError = providerManager.error {
-                        error = loadError
-                    } else {
+                    if isSaved {
                         dismiss()
+                    } else {
+                        error = providerManager.error
                     }
                 }
             } catch AudiobookshelfOIDCSession.SignInError.cancelled {
@@ -653,6 +631,7 @@ struct AddProviderView: View {
                 // this function; don't surface an error banner for it.
                 await MainActor.run { isSigningIn = false }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     isSigningIn = false
                     self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -812,23 +791,25 @@ struct AddProviderView: View {
                 stripStreamIDs: stripStreamIDs
             )
             saveTask = Task {
-                await providerManager.updateProvider(updated)
-                if let loadError = providerManager.error {
-                    error = loadError
-                    isSaving = false
-                } else {
+                let isSaved = await providerManager.updateProvider(updated)
+                guard !Task.isCancelled else { return } // see saveTask
+                if isSaved {
                     dismiss()
+                } else {
+                    error = providerManager.error
+                    isSaving = false
                 }
             }
         } else {
             let provider = Provider(id: newProviderID, name: name, type: type, stripStreamIDs: stripStreamIDs)
             saveTask = Task {
-                await providerManager.saveNewProvider(provider)
-                if let loadError = providerManager.error {
-                    error = loadError
-                    isSaving = false
-                } else {
+                let isSaved = await providerManager.saveNewProvider(provider)
+                guard !Task.isCancelled else { return } // see saveTask
+                if isSaved {
                     dismiss()
+                } else {
+                    error = providerManager.error
+                    isSaving = false
                 }
             }
         }

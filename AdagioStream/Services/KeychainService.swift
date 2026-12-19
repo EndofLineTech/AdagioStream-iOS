@@ -48,6 +48,12 @@ public enum KeychainService {
         _load(for: key, service: service)
     }
 
+    /// Like `load`, but throws when an item may exist and can't be read (for example
+    /// before the first unlock), so the caller doesn't take it for "nothing stored".
+    static func read(for key: String) throws -> Data? {
+        try _read(for: key, service: service)
+    }
+
     /// Deletes the item stored under `key`. Uses
     /// `kSecAttrSynchronizable = kSecAttrSynchronizableAny` so iCloud
     /// synced copies are also removed; otherwise delete operations would
@@ -56,29 +62,48 @@ public enum KeychainService {
         _delete(for: key, service: service)
     }
 
+    /// Deletes every item of the app (accounts and sign-in tokens), synced copies included.
+    /// `delete` is a test seam.
+    static func deleteAll(delete: (CFDictionary) -> OSStatus = SecItemDelete) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        _ = delete(query as CFDictionary)
+    }
+
     // MARK: - Service-parameterized variants (tests + migrator)
 
     /// Save under an arbitrary service id. Used by tests with a unique
-    /// `com.adagiostream.app.tests` identifier, and by the keychain
-    /// migrator for in-place attribute updates.
-    public static func _save(_ data: Data, for key: String, service: String) throws {
-        let deleteQuery: [String: Any] = [
+    /// `com.adagiostream.app.tests` identifier.
+    ///
+    /// An existing item is changed in place and keeps its attributes, so a failed save
+    /// leaves the stored data as it was. Never delete first: that loses every account when
+    /// the add then fails. `update` and `add` are test seams.
+    public static func _save(
+        _ data: Data, for key: String, service: String,
+        update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
+        add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
+    ) throws {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: syncs(service: service),
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        var status = update(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+                kSecAttrSynchronizable as String: syncs(service: service),
+            ]
+            status = add(item as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
         }
@@ -86,6 +111,10 @@ public enum KeychainService {
 
     /// Load under an arbitrary service id. See `_save`.
     public static func _load(for key: String, service: String) -> Data? {
+        (try? _read(for: key, service: service)) ?? nil
+    }
+
+    private static func _read(for key: String, service: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -96,7 +125,8 @@ public enum KeychainService {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError.readFailed(status) }
         return result as? Data
     }
 
@@ -113,11 +143,14 @@ public enum KeychainService {
 
     public enum KeychainError: Error, LocalizedError {
         case saveFailed(OSStatus)
+        case readFailed(OSStatus)
 
         public var errorDescription: String? {
             switch self {
             case .saveFailed(let status):
                 return "Keychain save failed (status \(status))"
+            case .readFailed(let status):
+                return "Keychain read failed (status \(status))"
             }
         }
     }

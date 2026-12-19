@@ -10,11 +10,7 @@ final class GroupPreferenceTests: XCTestCase {
     private let enabledFile = Constants.StorageKeys.enabledGroups
 
     override func setUp() async throws { await clearFiles() }
-    override func tearDown() async throws {
-        await clearFiles()
-        // The tests below save their example accounts to the simulator's Keychain.
-        KeychainService.delete(for: Constants.StorageKeys.providers)
-    }
+    override func tearDown() async throws { await clearFiles() }
 
     private func clearFiles() async {
         await persistence.delete(Constants.StorageKeys.favoriteGroups)
@@ -158,6 +154,75 @@ final class GroupPreferenceTests: XCTestCase {
         await manager.loadChannels()
         await manager.toggleGroupEnabled("A2")
         XCTAssertNil(manager.enabledGroups)
+    }
+
+    // Hiding one group while another account is missing (parity-t68.44)
+
+    func testHidingAGroupKeepsTheGroupsOfAnAccountThatIsOff() async throws {
+        let manager = makeManager(["A": ["A1", "A2"], "B": ["B1"]])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        await manager.toggleGroupEnabled("A1")
+        XCTAssertEqual(manager.enabledGroups, ["A2"])
+
+        let relaunched = makeManager(["A": ["A1", "A2"], "B": ["B1"]])
+        relaunched.providers = manager.providers
+        await relaunched.toggleProviderEnabled(relaunched.providers[1])
+        XCTAssertEqual(relaunched.enabledGroups, ["A2", "B1"])
+        // B is back, so from here on its groups are part of the choice like all others.
+        await relaunched.toggleGroupEnabled("B1")
+        await relaunched.loadChannels()
+        XCTAssertEqual(relaunched.enabledGroups, ["A2"])
+    }
+
+    func testHidingAGroupKeepsTheGroupsOfAnAccountThatFails() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]], failing: ["B"])
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A1")
+        manager.providerChannelLoader = { provider in
+            let names: [String] = provider.name == "A" ? ["A1", "A2"] : ["B1", "B2"]
+            return names.map(Self.makeChannel)
+        }
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, ["A2", "B1", "B2"])
+        await manager.toggleGroupEnabled("A1")
+        XCTAssertNil(manager.enabledGroups)
+    }
+
+    /// Two accounts with the same groups, used one at a time: a hidden name stays hidden.
+    func testAHiddenNameStaysHiddenInAnAccountThatWasOff() async throws {
+        let manager = makeManager(["A": ["Sports", "Kids"], "B": ["Sports", "Kids", "News"]])
+        manager.providerChannelLoader = { provider in
+            let names: [String] = provider.name == "A" ? ["Sports", "Kids"] : ["Sports", "Kids", "News"]
+            return names.map { name in
+                let url = URL(string: "https://example.com/\(provider.name)/\(name)")!
+                return Channel(id: provider.name + name, name: name, streamURL: url, group: name)
+            }
+        }
+        await manager.toggleProviderEnabled(manager.providers[1])
+        await manager.toggleGroupEnabled("Sports")
+        await manager.toggleGroupEnabled("Kids")
+        await manager.toggleGroupEnabled("Kids") // and back
+        await manager.toggleProviderEnabled(manager.providers[0])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertEqual(manager.enabledGroups, ["Kids", "News"])
+    }
+
+    func testDisableAllAlsoCoversAnAccountThatIsOff() async throws {
+        let manager = makeManager(["A": ["A1", "A2"], "B": ["B1"]])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        await manager.toggleGroupEnabled("A1")
+        await manager.setAllGroupsEnabled(false)
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertEqual(manager.enabledGroups, [])
+    }
+
+    func testAddingAnAccountKeepsTheGroupsOfOneThatIsOff() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"], "C": ["C1"]])
+        let added = manager.providers.removeLast()
+        await manager.toggleProviderEnabled(manager.providers[1])
+        await manager.addProvider(added)
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertEqual(manager.enabledGroups, ["A1", "B1"])
     }
 
     func testAddingAnAccountHidesOnlyItsOwnGroups() async throws {
@@ -324,6 +389,166 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.providers[1].type, added.type)
         XCTAssertTrue(manager.providers[1].stripStreamIDs)
         XCTAssertEqual(manager.enabledGroups, ["A1"])
+    }
+
+    // MARK: - Account form (beads_mobilemusic-o4eg)
+
+    /// The forms show `error` and stay open, so a guide that doesn't load must not set it.
+    func testAGuideThatFailsToLoadIsNotAnAccountError() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let playlist = folder.appendingPathComponent("list.m3u")
+        let text = "#EXTM3U\n#EXTINF:-1 group-title=\"A1\",One\nhttps://example.com/one\n"
+        try Data(text.utf8).write(to: playlist)
+        let missingGuide = folder.appendingPathComponent("missing.xml")
+
+        let manager = makeManager([:])
+        manager.providerChannelLoader = nil
+        let account = Provider(name: "A", type: .m3u(url: playlist, epgURL: missingGuide))
+        for _ in 1...2 { // add, then save again
+            await manager.saveNewProvider(account, enableAllGroups: true)
+            XCTAssertNil(manager.error)
+            XCTAssertEqual(manager.providers.map(\.id), [account.id])
+            XCTAssertEqual(manager.channels.map(\.name), ["One"])
+        }
+    }
+
+    /// Closing the form cancels its save. Once the account is stored, the reload must finish.
+    func testCancellingAfterTheAccountIsStoredStillLoadsEveryAccount() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+
+        let gate = Gate()
+        manager.providerChannelLoader = { provider in
+            if manager.providers.count == 2 {
+                await gate.hold()
+                try Task.checkCancellation() // as a download would
+            }
+            return [Self.makeChannel(provider.name + "1")]
+        }
+        let save = Task { await manager.saveNewProvider(added) }
+        await fulfillment(of: [gate.reached], timeout: 5)
+        save.cancel()
+        gate.open()
+        _ = await save.value
+
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.channelCountByProvider.count, 2)
+        XCTAssertEqual(Set(manager.allGroupCounts.keys), ["A1", "B1"])
+    }
+
+    /// The forms close on `true`; the Live list shows what didn't load.
+    func testASavedAccountCountsAsSavedWhenAnotherDoesNotLoad() async throws {
+        let manager = makeManager(["A": ["A1"]], failing: ["B"])
+        let added = manager.providers.removeFirst()
+        let wasAdded: Bool = await manager.saveNewProvider(added)
+        XCTAssertTrue(wasAdded)
+        XCTAssertNotNil(manager.error)
+        XCTAssertEqual(manager.error, manager.channelLoadError)
+        var renamed = added
+        renamed.stripStreamIDs = true
+        let wasUpdated: Bool = await manager.updateProvider(renamed)
+        XCTAssertTrue(wasUpdated)
+        XCTAssertEqual(manager.providers.map(\.name), ["B", "A"])
+
+        let rejected: Bool = await manager.saveNewProvider(makeProvider("Nope"))
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(manager.providers.count, 2)
+    }
+
+    /// Closing the form during the check is not an error. What the last load said stays.
+    func testCancellingTheCheckLeavesNoError() async throws {
+        for failing in [[], ["B"]] {
+            let manager = makeManager(["A": ["A1"]], failing: failing)
+            let added = manager.providers.removeFirst()
+            await manager.loadChannels()
+            let before = manager.error
+            let gate = Gate()
+            manager.providerChannelLoader = { _ in
+                await gate.hold()
+                throw URLError(.cancelled) // as a download does
+            }
+            let save = Task { await manager.saveNewProvider(added) }
+            await fulfillment(of: [gate.reached], timeout: 5)
+            save.cancel()
+            gate.open()
+            _ = await save.value
+            XCTAssertEqual(manager.error, before)
+            XCTAssertEqual(before == nil, failing.isEmpty)
+        }
+    }
+
+    func testCancellingTheCheckStoresNothing() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let added = manager.providers.removeLast()
+        let gate = Gate()
+        manager.providerChannelLoader = { _ in
+            await gate.hold()
+            return [Self.makeChannel("A1")]
+        }
+        let save = Task { await manager.saveNewProvider(added) }
+        await fulfillment(of: [gate.reached], timeout: 5)
+        save.cancel()
+        gate.open()
+        _ = await save.value
+        XCTAssertTrue(manager.providers.isEmpty)
+    }
+
+    /// A load now outlives its form, so an account added or deleted meanwhile must count.
+    func testAccountChangesDuringALoadAreLoadedToo() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        let first = manager.providers[0]
+        var gate = Gate()
+        manager.providerChannelLoader = { provider in
+            if provider.name == "A" { await gate.hold() }
+            return [Self.makeChannel(provider.name + "1")]
+        }
+        let load = Task { await manager.loadChannels() }
+        await fulfillment(of: [gate.reached], timeout: 5)
+        let save = Task { await manager.saveNewProvider(added, enableAllGroups: true) }
+        for _ in 0..<500 where manager.providers.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        gate.open()
+        _ = await save.value
+        await load.value
+        XCTAssertEqual(Set(manager.channels.map(\.group)), ["A1", "B1"])
+
+        gate = Gate()
+        let reload = Task { await manager.loadChannels() }
+        await fulfillment(of: [gate.reached], timeout: 5)
+        await manager.deleteProvider(first)
+        gate.open()
+        await reload.value
+        XCTAssertEqual(manager.channels.map(\.group), ["B1"])
+    }
+
+    /// Delete All Data empties the list, then loads: it must not wait for a slow server.
+    func testLoadingWithNoAccountsLeftStopsTheRunningLoad() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let started = expectation(description: "load started")
+        started.assertForOverFulfill = false
+        manager.providerChannelLoader = { _ in
+            started.fulfill()
+            try await Task.sleep(nanoseconds: 30_000_000_000) // throws when cancelled, like a download
+            return [Self.makeChannel("A1")]
+        }
+        let slow = Task { await manager.loadChannels() }
+        await fulfillment(of: [started], timeout: 5)
+        manager.providers = []
+        let finished = expectation(description: "load finished")
+        Task {
+            await manager.loadChannels()
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertTrue(manager.channels.isEmpty)
+        XCTAssertNil(manager.error)
+        XCTAssertFalse(manager.isLoading)
+        await slow.value
     }
 
     // MARK: - Unreadable file
@@ -550,13 +775,37 @@ final class GroupPreferenceTests: XCTestCase {
 
     private struct Offline: Error {}
 
+    /// Holds its first caller until `open()`, so a test decides what happens during a load.
+    @MainActor
+    private final class Gate {
+        let reached = XCTestExpectation(description: "loader reached")
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var wasUsed = false
+
+        func hold() async {
+            guard !wasUsed else { return }
+            wasUsed = true
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                reached.fulfill()
+            }
+        }
+
+        func open() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
     /// One M3U account per key in `groups` and per name in `failing`, sorted by
     /// name, with one channel per group.
     private func makeManager(
         _ groups: [String: [String]], failing: [String] = [], playlists: CustomPlaylistManager? = nil
     ) -> ProviderManager {
         let playlists = playlists ?? CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
-        let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
+        let manager = ProviderManager(
+            automaticallyLoad: false, customPlaylistManager: playlists, store: .inMemory()
+        )
         manager.sxmChannelMatcher = { _, _ in }
         manager.providers = (Array(groups.keys) + failing).sorted().map(makeProvider)
         manager.providerChannelLoader = { provider in
@@ -591,6 +840,7 @@ final class GroupPreferenceTests: XCTestCase {
 
     private func savedEnabled() async -> Set<String> {
         let names: [String] = await persistence.loadOrDefault(from: enabledFile, default: [])
-        return Set(names)
+        // Without the entries about missing accounts, which are not group names.
+        return Set(names.filter { !$0.hasPrefix("\u{0}") || $0 == ProviderManager.allGroupsHiddenMarker })
     }
 }

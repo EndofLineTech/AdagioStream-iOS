@@ -10,6 +10,7 @@ struct CustomPlaylistListView: View {
     @State private var showingAddM3U = false
     @State private var m3uToEdit: Provider?
     @State private var m3uToDelete: Provider?
+    @State private var changeError: String?
     @State private var playlistToDelete: CustomPlaylist?
 
     private var m3uProviders: [Provider] {
@@ -131,8 +132,11 @@ struct CustomPlaylistListView: View {
                 Button("Delete", role: .destructive) {
                     if let provider = m3uToDelete {
                         Task {
-                            await providerManager.deleteProvider(provider)
-                            await providerManager.loadChannels()
+                            if await providerManager.deleteProvider(provider) {
+                                await providerManager.loadChannels()
+                            } else {
+                                changeError = providerManager.error
+                            }
                         }
                     }
                     m3uToDelete = nil
@@ -143,6 +147,7 @@ struct CustomPlaylistListView: View {
                     Text("Are you sure you want to delete \"\(provider.name)\"? Its channels will be removed.")
                 }
             }
+            .accountErrorAlert($changeError)
             // uxc.6: playlist deletion (context menu + swipe) had no
             // confirmation, unlike the M3U delete above — same pattern.
             .confirmationDialog(
