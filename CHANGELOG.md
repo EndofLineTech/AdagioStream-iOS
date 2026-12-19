@@ -27,6 +27,10 @@ large jumps that delay ASC processing.
   saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
   LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
   Advanced settings. Stations with several quality levels play as before.
+- **Sleep timer** — Pause radio, music, audiobooks or podcasts after 5 to 60 minutes
+  of listening, with the last 10 seconds fading out, or at the end of the chapter,
+  episode or track. It's the moon button on Now Playing, and the time runs only while
+  something is playing.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)
@@ -63,6 +67,9 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- The startup channel no longer replaces a song or audiobook that is already loaded,
+  playing or paused, when the app opens or CarPlay connects.
+- Moving to another spot in a paused song is kept when you press play.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).

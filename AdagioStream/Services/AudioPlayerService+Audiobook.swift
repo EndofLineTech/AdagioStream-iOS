@@ -475,6 +475,7 @@ extension AudioPlayerService {
             startAudiobookStream(url: URL(fileURLWithPath: file.contentPath), seekTo: fileOffset)
             return
         }
+        let generation = playbackGeneration
         Task { @MainActor in
             guard let url = await session.api.streamURL(contentPath: file.contentPath) else {
                 self.error = "Could not build audiobook stream URL."
@@ -482,6 +483,8 @@ extension AudioPlayerService {
             }
             // Something else was started meanwhile.
             guard self.audiobookSession === session else { return }
+            // Paused meanwhile, perhaps by the sleep timer. Play loads it again.
+            guard self.playbackGeneration == generation else { return }
             session.currentFile = file
             self.startAudiobookStream(url: url, seekTo: fileOffset)
         }
@@ -507,6 +510,10 @@ extension AudioPlayerService {
         // Audiobook record for a podcast — see AudiobookSessionKind).
         if let book = audiobookSession?.book {
             playbackSource = .audiobook(book)
+        }
+        if let file = audiobookSession?.currentFile {
+            // Also the same book, opened somewhere else.
+            sleepTimer.retargetChapter(end: chapterEnd(after: file.startOffset + fileOffset))
         }
         streamStartTime = Date()
         lastLoggedVLCState = nil
@@ -575,6 +582,7 @@ extension AudioPlayerService {
     /// Current book-global time from VLC's per-file position.
     internal var audiobookCurrentGlobalTime: Double {
         guard let session = audiobookSession else { return 0 }
+        if let sleepHoldPosition { return sleepHoldPosition }
         let vlcMs = mediaPlayer.time.intValue
         let fileSeconds = vlcMs > 0 ? Double(vlcMs) / 1000.0 : 0
         return session.timeline.globalTime(file: session.currentFile, fileOffset: fileSeconds)
@@ -628,6 +636,7 @@ extension AudioPlayerService {
                 } else {
                     self.log.log("podcast: reached end of show \"\(context.showTitle ?? context.libraryItemId)\"", category: .player)
                     self.stopAudiobook()
+                    self.sleepTimer.playbackStopped()
                 }
             }
             return
@@ -639,6 +648,7 @@ extension AudioPlayerService {
         } else {
             log.log("audiobook: reached end of book \"\(session.book.title)\"", category: .player)
             stopAudiobook()
+            sleepTimer.playbackStopped()
         }
     }
 
@@ -735,6 +745,11 @@ extension AudioPlayerService {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
         currentChapter = session.timeline.chapter(at: audiobookGlobalTime)
+        sleepTimer.retargetChapter(end: chapterEnd(after: audiobookGlobalTime))
+        if sleepHold != nil {
+            sleepHold?.position = audiobookGlobalTime
+            sleepHold?.atEnd = false
+        }
         if located.file.index == session.currentFile.index {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
             mediaPlayer.time = VLCTime(int: ms)

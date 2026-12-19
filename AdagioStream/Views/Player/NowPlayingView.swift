@@ -45,208 +45,221 @@ struct NowPlayingView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 32) {
-                Spacer()
+            // Scrolls only when it doesn't fit, as with large text.
+            GeometryReader { page in
+                ScrollView {
+                    VStack(spacing: 32) {
+                        Spacer()
 
-                // Artwork — library tracks render from nowPlayingArtworkURL (the
-                // authed cover-art URL resolved at track start), with a music-note
-                // placeholder when the track has none — never the radio icon.
-                // Radio keeps the existing SXM cover-art → channel-logo priority.
-                if isAudiobookMode {
-                    if let url = audioPlayer.nowPlayingArtworkURL {
-                        RetryableAsyncImage(url: url, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: true)
-                            .shadow(radius: 10)
-                            .id(audioPlayer.currentAudiobook?.id)
-                    } else {
-                        audiobookPlaceholder
-                    }
-                } else if let item = audioPlayer.nowPlaying, !item.isLiveStream {
-                    if let artworkURL = audioPlayer.nowPlayingArtworkURL {
-                        RetryableAsyncImage(url: artworkURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: false)
-                            .shadow(radius: 10)
-                            .id(item.displayTitle)
-                    } else {
-                        trackPlaceholder
-                    }
-                } else if settingsViewModel.settings.artworkDisplayMode == .coverArt,
-                   let track = sxmService.currentTrack, let artworkURL = track.artworkURL {
-                    RetryableAsyncImage(url: artworkURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: false)
-                        .shadow(radius: 10)
-                        .id(track.id)
-                } else if let logoURL = audioPlayer.currentChannel?.logoURL {
-                    RetryableAsyncImage(url: logoURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius)
-                        .shadow(radius: 10)
-                        .id(audioPlayer.currentChannel?.id)
-                } else {
-                    channelPlaceholder
-                }
-
-                // Track / channel info
-                VStack(spacing: 8) {
-                    if isAudiobookMode {
-                        // yu8.4: chapter title primary, book title + author secondary.
-                        Text(audioPlayer.currentChapter?.title ?? audioPlayer.currentAudiobook?.title ?? "Audiobook")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .multilineTextAlignment(.center)
-                        Text(audioPlayer.currentAudiobook?.title ?? "")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        if let author = audioPlayer.currentAudiobook?.author, !author.isEmpty {
-                            Text(author)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        // Artwork — library tracks render from nowPlayingArtworkURL (the
+                        // authed cover-art URL resolved at track start), with a music-note
+                        // placeholder when the track has none — never the radio icon.
+                        // Radio keeps the existing SXM cover-art → channel-logo priority.
+                        if isAudiobookMode {
+                            if let url = audioPlayer.nowPlayingArtworkURL {
+                                RetryableAsyncImage(url: url, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: true)
+                                    .shadow(radius: 10)
+                                    .id(audioPlayer.currentAudiobook?.id)
+                            } else {
+                                audiobookPlaceholder
+                            }
+                        } else if let item = audioPlayer.nowPlaying, !item.isLiveStream {
+                            if let artworkURL = audioPlayer.nowPlayingArtworkURL {
+                                RetryableAsyncImage(url: artworkURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: false)
+                                    .shadow(radius: 10)
+                                    .id(item.displayTitle)
+                            } else {
+                                trackPlaceholder
+                            }
+                        } else if settingsViewModel.settings.artworkDisplayMode == .coverArt,
+                           let track = sxmService.currentTrack, let artworkURL = track.artworkURL {
+                            RetryableAsyncImage(url: artworkURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius, persistent: false)
+                                .shadow(radius: 10)
+                                .id(track.id)
+                        } else if let logoURL = audioPlayer.currentChannel?.logoURL {
+                            RetryableAsyncImage(url: logoURL, width: artworkSize, height: artworkSize, cornerRadius: artworkRadius)
+                                .shadow(radius: 10)
+                                .id(audioPlayer.currentChannel?.id)
+                        } else {
+                            channelPlaceholder
                         }
-                    } else if let item = audioPlayer.nowPlaying, !item.isLiveStream {
-                        Text(item.displayTitle)
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .multilineTextAlignment(.center)
-                        // bug hzl: threaded artist name, not the opaque artistId.
-                        if let subtitle = audioPlayer.nowPlayingSubtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        // Radio mode — unchanged behaviour.
-                        Text(audioPlayer.currentChannel?.name ?? "Not Playing")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .multilineTextAlignment(.center)
 
-                        if let track = sxmService.currentTrack,
-                           !(preferScores && currentGame != nil) {
-                            Text(track.title)
-                                .font(.headline)
-                                .multilineTextAlignment(.center)
-                            Text(track.artistDisplay)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else if let game = currentGame {
-                            Text(game.nowPlayingTitle)
-                                .font(.headline)
-                                .multilineTextAlignment(.center)
-                            Text(game.nowPlayingSubtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else if let streamTitle = audioPlayer.streamTitle {
-                            Text(streamTitle)
-                                .font(.headline)
-                                .multilineTextAlignment(.center)
-                            if let streamArtist = audioPlayer.streamArtist {
-                                Text(streamArtist)
+                        // Track / channel info
+                        VStack(spacing: 8) {
+                            if isAudiobookMode {
+                                // yu8.4: chapter title primary, book title + author secondary.
+                                Text(audioPlayer.currentChapter?.title ?? audioPlayer.currentAudiobook?.title ?? "Audiobook")
+                                    .font(.title2)
+                                    .fontWeight(.bold)
+                                    .multilineTextAlignment(.center)
+                                Text(audioPlayer.currentAudiobook?.title ?? "")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                if let author = audioPlayer.currentAudiobook?.author, !author.isEmpty {
+                                    Text(author)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let item = audioPlayer.nowPlaying, !item.isLiveStream {
+                                Text(item.displayTitle)
+                                    .font(.title2)
+                                    .fontWeight(.bold)
+                                    .multilineTextAlignment(.center)
+                                // bug hzl: threaded artist name, not the opaque artistId.
+                                if let subtitle = audioPlayer.nowPlayingSubtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                // Radio mode — unchanged behaviour.
+                                Text(audioPlayer.currentChannel?.name ?? "Not Playing")
+                                    .font(.title2)
+                                    .fontWeight(.bold)
+                                    .multilineTextAlignment(.center)
+
+                                if let track = sxmService.currentTrack,
+                                   !(preferScores && currentGame != nil) {
+                                    Text(track.title)
+                                        .font(.headline)
+                                        .multilineTextAlignment(.center)
+                                    Text(track.artistDisplay)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else if let game = currentGame {
+                                    Text(game.nowPlayingTitle)
+                                        .font(.headline)
+                                        .multilineTextAlignment(.center)
+                                    Text(game.nowPlayingSubtitle)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else if let streamTitle = audioPlayer.streamTitle {
+                                    Text(streamTitle)
+                                        .font(.headline)
+                                        .multilineTextAlignment(.center)
+                                    if let streamArtist = audioPlayer.streamArtist {
+                                        Text(streamArtist)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(audioPlayer.currentChannel?.group ?? "")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+
+                                    if let epg = currentEPG {
+                                        Text(epg.title)
+                                            .font(.callout)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.top, 4)
+                                    }
+                                }
                             }
-                        } else {
-                            Text(audioPlayer.currentChannel?.group ?? "")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                        }
 
-                            if let epg = currentEPG {
-                                Text(epg.title)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 4)
+                        // d6q.6: Seek bar — library only; radio keeps the LIVE status (no seek bar)
+                        if isAudiobookMode {
+                            audiobookSeekBar
+                        } else if isLibraryMode {
+                            librarySeekBar
+                        }
+
+                        // Playback controls
+                        if isAudiobookMode {
+                            audiobookTransportControls
+                            VStack(spacing: 8) {
+                                playbackSpeedMenu
+                                SleepTimerMenu(runner: audioPlayer.sleepTimer)
                             }
-                        }
-                    }
-                }
-
-                // d6q.6: Seek bar — library only; radio keeps the LIVE status (no seek bar)
-                if isAudiobookMode {
-                    audiobookSeekBar
-                } else if isLibraryMode {
-                    librarySeekBar
-                }
-
-                // Playback controls
-                if isAudiobookMode {
-                    audiobookTransportControls
-                    playbackSpeedMenu
-                } else if isLibraryMode {
-                    libraryTransportControls
-                } else {
-                    radioTransportControls
-                }
-
-                // Status info
-                if audioPlayer.isTimeShifted {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(.orange)
-                            .frame(width: 8, height: 8)
-                        Text(audioPlayer.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel(audioPlayer.spokenStatusText)
-                        Button {
-                            audioPlayer.skipToLive()
-                        } label: {
-                            Text("LIVE")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(.red))
-                                // uxd.2: 44pt min hit area — the pill itself stays small.
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Jump to live")
-                        .accessibilityHint("Skips ahead to the live broadcast")
-                    }
-                    .padding(.top, 8)
-                } else if !audioPlayer.statusText.isEmpty {
-                    HStack(spacing: 6) {
-                        if audioPlayer.isBuffering {
-                            ProgressView()
-                                .controlSize(.small)
+                        } else if isLibraryMode {
+                            libraryTransportControls
                         } else {
-                            Circle()
-                                .fill(audioPlayer.timeShiftStatus == nil ? Color.green : .secondary)
-                                .frame(width: 8, height: 8)
+                            radioTransportControls
                         }
-                        Text(audioPlayer.statusText)
-                            .font(.caption)
-                            .foregroundStyle(audioPlayer.isBuffering ? .orange : .secondary)
-                    }
-                    .padding(.top, 8)
-                }
+                        if !isAudiobookMode {
+                            SleepTimerMenu(runner: audioPlayer.sleepTimer)
+                        }
 
-                // Listening timer
-                if let start = audioPlayer.listeningStartDate {
-                    Text(start.addingTimeInterval(-audioPlayer.accumulatedListeningTime), style: .timer)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                if let error = audioPlayer.error {
-                    VStack(spacing: 8) {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                        if let channel = audioPlayer.currentChannel {
-                            Button {
-                                audioPlayer.play(channel: channel)
-                            } label: {
-                                Label("Retry", systemImage: "arrow.clockwise")
+                        // Status info
+                        if audioPlayer.isTimeShifted {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(.orange)
+                                    .frame(width: 8, height: 8)
+                                Text(audioPlayer.statusText)
                                     .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityLabel(audioPlayer.spokenStatusText)
+                                Button {
+                                    audioPlayer.skipToLive()
+                                } label: {
+                                    Text("LIVE")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(.red))
+                                        // uxd.2: 44pt min hit area — the pill itself stays small.
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Jump to live")
+                                .accessibilityHint("Skips ahead to the live broadcast")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .padding(.top, 8)
+                        } else if !audioPlayer.statusText.isEmpty {
+                            HStack(spacing: 6) {
+                                if audioPlayer.isBuffering {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Circle()
+                                        .fill(audioPlayer.timeShiftStatus == nil ? Color.green : .secondary)
+                                        .frame(width: 8, height: 8)
+                                }
+                                Text(audioPlayer.statusText)
+                                    .font(.caption)
+                                    .foregroundStyle(audioPlayer.isBuffering ? .orange : .secondary)
+                            }
+                            .padding(.top, 8)
                         }
-                    }
-                    .padding(.top, 8)
-                }
 
-                Spacer()
+                        // Listening timer
+                        if let start = audioPlayer.listeningStartDate {
+                            Text(start.addingTimeInterval(-audioPlayer.accumulatedListeningTime), style: .timer)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let error = audioPlayer.error {
+                            VStack(spacing: 8) {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                if let channel = audioPlayer.currentChannel {
+                                    Button {
+                                        audioPlayer.play(channel: channel)
+                                    } label: {
+                                        Label("Retry", systemImage: "arrow.clockwise")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+
+                        Spacer()
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, minHeight: page.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding()
             .navigationTitle("Now Playing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -283,7 +296,7 @@ struct NowPlayingView: View {
                 }
             }
         }
-        .backToLiveToast(isPresented: audioPlayer.showsBackToLive)
+        .toast(audioPlayer.toast)
         // d6q.6: Up-next queue sheet
         .sheet(isPresented: $showUpNext) {
             UpNextView()

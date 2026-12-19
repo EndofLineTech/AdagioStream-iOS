@@ -456,15 +456,13 @@ class CarPlayTemplateManager: NSObject {
     private func attemptStartupStream() {
         guard !hasAttemptedStartupStream,
               let streamID = startupStreamID,
-              audioPlayer.currentChannel == nil,
               !providerManager.visibleChannels.isEmpty else { return }
         hasAttemptedStartupStream = true
-        if let channel = providerManager.visibleChannels.first(where: { $0.id == streamID }) {
+        // Play in background without navigating to Now Playing —
+        // keeps the user on the channel list so they can quickly switch
+        if let channel = providerManager.visibleChannels.first(where: { $0.id == streamID }),
+           audioPlayer.playStartupStation(channel, in: providerManager.visibleChannels) {
             log.log("Auto-playing startup channel: \"\(channel.name)\"", category: .carplay)
-            // Play in background without navigating to Now Playing —
-            // keeps the user on the channel list so they can quickly switch
-            audioPlayer.channels = providerManager.visibleChannels
-            audioPlayer.play(channel: channel)
             updateRootSections()
 
             // Re-publish metadata after a delay for head units that need it
