@@ -303,8 +303,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var closingCapture: LiveCapture?
     /// Stations libVLC has to open itself, for this session.
     internal var directStations: Set<URL> = []
-    /// Stations that ran dry behind live once; the second time they go direct.
-    internal var starvedStations: Set<URL> = []
     /// Whether LIVE is offered: behind live, or saved audio is held.
     @Published public internal(set) var isTimeShifted = false
     /// Drives `statusText`, its spoken form and the lock-screen subtitle. nil when live.
@@ -566,6 +564,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
         streamProbeTask?.cancel()
         streamProbeTask = nil
+        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
         probeStartTime = nil
         clearInterruptionState()
         isRidingOutInterruption = false
@@ -1165,6 +1164,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         endBufferingBackgroundTask()
         streamProbeTask?.cancel()
         streamProbeTask = nil
+        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
         probeStartTime = nil
         vlcZeroByteRetryCount = 0
         listeningStartDate = nil

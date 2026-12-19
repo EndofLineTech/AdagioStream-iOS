@@ -176,6 +176,8 @@ final class LiveCapture: @unchecked Sendable {
             if response != nil, bytes.starts(with: Array("#EXTM3U".utf8)) { return head }
             if StreamFormat.isRefused(mimeType: response?.mimeType, head: bytes) { throw Failure.notBufferable("format can't be cut") }
             if let frame = StreamFormat.firstFrame(in: bytes) {
+                // The player was told the old one.
+                if isPlayable, frame.format != format { throw Failure.dropped("another format") }
                 format = frame.format
                 return head
             }
@@ -231,7 +233,7 @@ final class LiveCapture: @unchecked Sendable {
         while true {
             guard case .media(let media) = playlist else { throw Failure.notBufferable("this kind of HLS can't be buffered") }
             if nextSegment == nil, media.ended { throw Failure.notBufferable("a finished playlist, not a live stream") }
-            let next = media.nextSequence(after: nextSegment)
+            let next = media.nextSequence(after: nextSegment, stalled: Date().timeIntervalSince(lastData) > store.stallLimit)
             let fresh = media.segments.dropFirst(next - media.firstSequence)
             store.setSegments(preroll: nextSegment == nil ? fresh.reduce(0) { $0 + $1.duration } : nil, target: media.target)
             if let expected = nextSegment, next != expected {

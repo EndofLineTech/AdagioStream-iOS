@@ -202,7 +202,10 @@ extension AudioPlayerService {
             return
         }
 
-        let elapsed = Date().timeIntervalSince(probeStartTime ?? Date())
+        // A pause, stop or new play() ends the chain: it clears this and
+        // releases the guard, so whatever is still scheduled must do nothing.
+        let chain = probeStartTime
+        let elapsed = Date().timeIntervalSince(chain ?? Date())
         if elapsed > probeTimeout {
             log.log("Connection timeout (\(Int(probeTimeout))s) — unable to reach stream server, channel=\"\(channel.name)\"", category: .player)
             probeStartTime = nil
@@ -239,14 +242,16 @@ extension AudioPlayerService {
 
         streamProbeTask = URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
             Task { @MainActor in
-                guard let self, self.currentChannel?.id == channel.id else {
-                    self?.releaseReconnectGuard()
+                guard let self, self.probeStartTime == chain else { return }
+                guard self.currentChannel?.id == channel.id else {
+                    self.releaseReconnectGuard()
                     return
                 }
                 if let error {
                     // Server unreachable — wait and probe again
                     self.log.log("Stream probe failed: \(error.localizedDescription)", category: .player)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        guard self.probeStartTime == chain else { return }
                         self.probeAndRetryStream(for: channel)
                     }
                 } else {
@@ -274,8 +279,9 @@ extension AudioPlayerService {
                     let totalElapsed = Date().timeIntervalSince(self.probeStartTime ?? Date())
                     self.log.log("Stream server reachable\(statusTag) after \(String(format: "%.0f", totalElapsed))s, retrying VLC in \(String(format: "%.0f", backoff))s (attempt \(self.vlcZeroByteRetryCount)/\(self.maxVLCZeroByteRetries)), channel=\"\(channel.name)\"", category: .player)
                     DispatchQueue.main.asyncAfter(deadline: .now() + backoff) { [weak self] in
-                        guard let self, self.currentChannel?.id == channel.id else {
-                            self?.releaseReconnectGuard()
+                        guard let self, self.probeStartTime == chain else { return }
+                        guard self.currentChannel?.id == channel.id else {
+                            self.releaseReconnectGuard()
                             return
                         }
                         self.probeStartTime = nil

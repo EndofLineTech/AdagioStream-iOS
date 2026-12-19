@@ -66,6 +66,10 @@ final class LiveStreamFormatTests: XCTestCase {
         XCTAssertEqual(media.nextSequence(after: 104), 104, "nothing new yet")
         XCTAssertEqual(media.nextSequence(after: 50), 100, "missed some")
         XCTAssertEqual(media.nextSequence(after: 900), 101, "the server restarted")
+        XCTAssertEqual(media.nextSequence(after: 108), 108, "another server of the station, a little behind: nothing new")
+        XCTAssertEqual(media.nextSequence(after: 109), 101, "further back than the playlist is long")
+        XCTAssertEqual(media.nextSequence(after: 105, stalled: true), 101, "it stayed behind, so it did restart")
+        XCTAssertEqual(media.nextSequence(after: 104, stalled: true), 104, "only stalled")
     }
 
     func testOnlyOneQualityLevelIsFollowed() {

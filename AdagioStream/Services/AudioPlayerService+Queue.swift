@@ -484,6 +484,7 @@ extension AudioPlayerService {
         pendingPlayWorkItem = nil
         streamProbeTask?.cancel()
         streamProbeTask = nil
+        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
         probeStartTime = nil
         clearInterruptionState()
         isRidingOutInterruption = false

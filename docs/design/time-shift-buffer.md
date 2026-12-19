@@ -92,7 +92,8 @@ is only ever one connection to the station.
 | LIVE | Discard the buffer and reconnect |
 
 While live, only unplayed audio and a few seconds before it are held, in memory.
-Storage is used from the first pause until the listener is live again.
+Storage is used once the delay reaches 2 s, until the listener is live again. It
+holds at most 128 MB, two minutes at about 8 Mbps; a faster stream keeps less time.
 
 ### Which stations
 
@@ -102,6 +103,8 @@ Storage is used from the first pause until the listener is live again.
   with several quality levels**, so the player can keep switching quality. Also
   any station the app can't open or that stays silent this way. Pause shows
   `Paused` and play is live.
+- An HLS playlist that steps back by no more than its own length comes from a
+  server that lags behind. Nothing is played twice.
 
 ### Off switch
 
@@ -171,7 +174,7 @@ Notes:
 | E1 | **Buffer full at 120 s** while paused or interrupted | Capture continues as a rolling window. Status shows `2:00` and stops growing. No alert. |
 | E2 | **Paused longer than 120 s** | Resume at 120 s behind live (oldest buffered point). Announce delay (§9). |
 | E3 | **Idle limit (15 min paused)** | Stop capture, delete buffer, drop the LIVE pill. Status: `Paused`. Play joins live. |
-| E4 | **Stream drops during capture** (network loss, server closes) | Keep what was captured. Retry capture once after 2 s. If it still fails, freeze the buffer. On resume, play the frozen buffer, then reconnect live and show the `Back to live` toast. A buffer under the minimum (~2 s / 4 KB) is treated as no buffer: Play goes live. |
+| E4 | **Stream drops during capture** (network loss, server closes) | Keep what was captured. Retry capture once after 2 s. If it still fails, freeze the buffer. On resume, play the frozen buffer, then reconnect live and show the `Back to live` toast. Pausing again while it plays shows what is left of it. A buffer under the minimum (~2 s / 4 KB) is treated as no buffer: Play goes live. |
 | E5 | **Live stream drops while Behind** (continuation capture dies) | Finish playing what is buffered, then reconnect at live with the `Back to live` toast. Never play silence while waiting. |
 | E6 | **Network change** (Wi-Fi ↔ cellular) during capture | Same as E4. While live: reconnect at once, no toast. |
 | E7 | **Switching channel while buffered or behind** | No confirmation. Discard buffer, play new channel live. Switching back to the old channel is live too, because the buffer is per-session, not per-channel. |
@@ -184,7 +187,7 @@ Notes:
 | E14 | **CarPlay / Android Auto disconnect** while buffered or behind | Existing behavior is stop on disconnect, so discard the buffer. On reconnect, play is live. |
 | E15 | **AirPlay** (iOS) | Unchanged. Audio is decoded locally and routed, so the buffer works. |
 | E16 | **Chromecast** (Android) | The receiver pulls the stream URL itself, so there is **no local buffer while casting**. Pause or resume on a cast session goes live. LIVE pill hidden. Starting a cast while behind discards the buffer and casts live. Ending a cast resumes locally at live. |
-| E17 | **Storage full** when pausing | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
+| E17 | **Storage full** (less than 64 MB free) when pausing | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
 | E18 | **Rapid pause/play** (< 1 s) | Resume in place. A sub-minimum buffer is treated as live with zero delay, so no LIVE pill flashes. |
 | E19 | **SXM / metadata** while behind | Track metadata shown is "now airing", not "now hearing". Acceptable for v1, see Q3. |
 

@@ -135,7 +135,28 @@ final class LosslessPauseTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 1, "one connection, one request")
     }
 
+    /// Stations join anywhere, also in the middle of a frame.
+    private func checkMidFrameStart(_ name: String, duration: Double, type: String) async throws {
+        let whole = try media(name)
+        let cut = Data(whole.dropFirst(whole.count / 2 + 57))
+        server = LocalStreamServer { connection in
+            connection.head("200 OK", ["Content-Type: \(type)"])
+            connection.stream(cut, bytesPerSecond: Double(whole.count) / duration, burst: 3)
+        }
+        start("/live")
+        try await waitForSound(2)
+        XCTAssertNotNil(service.liveStream, "not handed to the direct path")
+        XCTAssertTrue(service.directStations.isEmpty)
+    }
+
+    func testMP3JoinedInTheMiddleOfAFrame() async throws {
+        try await checkMidFrameStart("live-radio-fixture.mp3", duration: 14, type: "audio/mpeg")
+    }
+
     // MARK: Long
+
+    func testAACJoinedInTheMiddleOfAFrame() async throws { try await checkMidFrameStart("long.aac", duration: 200, type: "audio/aacp") }
+    func testTSJoinedInTheMiddleOfAPacket() async throws { try await checkMidFrameStart("long.ts", duration: 200, type: "video/mp2t") }
 
     private func checkPauses(_ name: String, type: String, pauses: [Double]) async throws {
         let reference = try await reference(name, duration: 200, type: type, seconds: 6 * Double(pauses.count + 1) + 4)
@@ -358,7 +379,7 @@ final class LosslessPauseTests: XCTestCase {
     }
 
     func testStartUpTimeAndBitrateMatchTheDirectPath() async throws {
-        for (name, type, bursts) in [("long.mp3", "audio/mpeg", [0.0, 4]), ("long.ts", "video/mp2t", [4.0])] {
+        for (name, type, bursts) in [("long.mp3", "audio/mpeg", [0.0, 4]), ("long.aac", "audio/aacp", [0.0, 4]), ("long.ts", "video/mp2t", [4.0])] {
             for burst in bursts {
                 var medians: [Double] = [], bitrates: [Double] = []
                 for direct in [true, false] {

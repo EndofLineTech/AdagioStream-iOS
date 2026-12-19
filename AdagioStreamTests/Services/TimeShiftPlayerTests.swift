@@ -243,27 +243,16 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(server.maxOpen, 1)
     }
 
-    /// A station that runs dry twice behind live plays directly from then on.
-    func testStarvingTwiceGoesDirect() async throws {
-        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
-        answer = { connection, _ in
-            connection.head("200 OK", ["Content-Type: audio/mpeg"])
-            connection.stream(audio, bytesPerSecond: 8000, burst: 3, stopAt: 6)
-            while !connection.isHungUp { usleep(50_000) }
-        }
-        for round in 1...2 {
-            service.lastTeardownTime = .distantPast
-            service.play(channel: channel)
-            try await waitForSound()
-            service.pause()
-            try await pass(2.2)
-            service.resume()
-            service.liveStream?.store.starvationLimit = 4  // sooner than the drop rule
-            try await wait(15) { service.rejoiningLive }
-            XCTAssertEqual(service.directStations.contains(channel.streamURL), round == 2)
-            service.stopFromUser()
-        }
-        service.starvedStations = []
+    /// A fresh player still reports .stopped. Not a station that ended.
+    func testAStateUpdateRightAfterAPlayerStartsChangesNothing() async throws {
+        service.play(channel: channel)
+        try await wait { service.liveStream?.pipe != nil }
+        service.syncState()
+        service.syncState()
+        XCTAssertNotNil(service.liveStream)
+        XCTAssertNil(service.probeStartTime)
+        try await waitForSound()
+        XCTAssertEqual(server.requests.count, 1)
     }
 
     // MARK: Interruptions
@@ -385,6 +374,90 @@ final class TimeShiftPlayerTests: XCTestCase {
         try await waitForSound()
         XCTAssertTrue(service.mediaPlayer === player)
         XCTAssertEqual(service.radioDelay, 0)
+    }
+
+    /// libVLC is never opened while our own connection fails, so nothing may
+    /// wait for it to report something.
+    func testNetworkBackAfterAnErrorConnectsAgain() async throws {
+        let live = answer
+        let lock = NSLock()
+        var isDown = true
+        server.stop()
+        server = LocalStreamServer { connection in
+            if lock.withLock({ isDown }) { connection.head("403 Forbidden") } else { live(connection, 1) }
+        }
+        service.play(channel: channel)
+        try await wait { service.error != nil }
+        XCTAssertNil(service.liveStream, "the error state holds no connection")
+        XCTAssertFalse(service.isBuffering)
+        let before = audioRequests
+        lock.withLock { isDown = false }
+        service.networkPathMonitor.onTransition?("test")
+        try await waitForSound()
+        XCTAssertEqual(audioRequests, before + 1)
+        XCTAssertNil(service.error)
+    }
+
+    /// The same when the station drops in the middle of listening.
+    func testNetworkBackAfterADropMidListeningConnectsAgain() async throws {
+        let live = answer
+        let lock = NSLock()
+        var isDown = false
+        server.stop()
+        server = LocalStreamServer { connection in
+            if lock.withLock({ isDown }) { return _ = connection.head("403 Forbidden") }
+            live(connection, 1)
+        }
+        try await playLive()
+        lock.withLock { isDown = true }
+        service.networkPathMonitor.onTransition?("test")  // the socket is dead
+        try await wait(15) { service.error != nil }
+        XCTAssertNil(service.liveStream)
+        lock.withLock { isDown = false }
+        service.lastPathReconnectTime = .distantPast
+        service.lastTeardownTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await waitForSound()
+        XCTAssertNil(service.error)
+        XCTAssertFalse(service.rejoiningLive)
+    }
+
+    /// A retry that was waiting when the listener paused stays cancelled after
+    /// Play, instead of starting the station a second time.
+    func testPauseCancelsAPendingRetry() async throws {
+        let live = answer
+        answer = { connection, number in number == 1 ? _ = connection.head("503 Busy") : live(connection, number) }
+        service.play(channel: channel)
+        try await wait { service.probeStartTime != nil && server.requests.count >= 2 }
+        service.pause()
+        XCTAssertNil(service.reconnectInFlightSince)
+        service.resume()
+        try await waitForSound()
+        try await pass(2)
+        XCTAssertEqual(audioRequests, 2)
+    }
+
+    /// A second pause on a buffer that stopped growing offers what is left.
+    func testSecondPauseAfterTheCaptureDied() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, number in
+            if number > 1 { return _ = connection.head("503 Busy") }
+            connection.head("200 OK", ["Content-Type: audio/mpeg"])
+            connection.stream(audio, bytesPerSecond: 8000, burst: 2, stopAt: 9)
+        }
+        try await playLive()
+        let store = try XCTUnwrap(service.liveStream?.store)
+        service.pause()
+        try await wait(15) { store.snapshot.finished }
+        try await pass(1)
+        service.resume()
+        speaker.clear()
+        try await wait { speaker.seconds > 1.5 }
+        service.pause()
+        let hold = try XCTUnwrap(service.radioHold), pauses = try XCTUnwrap(service.liveStream?.pauses)
+        let left = pauses - hold.since.timeIntervalSince(store.snapshot.lastArrival)
+        XCTAssertLessThan(left, pauses - 4)
+        XCTAssertEqual(service.statusText, TimeShift.statusLine(.held(.paused, saved: left)))
     }
 
     /// E4, E5: the saved audio plays out, then live with the toast.

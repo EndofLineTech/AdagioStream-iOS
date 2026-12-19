@@ -29,10 +29,12 @@ enum TimeShift {
     /// - Parameters:
     ///   - pauses: earlier pauses, added up.
     ///   - heldSince: when this pause began.
-    ///   - edge: when the newest stored audio went out.
-    static func saved(pauses: TimeInterval, heldSince: Date, edge: Date) -> TimeInterval? {
-        let saved = pauses + max(edge.timeIntervalSince(heldSince), 0)
-        return saved < Constants.TimeShift.minDuration ? nil : min(saved, Constants.TimeShift.maxDuration)
+    ///   - edge: when the newest stored audio went out. Before `heldSince` when
+    ///     the capture died earlier, so part of `pauses` has been used up.
+    ///   - window: how far back from the edge the store reaches.
+    static func saved(pauses: TimeInterval, heldSince: Date, edge: Date, window: TimeInterval = Constants.TimeShift.maxDuration) -> TimeInterval? {
+        let saved = min(pauses + edge.timeIntervalSince(heldSince), window)
+        return saved < Constants.TimeShift.minDuration ? nil : saved
     }
 
     static func idleLimitReached(heldSince: Date, now: Date) -> Bool {
@@ -47,13 +49,17 @@ enum TimeShift {
         /// The player is gone: start a new one where the listener stopped,
         /// about here by arrival time.
         case reopen(at: Date)
-        /// Paused past the cap: start a new one at the oldest audio allowed.
+        /// Paused past the window: start a new one at the oldest audio allowed.
         case reopenCapped(at: Date)
+        /// The window is too short to be of use.
+        case live
     }
 
-    static func resume(pauses: TimeInterval, heldSince: Date, edge: Date, cushion: TimeInterval, playerAlive: Bool) -> Resume {
-        let max = Constants.TimeShift.maxDuration
-        if pauses + edge.timeIntervalSince(heldSince) > max { return .reopenCapped(at: edge.addingTimeInterval(-max - cushion)) }
+    static func resume(pauses: TimeInterval, heldSince: Date, edge: Date, window: TimeInterval = Constants.TimeShift.maxDuration,
+                       cushion: TimeInterval, playerAlive: Bool) -> Resume {
+        if pauses + edge.timeIntervalSince(heldSince) > window {
+            return window < Constants.TimeShift.minDuration ? .live : .reopenCapped(at: edge.addingTimeInterval(-window - cushion))
+        }
         return playerAlive ? .unpause : .reopen(at: heldSince.addingTimeInterval(-pauses - cushion))
     }
 

@@ -175,6 +175,15 @@ final class HTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         completionHandler(follow ? request : nil)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodHTTPDigest else {
+            return completionHandler(.performDefaultHandling, nil)
+        }
+        condition.withLock { if task === self.task { fail(.unusable("digest authentication")) } }
+        completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let http = response as? HTTPURLResponse

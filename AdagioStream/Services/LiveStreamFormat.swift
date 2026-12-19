@@ -11,6 +11,15 @@ enum StreamFormat: Equatable {
 
     private static let packet = 188
 
+    /// libVLC's name for the demuxer.
+    var demuxer: String {
+        switch self {
+        case .mpegAudio: return "mp3"
+        case .adts: return "m4a"
+        case .transportStream: return "ts"
+        }
+    }
+
     /// The first byte a demuxer can start from: an MPEG-TS packet, or an
     /// MPEG audio/ADTS frame confirmed by the two headers after it.
     /// nil = none found, so not a format we can cut.
@@ -93,10 +102,12 @@ enum HLSPlaylist: Equatable {
 
         /// The media sequence to fetch next, given the one after the last
         /// fetched (nil = none yet). Starts three segments from the end, where
-        /// HLS players sit; rejoins there after a server restart.
-        func nextSequence(after next: Int?) -> Int {
+        /// HLS players sit, and rejoins there after a server restart. A step
+        /// back by no more than the playlist's length is a server that lags
+        /// behind another one, i.e. nothing new, unless it lasts (`stalled`).
+        func nextSequence(after next: Int?, stalled: Bool = false) -> Int {
             let end = firstSequence + segments.count
-            guard let next, next <= end else { return max(firstSequence, end - 3) }
+            guard let next, next <= end || (!stalled && next - end <= segments.count) else { return max(firstSequence, end - 3) }
             return max(firstSequence, next)
         }
     }

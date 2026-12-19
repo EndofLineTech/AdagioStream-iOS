@@ -61,15 +61,18 @@ public enum Constants {
         /// A response with a length up to this is a file, not a live stream.
         public static let maxFileBytes: Int64 = 1 << 30
         public static let maxPlaylistBytes = 1 << 20
-        public static let maxRedirects = 10
+        public static let maxRedirects = 20
 
         /// Unread audio above this moves from memory to disk.
         public static let maxMemoryBytes: Int64 = 4 << 20
         /// Unread audio above this while live: the server sends faster than
         /// real time, so it isn't a live stream.
         public static let maxUnreadBytes: Int64 = 32 << 20
-        /// Hard cap on the window (two minutes at about 15 Mbps).
-        public static let maxBytes: Int64 = 256 << 20
+        /// Hard cap on the window (two minutes at about 8 Mbps). A faster
+        /// stream keeps less time.
+        public static let maxBytes: Int64 = 128 << 20
+        /// Nothing is saved when the disk has less than this left.
+        public static let minFreeBytes = 64 << 20
     }
 
     /// Xtream Codes provider URL conventions.

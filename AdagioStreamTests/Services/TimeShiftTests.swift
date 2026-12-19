@@ -20,7 +20,10 @@ final class TimeShiftTests: XCTestCase {
         XCTAssertEqual(TimeShift.saved(pauses: 0, heldSince: t0, edge: at(45)), 45)
         XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(30)), 90, "pausing again while behind adds up")
         XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(90)), 120)
-        XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(-5)), 60, "capture died before this pause")
+        XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(-5)), 55, "capture died before this pause")
+        XCTAssertEqual(TimeShift.saved(pauses: 300, heldSince: t0, edge: at(-250)), 50, "died long ago: what is left, not the delay")
+        XCTAssertNil(TimeShift.saved(pauses: 300, heldSince: t0, edge: at(-299)), "all but used up")
+        XCTAssertEqual(TimeShift.saved(pauses: 0, heldSince: t0, edge: at(90), window: 40), 40, "cut short by the byte cap")
     }
 
     func testResume() {
@@ -32,6 +35,10 @@ final class TimeShiftTests: XCTestCase {
         XCTAssertEqual(resume(pauses: 60, held: 61), .reopenCapped(at: at(61 - 128)))
         XCTAssertEqual(resume(pauses: 0, held: 300, alive: false), .reopenCapped(at: at(300 - 128)))
         XCTAssertEqual(resume(pauses: 20, held: 30, alive: false), .reopen(at: at(-28)), "player died: where the listener stopped")
+        XCTAssertEqual(resume(pauses: 300, held: -250), .unpause, "a second pause on a frozen buffer")
+        XCTAssertEqual(TimeShift.resume(pauses: 0, heldSince: t0, edge: at(90), window: 40, cushion: 8, playerAlive: true),
+                       .reopenCapped(at: at(42)))
+        XCTAssertEqual(TimeShift.resume(pauses: 0, heldSince: t0, edge: at(90), window: 1, cushion: 8, playerAlive: true), .live)
     }
 
     func testIdleLimitIsFifteenMinutes() {
@@ -149,6 +156,54 @@ final class TimeShiftTests: XCTestCase {
         let store = makeStore(directory: URL(fileURLWithPath: "/nonexistent-dir"))
         fill(store, seconds: 0..<5)
         XCTAssertFalse(store.keep())
+    }
+
+    func testLittleFreeSpaceReportsNoBufferOrKeepsWhatWasSaved() {
+        var free = 63 << 20
+        let store = TimeShiftStore(buffer: 8, now: t0, freeBytes: { free })
+        fill(store, seconds: 0..<5)
+        XCTAssertFalse(store.keep())
+        XCTAssertEqual(store.snapshot.received, Int64(5 * rate), "goes on in memory")
+        free = 65 << 20
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 5..<6)
+        free = 63 << 20
+        XCTAssertEqual(store.append(Data(count: 100), at: at(20)), .full)
+        XCTAssertTrue(store.canPlay(from: 0))
+    }
+
+    /// A stream too fast for two minutes in the cap keeps less, and a listener
+    /// at the far end of the window still finds the audio there.
+    func testByteCapShortensTheWindow() {
+        let store = TimeShiftStore(buffer: 8, now: t0, maxBytes: Int64(60 * rate))
+        fill(store, seconds: 0..<1)
+        XCTAssertEqual(store.window, 120)
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 1..<200)
+        XCTAssertLessThan(store.allocatedBytes, Int64(60 * rate) + 400_000)
+        XCTAssertEqual(store.window, 60 - 8 - 10, accuracy: 1)
+        let oldest = store.startOffset(at: at(200 - store.window - 8))
+        XCTAssertTrue(store.canPlay(from: oldest))
+        fill(store, seconds: 200..<205)
+        XCTAssertTrue(store.canPlay(from: oldest), "not cut off right away")
+    }
+
+    func testLiveHLSRunningDryIsCountedOncePerGap() {
+        let store = TimeShiftStore(buffer: 0.2)
+        store.setSegments(preroll: 0.3, target: 1)
+        let pipe = LivePipe(store: store, from: 0)
+        defer { pipe?.close() }
+        for gap in 1...2 {
+            _ = store.append(Data(count: 10), at: Date())
+            Thread.sleep(forTimeInterval: 0.15)
+            XCTAssertEqual(store.liveStarvations, gap - 1)
+            Thread.sleep(forTimeInterval: 0.6)
+            XCTAssertEqual(store.liveStarvations, gap)
+        }
+        store.isBehind = true
+        _ = store.append(Data(count: 10), at: Date())
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertEqual(store.liveStarvations, 2, "not while behind")
     }
 
     /// Ten minutes paused must occupy about two minutes of disk, and the oldest

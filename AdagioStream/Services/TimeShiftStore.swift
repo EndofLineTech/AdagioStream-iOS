@@ -45,13 +45,24 @@ final class TimeShiftStore: @unchecked Sendable {
     private var _isBehind = false
     private var _preroll: TimeInterval = 0
     private var _segmentTarget: TimeInterval?
+    private var _window = Constants.TimeShift.maxDuration
+    private var _liveStarvations = 0
+    private var starvedAt: Int64?
+    private var spaceChecked = Date.distantPast
+    private let freeBytes: () -> Int
+    private let maxBytes: Int64
 
     /// Punch holes in batches. A multiple of the APFS block size.
     private static let trimUnit: Int64 = 65_536
 
-    init(buffer: TimeInterval, directory: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+    init(buffer: TimeInterval, directory: URL = FileManager.default.temporaryDirectory, now: Date = Date(),
+         maxBytes: Int64 = Constants.TimeShift.maxBytes, freeBytes: (() -> Int)? = nil) {
         self.buffer = buffer
         self.directory = directory
+        self.maxBytes = maxBytes
+        self.freeBytes = freeBytes ?? {
+            (try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity ?? .max
+        }
         lastArrival = now
     }
 
@@ -107,6 +118,14 @@ final class TimeShiftStore: @unchecked Sendable {
     var stallLimit: TimeInterval { condition.withLock { lockedStallLimit } }
     private var lockedStallLimit: TimeInterval { TimeShift.stallLimit(segmentTarget: _segmentTarget) }
 
+    /// How far back from the edge a listener may be: less than two minutes when
+    /// the byte cap has cut the window short.
+    var window: TimeInterval { condition.withLock { _window } }
+
+    /// How often the player of a live HLS station ran dry. libVLC's own HLS
+    /// does better with such a server.
+    var liveStarvations: Int { condition.withLock { _liveStarvations } }
+
     /// How long a reader waits for data before it gives up. nil = for ever.
     var starvationLimit: TimeInterval? {
         get { condition.withLock { _starvationLimit } }
@@ -157,12 +176,16 @@ final class TimeShiftStore: @unchecked Sendable {
             lastArrival = now
 
             let unread = end - readOffset
-            if !wasPaused, unread > Constants.TimeShift.maxUnreadBytes { return .notLive }
-            if end - head > Constants.TimeShift.maxBytes || (fd < 0 && unread > Constants.TimeShift.maxMemoryBytes && !moveToDisk()) {
-                finished = true
-                return .full
-            }
+            if !wasPaused, !_isBehind, unread > Constants.TimeShift.maxUnreadBytes { return .notLive }
+            if fd < 0, unread > Constants.TimeShift.maxMemoryBytes { _ = moveToDisk() }  // without room: memory does while live
             trim(now: now)
+            if fd >= 0, now.timeIntervalSince(spaceChecked) >= 10 {
+                spaceChecked = now
+                if freeBytes() < Constants.TimeShift.minFreeBytes {
+                    finished = true  // keep what was saved
+                    return .full
+                }
+            }
             return .stored
         }
     }
@@ -175,7 +198,7 @@ final class TimeShiftStore: @unchecked Sendable {
         }
     }
 
-    /// The listener paused: from here on, keep the whole window on disk.
+    /// The listener is behind: from here on, keep the whole window on disk.
     /// Returns false when there is no room for it (E17).
     func keep() -> Bool {
         condition.withLock {
@@ -198,14 +221,17 @@ final class TimeShiftStore: @unchecked Sendable {
 
     // MARK: Player side
 
-    /// First whole frame at or after `position`, for a new player to start at.
-    /// Never past the last byte, never before the oldest kept.
+    /// What arrived at `position`. Never past the last byte, never before the
+    /// oldest kept.
     func startOffset(at position: Date) -> Int64 {
-        condition.withLock {
-            let start = min(max(offset(at: position), head), end)
-            let probe = [UInt8](bytes(at: start, count: 65_536))
-            return start + Int64(StreamFormat.firstFrame(in: probe)?.offset ?? 0)
-        }
+        condition.withLock { min(max(offset(at: position), head), end) }
+    }
+
+    /// First whole frame at or after `offset`, for a new player to start at.
+    func firstFrame(from offset: Int64) -> (offset: Int64, format: StreamFormat?) {
+        let probe = condition.withLock { bytes(at: max(offset, head), count: Constants.TimeShift.probeBytes) }
+        guard let frame = StreamFormat.firstFrame(in: [UInt8](probe)) else { return (offset, nil) }
+        return (offset + Int64(frame.offset), frame.format)
     }
 
     /// Whether a player started at `offset` would get anything.
@@ -228,7 +254,15 @@ final class TimeShiftStore: @unchecked Sendable {
                 }
                 if finished { return .over }
                 guard let limit = _starvationLimit else {
-                    condition.wait()
+                    let dry = lastArrival.addingTimeInterval(lockedCushion)
+                    if _preroll == 0 || _isBehind || starvedAt == offset {
+                        condition.wait()
+                    } else if dry.timeIntervalSinceNow > 0 {
+                        _ = condition.wait(until: dry)
+                    } else {
+                        starvedAt = offset
+                        _liveStarvations += 1
+                    }
                     continue
                 }
                 let deadline = lastArrival.addingTimeInterval(limit)
@@ -274,6 +308,7 @@ final class TimeShiftStore: @unchecked Sendable {
     }
 
     private func moveToDisk() -> Bool {
+        guard freeBytes() >= Constants.TimeShift.minFreeBytes else { return false }
         let path = directory.appendingPathComponent("timeshift-\(UUID().uuidString)").path
         fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { return false }
@@ -306,7 +341,13 @@ final class TimeShiftStore: @unchecked Sendable {
         let cutoff = now.addingTimeInterval(-window)
         // Live: the player hasn't read past this yet. Once paused, age alone
         // decides, because the player reads ahead of what is heard.
-        let target = wasPaused ? offset(at: cutoff) : min(offset(at: cutoff), readOffset)
+        var target = wasPaused ? offset(at: cutoff) : min(offset(at: cutoff), readOffset)
+        if wasPaused, end - maxBytes > target {
+            target = end - maxBytes
+            let oldest = marks.first { $0.offset >= target }?.time ?? now
+            // Slack: the cut follows close behind a listener at the far end.
+            _window = min(_window, max(now.timeIntervalSince(oldest) - lockedCushion - Constants.TimeShift.slack, 0))
+        }
         if fd >= 0 {
             let aligned = target / Self.trimUnit * Self.trimUnit
             guard aligned > head else { return }

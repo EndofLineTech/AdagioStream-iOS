@@ -123,7 +123,10 @@ extension AudioPlayerService {
     private func playDirect(_ stream: LiveStream, reason: String) {
         log.log("Playing directly, without a time-shift buffer: \(reason)", category: .timeShift)
         directStations.insert(stream.url)
-        closeLiveStream()
+        // Without a pipe it counts as still connecting, until openDirect.
+        stream.close()
+        stream.pipe = nil
+        VLCAudioCallbackBridge.detachPlayer()
         let id = UUID()
         liveStreamID = id  // changes when another station starts meanwhile
         stream.capture.afterClosing { [weak self] in
@@ -134,13 +137,20 @@ extension AudioPlayerService {
         }
     }
 
-    /// Gives libVLC a fresh pipe that starts at `offset` of the store.
-    private func startPipe(_ stream: LiveStream, at offset: Int64) -> Bool {
+    /// Gives libVLC a fresh pipe that starts at the first whole frame from
+    /// `position` in the store: stations join anywhere, and libVLC doesn't
+    /// always recognise a pipe that begins in the middle of a frame.
+    private func startPipe(_ stream: LiveStream, at position: Int64) -> Bool {
+        let (offset, format) = stream.store.firstFrame(from: position)
         guard stream.store.canPlay(from: offset), let pipe = LivePipe(store: stream.store, from: offset),
               let url = URL(string: "fd://\(pipe.readEnd.fd)") else { return false }
         stream.pipe?.close()
         // A pipe is cached by file-caching, so this is the user's setting.
-        retirePlayer(options: ["--file-caching=\(Int(stream.bufferSeconds * 1000))"])
+        var options = ["--file-caching=\(Int(stream.bufferSeconds * 1000))"]
+        // Over HTTP libVLC goes by the content type. In a pipe it has to guess,
+        // which takes longer and can fail.
+        if let format { options.append("--demux=\(format.demuxer)") }
+        retirePlayer(options: options)
         startPlayer(VLCMedia(url: url))
         VLCAudioCallbackBridge.ignorePlayerFlush()
         objc_setAssociatedObject(mediaPlayer, &Self.readEndKey, pipe.readEnd, .OBJC_ASSOCIATION_RETAIN)
@@ -169,20 +179,24 @@ extension AudioPlayerService {
             return true
         }
         let state = mediaPlayer.state
-        // A fresh player also reports .stopped until it opens.
-        if state == .ended || state == .error
-            || (state == .stopped && Date().timeIntervalSince(stream.playerStarted) > 2) {
+        // A fresh player also reports .stopped until it opens. syncState would
+        // take that for a station that ended, and restart it live.
+        if state == .stopped, Date().timeIntervalSince(stream.playerStarted) <= 2 { return true }
+        if [.ended, .error, .stopped].contains(state) {
             playerRanOut(stream, pipe)
             return true
         }
         if !stream.playerHasPlayedAudio, let fed = pipe.firstFed,
            Date().timeIntervalSince(fed) > stream.bufferSeconds + Constants.TimeShift.silentStartAllowance {
             if stream.hasPlayedAudio {
-                noteStarved(stream)  // reopened, and no sound since
-                rejoinLive()
+                rejoinLive()  // reopened, and no sound since
             } else {
                 playDirect(stream, reason: "fed but silent")
             }
+            return true
+        }
+        if stream.delay == 0, stream.store.liveStarvations >= 2 {
+            playDirect(stream, reason: "HLS ran dry twice")
             return true
         }
         return false
@@ -197,7 +211,6 @@ extension AudioPlayerService {
             return
         }
         if case .discontinuity(let offset) = pipe.end, startPipe(stream, at: offset) { return }
-        if pipe.end == .starved { noteStarved(stream) }
         if stream.delay > 0 {
             rejoinLive()
         } else if !stream.hasPlayedAudio {
@@ -207,11 +220,6 @@ extension AudioPlayerService {
             closeLiveStream()
             probeZeroByteRadio()
         }
-    }
-
-    private func noteStarved(_ stream: LiveStream) {
-        log.log("Live capture can't keep up", category: .timeShift)
-        if !starvedStations.insert(stream.url).inserted { directStations.insert(stream.url) }
     }
 
     // MARK: - Hold (pause / interruption)
@@ -232,7 +240,7 @@ extension AudioPlayerService {
             isPlaying = false
             isBuffering = false
             sxmService.stopPolling()
-            if buffering, let stream = liveStream, stream.pipe != nil, stream.hasPlayedAudio, stream.store.keep() {
+            if buffering, let stream = liveStream, stream.pipe != nil, stream.hasPlayedAudio {
                 if stream.playerHasPlayedAudio {
                     timed("holdRadio: mediaPlayer.pause()") { mediaPlayer.pause() }
                 } else {
@@ -295,6 +303,8 @@ extension AudioPlayerService {
         if TimeShift.idleLimitReached(heldSince: hold.since, now: now) {
             log.log("Time-shift idle limit reached, next play is live", category: .timeShift)
             dropHeldAudio()
+        } else if stream.pauses + now.timeIntervalSince(hold.since) >= Constants.TimeShift.minDuration, !stream.store.keep() {
+            dropHeldAudio()  // no room (E17)
         } else if stream.store.snapshot.finished, savedAudio(now: now) == nil {
             dropHeldAudio()  // the capture died with nothing worth playing
         }
@@ -305,7 +315,7 @@ extension AudioPlayerService {
     private func savedAudio(now: Date) -> TimeInterval? {
         guard let hold = radioHold, let stream = liveStream,
               !TimeShift.idleLimitReached(heldSince: hold.since, now: now) else { return nil }
-        return TimeShift.saved(pauses: stream.pauses, heldSince: hold.since, edge: stream.store.edge(now: now))
+        return TimeShift.saved(pauses: stream.pauses, heldSince: hold.since, edge: stream.store.edge(now: now), window: stream.store.window)
     }
 
     // MARK: - Behind live
@@ -321,20 +331,26 @@ extension AudioPlayerService {
         guard let channel = currentChannel, let hold = radioHold, let stream = liveStream,
               !TimeShift.idleLimitReached(heldSince: hold.since, now: now) else { return false }
         let store = stream.store
+        let edge = store.edge(now: now), window = store.window
+        // Not capped: on a buffer that stopped growing it says how much is used up.
+        var pauses = stream.pauses + now.timeIntervalSince(hold.since)
         let plan = TimeShift.resume(
-            pauses: stream.pauses, heldSince: hold.since, edge: store.edge(now: now), cushion: store.cushion,
+            pauses: stream.pauses, heldSince: hold.since, edge: edge, window: window, cushion: store.cushion,
             playerAlive: stream.playerHasPlayedAudio && ![.stopped, .ended, .error].contains(mediaPlayer.state))
         switch plan {
         case .unpause: break
+        case .live: return false
         case .reopen(let position):
             guard startPipe(stream, at: stream.exactOffset ?? store.startOffset(at: position)) else { return false }
         case .reopenCapped(let position):
             guard startPipe(stream, at: store.startOffset(at: position)) else { return false }
+            pauses = now.timeIntervalSince(edge) + window
         }
 
-        stream.pauses = min(stream.pauses + now.timeIntervalSince(hold.since), Constants.TimeShift.maxDuration)
+        stream.pauses = pauses
         let delay = stream.delay
         store.isBehind = delay > 0
+        if delay > 0 { _ = store.keep() }  // several quick pauses may add up to it
         store.starvationLimit = TimeShift.starvationLimit(delay: delay, cushion: store.cushion)
         log.log("Resuming \"\(channel.name)\" \(Int(delay))s behind live (\(plan == .unpause ? "same player" : "reopened"))", category: .timeShift)
 

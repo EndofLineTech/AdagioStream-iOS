@@ -283,6 +283,62 @@ final class LiveCaptureTests: XCTestCase {
         XCTAssertEqual(segments.first, "/live/12.mp3")
     }
 
+    private func segmentRequests() -> [String] { server.requests.map(\.path).filter { $0.hasSuffix(".mp3") } }
+
+    /// Every other playlist comes from a server that is two segments behind.
+    func testAPlaylistThatStepsBackRepeatsNothing() {
+        let lock = NSLock(); var count = 0
+        serveHLS { lines, first in
+            guard lock.withLock({ count += 1; return count }) % 2 == 0 else { return }
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:\(first - 2)"]
+            for n in first - 2..<first + 3 { lines += ["#EXTINF:1,", "\(n).mp3"] }
+        }
+        let store = capture("/media.m3u8")
+        wait(12) { store.snapshot.received >= Int64(8 * 20 * 417) }
+        let segments = segmentRequests()
+        XCTAssertEqual(segments.count, Set(segments).count, "none fetched twice: \(segments)")
+    }
+
+    /// Restarted at a number only a little lower: not "behind" for ever.
+    func testAServerThatRestartsALittleLowerIsRejoined() {
+        let start = Date()
+        serveHLS { lines, first in
+            guard Date().timeIntervalSince(start) > 2 else { return }
+            lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:8"]
+            for n in 8..<13 { lines += ["#EXTINF:1,", "\(n).mp3"] }
+        }
+        let store = capture("/media.m3u8")
+        wait(10) { segmentRequests().contains("/10.mp3") }
+        wait(5) { Array(segmentRequests().suffix(3)) == ["/10.mp3", "/11.mp3", "/12.mp3"] }
+        XCTAssertFalse(store.snapshot.finished)
+    }
+
+    /// libVLC knows Digest. Basic, and any other 401, stays an error.
+    func testDigestGoesDirect() {
+        server = LocalStreamServer { $0.head("401 Unauthorized", ["WWW-Authenticate: Digest realm=\"r\", nonce=\"n\", qop=\"auth\"", "Content-Length: 0"]) }
+        capture(user: "u:p")
+        wait { !events.all.isEmpty }
+        XCTAssertTrue(events.isDirect, "\(events.names)")
+        server.stop()
+        server = LocalStreamServer { $0.head("401 Unauthorized", ["WWW-Authenticate: Basic realm=\"r\"", "Content-Length: 0"]) }
+        capture(user: "u:p")
+        wait { events.all.count == 2 }
+        XCTAssertEqual(events.names.last, "failed: HTTP 401")
+    }
+
+    func testAnotherFormatAfterAReconnectEndsTheCapture() {
+        let lock = NSLock(); var count = 0
+        server = LocalStreamServer { connection in
+            let isFirst = lock.withLock { count += 1; return count } == 1
+            connection.head()
+            let packet = Data([0x47] + [UInt8](repeating: 0, count: 187))
+            connection.send(isFirst ? Self.mp3(50) : (0..<100).reduce(into: Data()) { data, _ in data += packet })
+        }
+        let store = capture(behind: true)
+        wait { store.snapshot.finished }
+        XCTAssertEqual(store.snapshot.received, Int64(50 * 417))
+    }
+
     func testSeveralQualityLevelsGoDirect() {
         server = LocalStreamServer {
             $0.reply(Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n".utf8), type: "application/vnd.apple.mpegurl")
