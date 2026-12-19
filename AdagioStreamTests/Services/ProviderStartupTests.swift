@@ -172,7 +172,7 @@ final class ProviderStartupTests: XCTestCase {
 
     func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
         let known: [String] = try ["A", "B"].map { name in
-            String(decoding: try JSONEncoder().encode(account(name)), as: UTF8.self)
+            try XCTUnwrap(String(bytes: JSONEncoder().encode(account(name)), encoding: .utf8))
         }
         store.data = Data("[\(known[0]),\(unknownAccount),\(known[1])]".utf8)
         let manager = await loadedManager(store)

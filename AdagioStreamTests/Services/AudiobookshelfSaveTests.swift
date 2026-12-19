@@ -68,7 +68,7 @@ final class AudiobookshelfSaveTests: XCTestCase {
         answer(librariesStatus: 200)
         let save = Task { await manager.saveNewProvider(account("other"), ssoTokens: new) }
         save.cancel()
-        await save.value
+        _ = await save.value
         XCTAssertEqual(store.tokens, old)
         XCTAssertEqual(manager.providers.map(\.type), [account("good").type])
     }
@@ -112,6 +112,15 @@ final class AudiobookshelfSaveTests: XCTestCase {
             XCTAssertEqual(store.tokens, stored == nil ? nil : old)
             XCTAssertEqual(manager.providers.map(\.type), [stored?.type].compactMap { $0 })
             assertErrorHoldsNoToken(manager)
+        }
+    }
+
+    func testDeletingAnAccountDeletesItsTokens() async {
+        for isWritable in [true, false] {
+            let manager = makeManager(stored: account("good"), isWritable: isWritable)
+            await manager.deleteProvider(account("good"))
+            XCTAssertEqual(manager.providers.isEmpty, isWritable)
+            XCTAssertEqual(store.tokens, isWritable ? nil : old)
         }
     }
 

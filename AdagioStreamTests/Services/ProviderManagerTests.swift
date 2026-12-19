@@ -261,7 +261,7 @@ final class ProviderManagerTests: XCTestCase {
             await manager.addProvider(provider)
         }
         task.cancel()
-        await task.value
+        _ = await task.value
 
         XCTAssertTrue(
             manager.providers.isEmpty,

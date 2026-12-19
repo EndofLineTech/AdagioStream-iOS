@@ -58,6 +58,20 @@ final class KeychainSaveTests: XCTestCase {
         XCTAssertEqual(item[kSecAttrSynchronizable as String] as? Bool, true)
     }
 
+    /// Delete All Data: also tokens, whose keys hold account IDs that may no longer be known.
+    func testDeleteAllCoversEveryItemOfTheApp() {
+        var queries: [[String: Any]] = []
+        KeychainService.deleteAll { query in
+            queries.append(query as? [String: Any] ?? [:])
+            return errSecSuccess
+        }
+        XCTAssertEqual(queries.count, 1)
+        XCTAssertEqual(queries.first?[kSecAttrService as String] as? String, KeychainService.service)
+        XCTAssertNil(queries.first?[kSecAttrAccount as String])
+        let synchronizable = queries.first?[kSecAttrSynchronizable as String] as? String
+        XCTAssertEqual(synchronizable, kSecAttrSynchronizableAny as String)
+    }
+
     func testAFailedAddIsReported() {
         addStatus = errSecNotAvailable
         XCTAssertThrowsError(try save("new"))

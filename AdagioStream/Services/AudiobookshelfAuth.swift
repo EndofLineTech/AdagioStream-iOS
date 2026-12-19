@@ -306,6 +306,12 @@ public actor AudiobookshelfAuth {
         }
     }
 
+    /// The account was deleted.
+    func deleteTokens() {
+        tokens = nil
+        clearTokens(tokenStoreKey)
+    }
+
     // MARK: - Refresh (rotates the refresh token)
 
     /// Refreshes at most once for a wave of concurrent 401s. If someone already
