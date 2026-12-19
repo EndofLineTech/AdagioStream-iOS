@@ -22,13 +22,7 @@ struct EPGView: View {
                                 .font(.headline)
                             Spacer()
                             if entry.isCurrentlyAiring {
-                                Text("LIVE")
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.red, in: Capsule())
+                                LiveBadge()
                             } else if !entry.isUpcoming {
                                 // uxd.5: past entries were signaled by opacity
                                 // alone — invisible to VoiceOver and to anyone
@@ -78,5 +72,18 @@ struct EPGView: View {
         if providerManager.isLoading { return .loading }
         if let error = providerManager.error { return .error(error) }
         return entries.isEmpty ? .empty : .loaded
+    }
+}
+
+/// Red "LIVE" capsule shared by the per-channel guide and the Program Guide screen.
+struct LiveBadge: View {
+    var body: some View {
+        Text("LIVE")
+            .font(.caption2)
+            .fontWeight(.bold)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.red, in: Capsule())
     }
 }
