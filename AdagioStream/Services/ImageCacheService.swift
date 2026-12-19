@@ -24,7 +24,7 @@ public actor ImageCacheService {
     private var clearGeneration = 0
 
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = StorageLocation.applicationSupport
         cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
         manifestURL = cacheDir.appendingPathComponent("image-cache-manifest.json")
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)

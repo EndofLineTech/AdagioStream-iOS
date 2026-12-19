@@ -22,13 +22,11 @@ public final class DebugLogger: @unchecked Sendable {
     }()
 
     public var logFileURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("adagiostream-debug.log")
+        StorageLocation.documents.appendingPathComponent("adagiostream-debug.log")
     }
 
     private var previousLogFileURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("adagiostream-debug-prev.log")
+        StorageLocation.documents.appendingPathComponent("adagiostream-debug-prev.log")
     }
 
     /// Kept open for the process lifetime; reopened only after rotation or a

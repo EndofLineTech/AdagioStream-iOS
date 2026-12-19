@@ -22,10 +22,21 @@ public enum KeychainService {
     /// platforms — renaming it orphans existing user data.
     public static let productionService = "com.adagiostream.app"
 
+    /// The service the app uses. A test run gets its own, so tests can't replace
+    /// or delete the user's accounts (beads_mobilemusic-m4bn).
+    static let service = serviceName(isTestRun: StorageLocation.isTestRun)
+
+    static func serviceName(isTestRun: Bool) -> String {
+        isTestRun ? "com.adagiostream.app.tests.host" : productionService
+    }
+
+    /// Only the app's own items go to iCloud Keychain.
+    static func syncs(service: String) -> Bool { service == productionService }
+
     /// Saves `data` under `key`, replacing any existing entry. Items are
     /// marked synchronizable so iCloud Keychain propagates them.
     public static func save(_ data: Data, for key: String) throws {
-        try _save(data, for: key, service: productionService)
+        try _save(data, for: key, service: service)
     }
 
     /// Loads the data stored under `key`, returning `nil` if no item
@@ -34,7 +45,7 @@ public enum KeychainService {
     /// synced items written by another device are found alongside legacy
     /// local-only items.
     public static func load(for key: String) -> Data? {
-        _load(for: key, service: productionService)
+        _load(for: key, service: service)
     }
 
     /// Deletes the item stored under `key`. Uses
@@ -42,7 +53,7 @@ public enum KeychainService {
     /// synced copies are also removed; otherwise delete operations would
     /// leave orphaned synced items.
     public static func delete(for key: String) {
-        _delete(for: key, service: productionService)
+        _delete(for: key, service: service)
     }
 
     // MARK: - Service-parameterized variants (tests + migrator)
@@ -65,7 +76,7 @@ public enum KeychainService {
             kSecAttrAccount as String: key,
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
+            kSecAttrSynchronizable as String: syncs(service: service),
         ]
         let status = SecItemAdd(addQuery as CFDictionary, nil)
         guard status == errSecSuccess else {

@@ -171,6 +171,71 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.newProviderInfo?.groupCount, 1)
     }
 
+    /// Nobody asked to hide anything, so this must not be stored as "all hidden".
+    func testAddingTheFirstAccountShowsItsGroups() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let added = manager.providers.removeLast()
+        await manager.addProvider(added)
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+    }
+
+    /// A is on screen, then fails during the reload that adding B starts.
+    func testAddingAnAccountWhileAnotherFailsKeepsItsGroupsShown() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        let loadAll = manager.providerChannelLoader
+        manager.providerChannelLoader = { provider in
+            guard provider.name == "B" else { throw Offline() }
+            return [Self.makeChannel("B1")]
+        }
+        await manager.addProvider(added)
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+
+        manager.providerChannelLoader = loadAll
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        XCTAssertFalse(manager.isGroupEnabled("B1"))
+    }
+
+    /// Favourites outlive their account, but they are not groups the user still has.
+    func testReplacingTheOnlyAccountShowsTheNewGroups() async throws {
+        let manager = makeManager(["A": ["Sports"], "B": ["B1", "B2"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.toggleGroupFavorite("Sports")
+        await manager.deleteProvider(manager.providers[0])
+        await manager.addProvider(added)
+        XCTAssertTrue(manager.isGroupEnabled("B1"))
+        XCTAssertNil(manager.enabledGroups)
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, [])
+    }
+
+    /// A has not loaded since launch; only a custom playlist is on screen.
+    func testAddingAnAccountWithOnlyCustomGroupsLoadedHidesNothing() async throws {
+        let stored = [Self.makePlaylist(["Mine"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager(["B": ["B1"]], failing: ["A"], playlists: playlists)
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.addProvider(added)
+        XCTAssertNil(manager.enabledGroups)
+    }
+
+    func testAddingAnAccountAfterDisableAllKeepsEverythingHidden() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.addProvider(added)
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, [])
+    }
+
     /// The account now points at a service that has none of the saved group names.
     func testEditingAnAccountToANewServiceKeepsSavedNamesAndReportsAllHidden() async throws {
         try await persistence.save(["A1", "A2"], to: enabledFile)
@@ -206,6 +271,59 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 0, providerCount: 1, loadFailed: false), .noChannels)
         XCTAssertNil(State.resolve(channelCount: 1, groupCount: 2, providerCount: 1, loadFailed: false))
         XCTAssertNil(State.resolve(channelCount: 1, groupCount: 2, providerCount: 1, loadFailed: true))
+    }
+
+    // MARK: - First-run setup saved twice (beads_mobilemusic-m4bn)
+
+    func testSavingSetupAgainUpdatesTheAccountAndKeepsGroupChoices() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        let account = manager.providers.removeLast()
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        await manager.toggleGroupEnabled("A2")
+
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        XCTAssertEqual(manager.providers.map(\.id), [account.id])
+        XCTAssertFalse(manager.isGroupEnabled("A2"))
+    }
+
+    func testSavingSetupAgainWithANewAddressShowsEveryGroup() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        var account = manager.providers.removeLast()
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        await manager.toggleGroupEnabled("A2")
+
+        account.type = makeProvider("Other").type
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        XCTAssertEqual(manager.providers.map(\.type), [account.type])
+        XCTAssertTrue(manager.isGroupEnabled("A2"))
+    }
+
+    /// The first try was rejected, so nothing was saved and the next one adds.
+    func testSavingSetupAfterARejectedTryAdds() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        var account = manager.providers.removeLast()
+        account.name = "Nope"
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        XCTAssertTrue(manager.providers.isEmpty)
+        account.name = "A"
+        await manager.saveNewProvider(account, enableAllGroups: true)
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
+    }
+
+    /// The add form: the retry updates the stored account and leaves other choices alone.
+    func testSavingTheAddFormAgainKeepsOtherGroupsHidden() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"], "B": ["B1"]])
+        var added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.saveNewProvider(added)
+        added.type = makeProvider("Other").type
+        added.stripStreamIDs = true
+        await manager.saveNewProvider(added)
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
+        XCTAssertEqual(manager.providers[1].type, added.type)
+        XCTAssertTrue(manager.providers[1].stripStreamIDs)
+        XCTAssertEqual(manager.enabledGroups, ["A1"])
     }
 
     // MARK: - Unreadable file
@@ -252,6 +370,50 @@ final class GroupPreferenceTests: XCTestCase {
         }
     }
 
+    // MARK: - Every group hidden (beads_mobilemusic-m4bn)
+
+    func testDisableAllSurvivesARefreshAndARelaunch() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, [])
+        XCTAssertTrue(manager.channels.isEmpty)
+
+        let relaunched = makeManager(["A": ["A1", "A2"]])
+        await relaunched.loadPersistedSettings()
+        await relaunched.loadChannels()
+        XCTAssertTrue(relaunched.channels.isEmpty)
+        XCTAssertEqual(relaunched.enabledGroups, [], "the stored marker is never a group")
+    }
+
+    func testHidingTheLastVisibleGroupSurvivesARefresh() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A1")
+        await manager.loadChannels()
+        XCTAssertFalse(manager.isGroupEnabled("A1"))
+    }
+
+    func testShowingAGroupAfterDisableAllStoresOnlyThatGroup() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A1")
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+    }
+
+    /// An older build that shows one group again keeps the marker next to it.
+    func testMarkerLeftByAnOlderBuildIsIgnored() async throws {
+        try await persistence.save([ProviderManager.allGroupsHiddenMarker, "A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, ["A1"])
+    }
+
+    /// Older builds left an empty list behind by mistake, so it still means "all shown".
     func testEnabledFileWithAnEmptyListIsRemoved() async throws {
         try await persistence.save([String](), to: enabledFile)
         let manager = makeManager(["A": ["A1"]])
@@ -261,14 +423,139 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertNil(manager.enabledGroups)
     }
 
+    // MARK: - Grouping by account or source (beads_mobilemusic-m4bn)
+
+    /// Names are chosen so that neither alphabetical nor random order can pass.
+    func testProviderOrderHoldsInEveryGroupingMode() async {
+        let names: [String] = ["H", "C", "G", "A", "F", "B", "E", "D"]
+        var groups: [String: [String]] = [:]
+        for name in names { groups[name] = [name + "1"] }
+        let manager = makeManager(groups)
+        manager.providers = names.map(makeProvider)
+        await manager.loadChannels()
+
+        manager.channelGroupingMode = .byProvider
+        manager.rebuildVisibleGroups()
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), names)
+
+        manager.channelGroupingMode = .bySource
+        manager.rebuildVisibleGroups()
+        let sources: [String] = names.map { "\($0) — \($0)1" }
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), sources)
+    }
+
+    // MARK: - Custom playlist groups (beads_mobilemusic-m4bn)
+
+    func testNewCustomGroupIsStoredAsVisible() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["Mine"])])
+        XCTAssertTrue(manager.isGroupEnabled("Mine"))
+        let saved = await waitForSavedEnabled(["A1", "Mine"])
+        XCTAssertEqual(saved, ["A1", "Mine"])
+    }
+
+    /// The refresh starts before the new group has been stored.
+    func testNewCustomGroupSurvivesAnImmediateRefresh() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+        let manager = makeManager(["A": ["A1", "A2"]], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        addGroup("Mine", to: playlists)
+        manager.rebuildWithCustomPlaylists(from: playlists.playlists)
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("Mine"))
+        XCTAssertFalse(manager.isGroupEnabled("A2"))
+    }
+
+    func testHiddenCustomGroupStaysHiddenAfterARelaunchWithoutAccounts() async throws {
+        try await persistence.save(["Shown"], to: enabledFile)
+        let stored = [Self.makePlaylist(["Shown", "Hidden"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager([:], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannelsWithoutProviders()
+        XCTAssertEqual(manager.channels.map(\.group), ["Shown"])
+    }
+
+    /// Any playlist edit rebuilds the list; it must not bring back a group the user hid.
+    func testHiddenCustomGroupStaysHiddenWhenAPlaylistChanges() async throws {
+        let stored = [Self.makePlaylist(["One", "Two"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager([:], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannelsWithoutProviders()
+        await manager.toggleGroupEnabled("One")
+        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["One", "Two", "Three"])])
+        XCTAssertFalse(manager.isGroupEnabled("One"))
+        XCTAssertTrue(manager.isGroupEnabled("Three"))
+        let saved = await waitForSavedEnabled(["Two", "Three"])
+        XCTAssertEqual(saved, ["Two", "Three"])
+    }
+
+    // MARK: - Exact copies in Favorites (beads_mobilemusic-m4bn)
+
+    func testRemovingAFavoriteRemovesItsExactCopiesToo() async throws {
+        let favorites = Constants.StorageKeys.favorites
+        for useOffsets in [false, true] {
+            try await persistence.save(["x", "x#2", "y"], to: favorites)
+            let manager = makeManager(["A": []])
+            manager.providerChannelLoader = { _ in
+                [("x", "same"), ("x#2", "same"), ("y", "other")].map { id, path in
+                    Channel(id: id, name: id, streamURL: URL(string: "https://example.com/\(path)")!, group: "G")
+                }
+            }
+            await manager.loadChannels()
+            let row = manager.favoriteChannels[0]
+            if useOffsets {
+                manager.removeFavorite(at: IndexSet(integer: 0))
+            } else {
+                await manager.toggleFavorite(row)
+            }
+            XCTAssertEqual(manager.favoriteOrder, ["y"])
+            XCTAssertEqual(manager.channels.filter(\.isFavorite).map(\.id), ["y"])
+            // Let the unawaited save land before the file is removed.
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await persistence.delete(favorites)
+    }
+
     // MARK: - Helpers
+
+    private static func makePlaylist(_ groups: [String]) -> CustomPlaylist {
+        let made: [CustomPlaylistGroup] = groups.map { name in
+            let url = URL(string: "https://example.com/custom/\(name)")!
+            return CustomPlaylistGroup(name: name, entries: [CustomPlaylistEntry(name: name, streamURL: url)])
+        }
+        return CustomPlaylist(name: "Playlist", groups: made)
+    }
+
+    private func addGroup(_ name: String, to playlists: CustomPlaylistManager) {
+        let playlist = playlists.createPlaylist(name: "Playlist")
+        guard let group = playlists.addGroup(named: name, to: playlist.id) else { return XCTFail("no group") }
+        let url = URL(string: "https://example.com/custom/\(name)")!
+        playlists.addEntry(CustomPlaylistEntry(name: name, streamURL: url), to: group.id, in: playlist.id)
+    }
+
+    /// The store is written from an unawaited Task.
+    private func waitForSavedEnabled(_ expected: Set<String>) async -> Set<String> {
+        for _ in 0..<100 where await savedEnabled() != expected {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await savedEnabled()
+    }
 
     private struct Offline: Error {}
 
     /// One M3U account per key in `groups` and per name in `failing`, sorted by
     /// name, with one channel per group.
-    private func makeManager(_ groups: [String: [String]], failing: [String] = []) -> ProviderManager {
-        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+    private func makeManager(
+        _ groups: [String: [String]], failing: [String] = [], playlists: CustomPlaylistManager? = nil
+    ) -> ProviderManager {
+        let playlists = playlists ?? CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
         let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
         manager.sxmChannelMatcher = { _, _ in }
         manager.providers = (Array(groups.keys) + failing).sorted().map(makeProvider)

@@ -74,6 +74,8 @@ struct AddProviderView: View {
 
     @State private var error: String?
     @State private var isSaving = false
+    /// One ID for every try, so saving again after an error doesn't add a second account.
+    @State private var newProviderID = UUID()
 
     // beads_mobilemusic-uxb.1: Task handles for the in-flight save/sign-in so
     // Cancel (and swipe-to-dismiss, via onDisappear) can actually stop them
@@ -604,11 +606,12 @@ struct AddProviderView: View {
                     return
                 }
                 let provider = Provider(
+                    id: newProviderID,
                     name: name,
                     type: .audiobookshelf(host: host, username: "", password: ""),
                     stripStreamIDs: false
                 )
-                // Seed BEFORE addProvider so its validation uses these tokens.
+                // Seed BEFORE saving so its validation uses these tokens.
                 let auth = AudiobookshelfAuth(
                     host: host, username: "", password: "",
                     providerID: provider.id.uuidString
@@ -621,7 +624,7 @@ struct AddProviderView: View {
                     return
                 }
                 await auth.seedTokens(tokens)
-                await providerManager.addProvider(provider)
+                await providerManager.saveNewProvider(provider)
 
                 // If cancellation landed during addProvider, its own
                 // isCancelled guard skips the mutation and the provider never
@@ -818,9 +821,9 @@ struct AddProviderView: View {
                 }
             }
         } else {
-            let provider = Provider(name: name, type: type, stripStreamIDs: stripStreamIDs)
+            let provider = Provider(id: newProviderID, name: name, type: type, stripStreamIDs: stripStreamIDs)
             saveTask = Task {
-                await providerManager.addProvider(provider)
+                await providerManager.saveNewProvider(provider)
                 if let loadError = providerManager.error {
                     error = loadError
                     isSaving = false
