@@ -68,7 +68,7 @@ final class TimeShiftStore: @unchecked Sendable {
 
     deinit { if fd >= 0 { close(fd) } }
 
-    /// Builds before 269 left named files behind when killed mid-capture.
+    /// Builds before 271 left named files behind when killed mid-capture.
     static func removeLegacyFiles(in directory: URL = FileManager.default.temporaryDirectory) {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.lastPathComponent.hasPrefix("timeshift") { try? FileManager.default.removeItem(at: file) }
