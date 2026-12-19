@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFoundation
+import MediaPlayer
 import XCTest
 @testable import AdagioStream
 
@@ -328,6 +329,35 @@ final class TimeShiftPlayerTests: XCTestCase {
         try await playLive()
         try await wait(12, "for a steady bitrate") { abs(service.streamBitrateKbps - 64) < 10 }
         XCTAssertTrue(service.statusText.hasSuffix(" kbps"), service.statusText)
+    }
+
+    /// A short guide that arrives after tuning, with nothing else to refresh
+    /// the lock screen.
+    func testLateGuideReachesTheLockScreen() async throws {
+        let manager = ProviderManager.shared
+        let saved = manager.providers
+        let account = Provider(id: UUID(), name: "P", type: .xtreamCodes(host: server.url(""), username: "u", password: "p"))
+        manager.providers = saved + [account]
+        defer {
+            manager.removeEPG(for: account.id)
+            manager.providers = saved
+        }
+        service.play(channel: Channel(id: "guide", name: "Guide", streamURL: server.url("/live"), epgChannelID: "ch", providerID: account.id))
+        try await waitForSound()
+        try await pass(2)  // the station's name is shown first
+        service.pause(bufferingRadio: false)
+        try await pass(0.5)  // nothing refreshes it by itself any more
+        func title() -> String? { MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String }
+        XCTAssertEqual(title(), "Guide")
+        let now = EPGEntry(channelID: "ch", title: "On air", start: Date().addingTimeInterval(-60), end: Date().addingTimeInterval(600))
+        manager.setShortEPG([now], epgKey: "ch", for: account)
+        try await wait(2, "for the title") { title() == "On air" }
+
+        // Another station's guide isn't a reason to publish anything.
+        MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] = "untouched"
+        manager.setShortEPG([now], epgKey: "other", for: account)
+        try await pass(0.3)
+        XCTAssertEqual(title(), "untouched")
     }
 
     /// An audiobook opens over the network. Whatever is chosen meanwhile wins.

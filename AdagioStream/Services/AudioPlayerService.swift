@@ -80,6 +80,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
     private var sxmCancellable: AnyCancellable?
     private var espnCancellable: AnyCancellable?
+    private var epgCancellable: AnyCancellable?
     internal var stateTimer: Timer?
 
     // MARK: - Wedge watchdog (bd a14)
@@ -518,6 +519,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             }
 
         espnCancellable = ESPNScoreService.shared.$gamesByChannel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateNowPlayingInfo()
+            }
+
+        // A guide may arrive after tuning. Publishes only if it changes the title.
+        epgCancellable = ProviderManager.shared.$epgData
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateNowPlayingInfo()
