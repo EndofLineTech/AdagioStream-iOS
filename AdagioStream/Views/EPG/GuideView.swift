@@ -54,8 +54,7 @@ struct GuideView: View {
             } else if providerManager.sortedVisibleGroups.isEmpty {
                 EmptyStateView(
                     title: "No channels available",
-                    systemImage: "calendar",
-                    description: "Add an account or enable groups in Settings."
+                    systemImage: "calendar"
                 )
             } else {
                 List {
@@ -67,6 +66,7 @@ struct GuideView: View {
                                     audioPlayer.play(channel: channel)
                                     dismiss()
                                 }
+                                .listRowInsets(EdgeInsets())
                             }
                         } header: {
                             Text(group.name)
@@ -140,6 +140,10 @@ private struct GuideRow: View {
                     }
                     Spacer(minLength: 0)
                 }
+                // Row insets are zeroed at the call site and re-applied here so the
+                // whole row, side insets included, is inside the button's hit area.
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

@@ -3,7 +3,7 @@ import SwiftUI
 struct EmptyStateView: View {
     let title: String
     let systemImage: String
-    let description: String
+    var description: String?
     /// Optional primary-action label + handler (3h6.11). When nil, renders
     /// exactly as before so existing call sites are unaffected.
     var actionLabel: String? = nil
@@ -17,10 +17,12 @@ struct EmptyStateView: View {
             Text(title)
                 .font(.title3)
                 .fontWeight(.semibold)
-            Text(description)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if let description {
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             if let actionLabel, let action {
                 Button(action: action) {
                     Text(actionLabel)

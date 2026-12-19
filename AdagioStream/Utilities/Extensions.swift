@@ -43,11 +43,7 @@ extension Int {
 
 extension Date {
     /// Locale-aware short time string (e.g. `"3:45 PM"`).
-    public var shortTimeString: String {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        return formatter.string(from: self)
-    }
+    public var shortTimeString: String { ShortTimeFormatter.shared.string(from: self) }
 
     /// Locale-aware medium-date + short-time string (e.g. `"Apr 25, 2026 at 3:45 PM"`).
     public var mediumDateTimeString: String {
@@ -105,5 +101,35 @@ extension URL {
         }
         components?.queryItems = queryItems
         return components?.url
+    }
+}
+
+/// Caches the short-time `DateFormatter` and drops it when the locale (which
+/// also covers the 12/24-hour setting) or the time zone changes while running.
+private final class ShortTimeFormatter: @unchecked Sendable {
+    static let shared = ShortTimeFormatter()
+
+    private let lock = NSLock()
+    private var formatter: DateFormatter?
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        observers = [NSLocale.currentLocaleDidChangeNotification, .NSSystemTimeZoneDidChange]
+            .map { NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { [weak self] _ in
+                self?.reset()
+            } }
+    }
+
+    private func reset() { lock.withLock { formatter = nil } }
+
+    func string(from date: Date) -> String {
+        lock.withLock {
+            if formatter == nil {
+                let f = DateFormatter()
+                f.timeStyle = .short
+                formatter = f
+            }
+            return formatter!.string(from: date)
+        }
     }
 }
