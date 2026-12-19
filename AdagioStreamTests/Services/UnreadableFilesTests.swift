@@ -493,7 +493,37 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertEqual(left.map(\.libraryItemId), ["new"])
     }
 
+    func testADamagedQueueIsCopiedOnlyOnce() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        try Data("not json".utf8).write(to: file)
+        for _ in 0..<2 { _ = await ABSProgressSyncQueue(fileURL: file).snapshot() }
+        let kept = try await setAside()
+        XCTAssertEqual(kept.count, 1)
+    }
+
     // MARK: - Export
+
+    func testAnExportFailsWhenAnAccountIsUnknown() async throws {
+        let known = Provider(name: "A", type: .m3u(url: URL(string: "https://example.com/a")!, epgURL: nil))
+        let json: String = try XCTUnwrap(String(bytes: JSONEncoder().encode(known), encoding: .utf8))
+        let data = Data("[\(json),{\"name\":\"Future\"}]".utf8)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: settingsFile,
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { data }, save: { _ in })
+        )
+        await manager.loadProviders()
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
+        do {
+            _ = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+            XCTFail("exported without the unknown account")
+        } catch {
+            let expected = "Some of your saved accounts can't be read by this version of the app, so nothing was exported. "
+                + "Update the app and try again."
+            XCTAssertEqual(error.localizedDescription, expected)
+        }
+    }
 
     func testAnExportFailsWhenSomethingStoredCannotBeRead() async throws {
         let exported = [

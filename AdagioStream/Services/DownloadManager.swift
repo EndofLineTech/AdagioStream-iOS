@@ -287,7 +287,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     }
 
     private func readStore() {
-        isStoreRead = (try? store.writer) != nil
+        guard (try? store.writer) != nil else { return }
+        isStoreRead = true
         // Hydrate the observable snapshots.
         refreshDownloads()
         refreshAudiobookDownloads()

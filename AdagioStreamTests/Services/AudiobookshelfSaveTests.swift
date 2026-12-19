@@ -124,8 +124,6 @@ final class AudiobookshelfSaveTests: XCTestCase {
         }
     }
 
-    /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
-    /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
     /// beads_mobilemusic-yf64: each screen has its own `AudiobookshelfAuth`, so a refresh can
     /// end after another one deleted the account.
     func testARefreshThatEndsAfterTheDeleteStoresNothing() async throws {
@@ -219,6 +217,8 @@ final class AudiobookshelfSaveTests: XCTestCase {
         return (refresh, { _ = answer.signal() })
     }
 
+    /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
+    /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {
         let manager = makeManager(stored: account("good"))
         MockURLProtocolHandler.responder = { request in

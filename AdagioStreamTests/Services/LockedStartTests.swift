@@ -37,12 +37,15 @@ final class LockedStartTests: XCTestCase {
         )
         try NavidromeStore(writer: database).upsert(download: record)
         var isLocked = true
+        var opens = 0
         let store = NavidromeStore(open: {
+            opens += 1
             if isLocked { throw DatabaseError(resultCode: .SQLITE_CANTOPEN) }
             return database
         })
         let manager = DownloadManager(store: store)
         XCTAssertTrue(manager.downloads.isEmpty)
+        XCTAssertEqual(opens, 1, "nothing is read or reconciled before the database is open")
 
         isLocked = false
         NotificationCenter.default.post(name: unlocked, object: nil)

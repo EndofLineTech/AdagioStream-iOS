@@ -89,6 +89,10 @@ public struct DataExportService {
         if let problem = providerManager.accountsProblem {
             throw Unreadable(errorDescription: problem.message(for: "saved accounts"))
         }
+        if providerManager.hasUnknownAccounts {
+            throw Unreadable(errorDescription: "Some of your saved accounts can't be read by this version of the app, "
+                + "so nothing was exported. Update the app and try again.")
+        }
         let favorites: [String]? = try await stored(Constants.StorageKeys.favorites, "favorites", persistence)
         let savedSongs: [SavedSong]? = try await stored(Constants.StorageKeys.savedSongs, "loved songs", persistence)
         let customPlaylists: [CustomPlaylist]? = try await stored(Constants.StorageKeys.customPlaylists, "playlists", persistence)

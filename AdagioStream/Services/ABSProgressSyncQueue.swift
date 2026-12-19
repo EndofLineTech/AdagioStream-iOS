@@ -63,15 +63,15 @@ public actor ABSProgressSyncQueue {
     }
 
     /// Adds (or supersedes) a book's progress in the queue and persists it.
-    public func enqueue(_ update: ABSProgressUpdate) async {
-        await loadIfNeeded()
+    public func enqueue(_ update: ABSProgressUpdate) {
+        loadIfNeeded()
         pending = Self.merge(pending, with: update)
         persist()
     }
 
     /// Current pending updates (snapshot).
-    public func snapshot() async -> [ABSProgressUpdate] {
-        await loadIfNeeded()
+    public func snapshot() -> [ABSProgressUpdate] {
+        loadIfNeeded()
         return pending
     }
 
@@ -85,18 +85,18 @@ public actor ABSProgressSyncQueue {
     /// against a show id would match whichever episode happened to be queued,
     /// not necessarily the one being resumed (beads_mobilemusic-uxc kickback).
     /// Defaulting to `nil` keeps existing book call sites unchanged.
-    public func pendingPosition(forBook id: String, episodeId: String? = nil) async -> Double? {
-        await snapshot().first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
+    public func pendingPosition(forBook id: String, episodeId: String? = nil) -> Double? {
+        snapshot().first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
     }
 
-    public var isEmpty: Bool { get async { await snapshot().isEmpty } }
+    public var isEmpty: Bool { snapshot().isEmpty }
 
     /// Flushes the queue via the batch endpoint. On a 2xx the queue is cleared;
     /// otherwise it is kept for the next attempt. A network error also keeps the
     /// queue. Returns true when the flush succeeded (or there was nothing to send).
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
-        await loadIfNeeded()
+        loadIfNeeded()
         // Sent now, a newer place would be gone when the older stored one can be read.
         guard isLoaded else { return false }
         guard !pending.isEmpty else { return true }
@@ -131,19 +131,18 @@ public actor ABSProgressSyncQueue {
         try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    private func loadIfNeeded() async {
+    private func loadIfNeeded() {
         guard !isLoaded else { return }
         var stored: [ABSProgressUpdate]?
         do {
             stored = try PersistenceService.stored(at: fileURL)
         } catch {
             guard StoredDataProblem(error) == .undecodable,
-                  (try? await PersistenceService.shared.copyDamagedFile(at: fileURL)) != nil else { return }
+                  (try? PersistenceService.shared.copyDamagedFile(at: fileURL)) != nil else { return }
         }
-        guard !isLoaded else { return } // another call was faster
         pending = pending.reduce(stored ?? []) { Self.merge($0, with: $1) }
         isLoaded = true
-        if !pending.isEmpty { persist() }
+        persist() // also replaces a damaged file, or it would be copied at every launch
     }
 
     private static func defaultFileURL() -> URL {
