@@ -491,6 +491,59 @@ extension NavidromeStore {
         }
     }
 
+    // MARK: - Offline details for downloaded music (lu80)
+
+    static let unknownArtistName = "Unknown Artist"
+    static let unknownAlbumTitle = "Unknown Album"
+
+    /// Saves artist, album and track rows for a track being downloaded, in one
+    /// transaction (artist, album, track — the FK order). Existing artist and
+    /// album rows are never replaced (insert-if-absent), so a fuller row from
+    /// the library cache wins; the track row is refreshed but a nil `artist`
+    /// never blanks a known one. Nothing is deleted.
+    public func cacheForDownload(_ track: Track) throws {
+        try writer.write { db in try Self.cacheForDownload(track, in: db) }
+    }
+
+    /// Saves details for any of `tracks` that already have a download row
+    /// (`onlyDownloaded`), so downloads made before details were stored get
+    /// their titles once an album/playlist loads. One track failing does not
+    /// stop the others (each runs in its own savepoint).
+    public func cacheDownloadDetails(for tracks: [Track], onlyDownloaded: Bool) throws {
+        try writer.write { db in
+            for track in tracks {
+                if onlyDownloaded, try DownloadRecord.fetchOne(db, key: track.id) == nil { continue }
+                _ = try? db.inSavepoint {
+                    try Self.cacheForDownload(track, in: db)
+                    return .commit
+                }
+            }
+        }
+    }
+
+    private static func cacheForDownload(_ track: Track, in db: Database) throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let name = track.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        try Artist(id: track.artistId, name: name.isEmpty ? unknownArtistName : name, updatedAt: now)
+            .insert(db, onConflict: .ignore)
+        try Album(id: track.albumId, artistId: track.artistId, title: unknownAlbumTitle,
+                  coverArt: track.coverArt, updatedAt: now)
+            .insert(db, onConflict: .ignore)
+        var row = track
+        if row.artist == nil, let old = try Track.fetchOne(db, key: track.id) { row.artist = old.artist }
+        try row.save(db)
+    }
+
+    /// Delete All Data: clears the music library cache (artists, albums, tracks).
+    /// Downloads and audiobook tables are left alone, as before.
+    public func deleteMusicDetails() throws {
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM tracks")
+            try db.execute(sql: "DELETE FROM albums")
+            try db.execute(sql: "DELETE FROM artists")
+        }
+    }
+
     // MARK: - Audiobookshelf CRUD (v4 schema)
 
     /// Upserts audiobook records (INSERT OR REPLACE by id).
