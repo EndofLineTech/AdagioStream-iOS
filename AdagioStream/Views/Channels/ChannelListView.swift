@@ -8,6 +8,7 @@ struct ChannelListView: View {
     @State private var searchText = ""
     @State private var channelToAdd: Channel?
     @State private var epgChannel: Channel?
+    @State private var editMode: EditMode = .inactive
 
     /// Sentinel expand-key for the Favorites section; the leading NUL can't
     /// appear in an M3U group-title, so a real group named "Favorites" can't collide.
@@ -71,8 +72,24 @@ struct ChannelListView: View {
             .navigationTitle("Live")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if editMode.isEditing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { withAnimation { editMode = .inactive } }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if providerManager.favoriteChannels.count > 1 {
+                            Button {
+                                searchText = ""
+                                withAnimation {
+                                    providerManager.expandedGroups.insert(Self.favoritesKey)
+                                    editMode = .active
+                                }
+                            } label: {
+                                Label("Reorder Favorites", systemImage: "arrow.up.arrow.down")
+                            }
+                        }
                         Button {
                             withAnimation {
                                 providerManager.expandedGroups.formUnion(groups.map(\.name) + [Self.favoritesKey])
@@ -94,6 +111,9 @@ struct ChannelListView: View {
                 }
             }
             .searchable(text: $searchText, prompt: "Search channels")
+            .onChange(of: searchText) { _, text in
+                if !text.isEmpty { editMode = .inactive }
+            }
             .refreshable {
                 await providerManager.loadChannels()
             }
@@ -140,6 +160,7 @@ struct ChannelListView: View {
                                 epgChannel = channel
                             }
                         }
+                        .onMove { providerManager.moveFavorite(from: $0, to: $1) }
                     }
                 } header: {
                     sectionHeader(
@@ -219,6 +240,7 @@ struct ChannelListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.editMode, $editMode)
     }
 
     /// While searching, all sections act expanded so matches stay visible.
