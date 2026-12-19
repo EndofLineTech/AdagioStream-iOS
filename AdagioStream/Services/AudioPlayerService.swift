@@ -335,6 +335,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var holdBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
     internal var streamStartTime: Date?
+    /// The player is done with a track or book file, but the last of it is
+    /// still being heard.
+    internal var hasPlayerEnded = false
     internal var wasAwaitingInitialBuffer = false
     internal var hasReceivedData = false
     internal var isReducedBufferRetry = false
@@ -472,6 +475,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         timed("retirePlayer: new VLCMediaPlayer") {
             mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make(options))
         }
+        hasPlayerEnded = false
         mediaPlayer.delegate = self
         // Release on a background thread so pthread_join can't block main.
         // The closure strong-captures `old`; the actual dealloc runs when the
@@ -1338,6 +1342,16 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
     }
 
+    /// libVLC is done 1 to 2 s before the listener is. True: not all has been
+    /// heard, so nothing next may cut it off yet. syncState() runs again then.
+    private func waitForLastOfSound() -> Bool {
+        let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
+        guard unheard > 0, AudioOutput.shared.isRunning else { return false }
+        hasPlayerEnded = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + unheard) { [weak self] in self?.syncState() }
+        return true
+    }
+
     internal func syncState() {
         guard isActiveSession else { return }
 
@@ -1352,7 +1366,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isRidingOutInterruption { return }
 
         let vlcIsPlaying = mediaPlayer.isPlaying
-        let vlcState = mediaPlayer.state
+        // libVLC goes on to .stopped by itself.
+        let vlcState = hasPlayerEnded ? .ended : mediaPlayer.state
 
         if superviseLiveStream() {
             updateStreamStats()
@@ -1379,7 +1394,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // and then .ended/.stopped at time 0 with no audio output (an MP4 with
         // moov at the end on a server without Range support decodes 0–1 blocks,
         // so decodedAudio alone isn't a reliable signal; played buffers are).
-        let neverPlayedAudio = (mediaPlayer.media?.statistics.playedAudioBuffers ?? 0) == 0
+        let neverPlayedAudio = !hasPlayerEnded && (mediaPlayer.media?.statistics.playedAudioBuffers ?? 0) == 0
             && mediaPlayer.time.intValue == 0
 
         // Track data flow for the silent-dropout watchdog.
@@ -1492,6 +1507,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 error = "Stream playback error"
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
             case .ended:
+                if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false
                 isBuffering = false
                 if currentChannel != nil, (mediaPlayer.media?.statistics.readBytes ?? 0) == 0 {

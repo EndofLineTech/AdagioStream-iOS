@@ -302,8 +302,7 @@ extension AudioPlayerService {
     /// `MPNowPlayingInfoCenter` update so the lock-screen / CarPlay scrubber
     /// snaps to the new position without waiting for the next timer tick.
     ///
-    /// Mirrors the `changePlaybackPositionCommand` remote handler so both the
-    /// in-app scrubber and the lock-screen/CarPlay scrubber use the same path.
+    /// The lock-screen/CarPlay scrubber ends up here too.
     public func seek(to seconds: Double) {
         guard case .library = playbackSource else {
             log.log("seek(to:): not in library mode — no-op", category: .player)
@@ -318,6 +317,12 @@ extension AudioPlayerService {
         if !isActiveSession, let source = playbackSource {
             // Paused: the player is gone, so the next play has to start there.
             sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: clampedSeconds, atEnd: false)
+        }
+        if isActiveSession, hasPlayerEnded, case .library(let queue, let index) = playbackSource, let api = queueAPI {
+            // Moved back during the last second, when the player is already done.
+            restartLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: clampedSeconds,
+                                queueContext: .init(displayArtistName: queueDisplayArtistName, shuffleOrder: shuffleOrder, shufflePosition: shufflePosition))
+            return
         }
         let ms = Int32(exactly: (clampedSeconds * 1000).rounded()) ?? Int32(max(0, clampedSeconds * 1000))
         mediaPlayer.time = VLCTime(int: ms)

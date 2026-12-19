@@ -750,7 +750,8 @@ extension AudioPlayerService {
             sleepHold?.position = audiobookGlobalTime
             sleepHold?.atEnd = false
         }
-        if located.file.index == session.currentFile.index {
+        // Moved back during the last second, when the player is already done: load it again.
+        if located.file.index == session.currentFile.index, !(isActiveSession && hasPlayerEnded) {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
             mediaPlayer.time = VLCTime(int: ms)
             updateNowPlayingInfoForAudiobook()

@@ -97,9 +97,9 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     /// Two files of `length` seconds each.
     private func playBook(_ chapterEnds: [Double], gapBefore: Double = 0, kind: AudiobookSessionKind = .book, files: Int = 2,
-                          at start: Double = 0, line: UInt = #line) async throws {
+                          at start: Double = 0, path: String? = nil, length: Double = 14.04, line: UInt = #line) async throws {
         let parts: [AudiobookTimeline.File] = (0..<files).map { index in
-            .init(index: index, startOffset: Double(index) * length, duration: length, contentPath: fixture.path)
+            .init(index: index, startOffset: Double(index) * length, duration: length, contentPath: path ?? fixture.path)
         }
         var chapters: [AudiobookChapter] = []
         for (index, end) in chapterEnds.enumerated() {
@@ -118,8 +118,9 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.audiobookDuration = timeline.totalDuration
         service.audiobookGlobalTime = start
         service.currentChapter = timeline.chapter(at: start)
+        speaker.clear()
         service.loadAudiobookFile(located.file, fileOffset: located.fileOffset)
-        try await waitForSound(line: line)
+        try await wait(line: line) { speaker.seconds > 0.3 && service.isPlaying }
     }
 
     private func countDown(_ seconds: TimeInterval) {
@@ -320,6 +321,77 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(timer, .minutes(5))
     }
 
+    // MARK: Played to the end
+
+    /// 5.04 s at 8000 bytes a second, every frame whole.
+    private var clip: Data { audio.prefix(40_320) }
+
+    /// The next one starts, or everything stops, only after the last sound.
+    func testTracksAreHeardToTheEnd() async throws {
+        let clip = self.clip
+        server.stop()
+        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        let api = NavidromeAPI(host: host, username: "u", password: "p")
+        service.setQueue([makeTrack(id: "a", title: "A"), makeTrack(id: "b", title: "B")], startIndex: 0, via: api)
+        speaker.clear()
+        try await wait(12, "for the next track") { service.currentTrack?.id == "b" }
+        XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+        speaker.clear()
+        try await wait(12, "for the end") { !service.hasActivePlayback }
+        XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+    }
+
+    func testBooksEpisodesAndDirectStationsAreHeardToTheEnd() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clip.mp3")
+        try clip.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        for kind in [AudiobookSessionKind.book, .podcast(episodeId: "b", context: context)] {
+            try await playBook([], kind: kind, files: 1, path: file.path, length: 5.04)
+            try await wait(12, "for the end") { service.audiobookSession == nil }
+            XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+            service.stopFromUser()
+        }
+        let clip = self.clip
+        server.stop()
+        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        service.lastTeardownTime = .distantPast
+        service.directStations = [server.url("/live")]
+        defer { service.directStations = [] }
+        speaker.clear()
+        service.play(channel: Channel(id: "d", name: "D", streamURL: server.url("/live")))
+        try await wait(12) { speaker.seconds > 3 && !service.isPlaying && VLCAudioCallbackBridge.bufferedFrames == 0 }
+        XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+    }
+
+    /// The controls work while the last of a track is still playing.
+    func testSkippingAndPausingInTheLastSecond() async throws {
+        try await playTracks()
+        service.seek(to: 11)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertTrue(service.isPlaying)
+        service.syncState()
+        XCTAssertGreaterThan(service.trackElapsed, 12)
+        service.seek(to: 10)  // the finished player can't go back by itself
+        try await wait { service.isPlaying && service.trackElapsed > 10 && !service.hasPlayerEnded }
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertLessThan(service.trackElapsed, 12.5)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        service.pause()
+        try await assertSilent(for: 2)
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        service.resume()
+        try await wait(8) { service.currentTrack?.id == "b" && service.isPlaying }
+        service.seek(to: 11)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        service.playPreviousInQueue()
+        XCTAssertEqual(VLCAudioCallbackBridge.bufferedFrames, 0, "cut off")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(service.currentTrack?.id, "a", "the old end doesn't skip the new track")
+    }
+
     // MARK: End of item
 
     /// AC10, S7.
@@ -372,7 +444,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.seek(to: 10)
         service.sleepTimer.choose(.endOfTrack)
         try await waitForSound()
-        try await wait(8, "for the player to end") { !service.isPlaying }
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
         XCTAssertGreaterThan(VLCAudioCallbackBridge.bufferedFrames, 4800)
         XCTAssertEqual(timer, .endOfTrack)
         service.sleepTimer.choose(.off)

@@ -66,10 +66,11 @@ extension AudioPlayerService {
             if case .endOfChapter(let end) = fired {
                 holdForSleep(at: end, end: session.currentFile.endOffset)
             } else {
-                holdForSleep(at: position, end: session.currentFile.endOffset)
+                holdForSleep(at: hasPlayerEnded ? session.currentFile.endOffset : position, end: session.currentFile.endOffset)
             }
         } else if case .library = playbackSource {
-            holdForSleep(at: NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue), end: trackDuration)
+            let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
+            holdForSleep(at: hasPlayerEnded ? trackDuration ?? elapsed : elapsed, end: trackDuration)
         }
         pause(bufferingRadio: false)
     }
@@ -91,16 +92,14 @@ extension AudioPlayerService {
         }
     }
 
-    /// Called when libVLC has played an on-demand item to its end. True: the
-    /// timer pauses here, or is about to, and nothing next may be opened.
+    /// Called when an on-demand item has been heard to its end. True: the timer
+    /// has paused here, and nothing next may be opened.
     internal func sleepTimerTakesEndOfItem() -> Bool {
-        let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
-        let timer = sleepTimer.timer
-        switch timer {
+        switch sleepTimer.timer {
         case .off: return false
         case .countdown(let remaining, _):
-            // It would run out in the last of this sound. Already faded: pause now.
-            guard remaining <= unheard else { return false }
+            // Less than a tick left. Already faded: pause now.
+            guard remaining <= 0.1 else { return false }
         case .endOfTrack:
             guard case .library = playbackSource else { return false }
         case .endOfEpisode:
@@ -111,29 +110,12 @@ extension AudioPlayerService {
             else { return false }
         }
         if let track = currentTrack, let api = queueAPI { fireSubmissionScrobbleIfNeeded(trackID: track.id, via: api) }
-        guard timer.isEndOfItem, unheard > 0, AudioOutput.shared.isRunning else {
-            pauseAtEndOfItem()
-            return true
-        }
-        // The last of it is still on its way to the speaker.
-        DispatchQueue.main.asyncAfter(deadline: .now() + unheard) { [weak self, mediaPlayer] in
-            guard let self, isActiveSession, self.mediaPlayer === mediaPlayer else { return }
-            // Turned off in that last second: go on as if it had never been set.
-            if sleepTimer.timer == timer { pauseAtEndOfItem() } else { goOnAfterEndOfItem() }
-        }
-        return true
-    }
-
-    private func pauseAtEndOfItem() {
         let end = audiobookSession?.currentFile.endOffset ?? trackDuration ?? trackElapsed
         holdForSleep(at: end, end: end)
         log.log("Sleep timer: paused at the end of the item", category: .player)
         pause(bufferingRadio: false)
         sleepTimer.finishAtEndOfItem()
-    }
-
-    private func goOnAfterEndOfItem() {
-        if audiobookSession != nil { audiobookFileEnded() } else { advance() }
+        return true
     }
 
     /// The place to show and save while the timer holds the loaded item.
@@ -146,7 +128,11 @@ extension AudioPlayerService {
     /// followed. False when it didn't.
     internal func resumeAfterEndOfItem() -> Bool {
         guard sleepHoldPosition != nil, sleepHold?.atEnd == true else { return false }
-        goOnAfterEndOfItem()
+        if let session = audiobookSession {
+            audiobookFileEnded()
+        } else {
+            advance()
+        }
         return true
     }
 }
