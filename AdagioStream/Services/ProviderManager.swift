@@ -64,6 +64,10 @@ public final class ProviderManager: ObservableObject {
     /// The persisted choice, including groups of accounts that are off, failing
     /// or not loaded yet. Change this one; `applyGroupFilter` publishes it.
     private var savedEnabledGroups: Set<String>?
+    /// Names in the custom playlists as last seen; nil until they are first loaded.
+    private var knownCustomGroups: Set<String>?
+    /// Custom groups created since the last save of `savedEnabledGroups`.
+    private var newCustomGroups: Set<String> = []
     @Published public private(set) var favoriteGroupOrder: [String] = []
     @Published public private(set) var channelCountByProvider: [UUID: Int] = [:]
     @Published public private(set) var sortedVisibleGroups: [ChannelGroup] = []
@@ -877,8 +881,12 @@ public final class ProviderManager: ObservableObject {
         let grouped = Dictionary(grouping: rawChannels, by: \.group)
         allGroupCounts = grouped.mapValues(\.count)
 
-        // Auto-enable new custom playlist groups
-        savedEnabledGroups?.formUnion(customChannels.map(\.group))
+        // Show groups the user just created. The first list seen is the stored one:
+        // a group hidden there stays hidden.
+        let names = Set(playlists.flatMap(\.groups).map(\.name))
+        if let known = knownCustomGroups { newCustomGroups.formUnion(names.subtracting(known)) }
+        knownCustomGroups = names
+        savedEnabledGroups?.formUnion(newCustomGroups)
     }
 
     func rebuildWithCustomPlaylists(from playlists: [CustomPlaylist]) {
@@ -888,6 +896,7 @@ public final class ProviderManager: ObservableObject {
         }
         applyGroupFilter()
         refreshSXMChannelMatches()
+        if savedEnabledGroups != nil, !newCustomGroups.isEmpty { Task { await saveEnabledGroups() } }
     }
 
     // MARK: - Favorites
@@ -1171,7 +1180,12 @@ public final class ProviderManager: ObservableObject {
     private func reconcileGroupPreferences() async {
         favoriteGroupOrder = await loadFavoriteGroupOrder()
         savedEnabledGroups = await loadEnabledGroups()
-        if collapseEnabledGroupsIfAll() { await saveEnabledGroups() }
+        let collapsed = collapseEnabledGroupsIfAll()
+        if collapsed || (savedEnabledGroups != nil && !newCustomGroups.isEmpty) {
+            await saveEnabledGroups()
+        } else if !enabledGroupsFileUnreadable {
+            newCustomGroups = [] // every group is shown: nothing to store
+        }
     }
 
     /// Groups in the loaded channels, plus favorites of accounts that aren't loaded.
@@ -1223,6 +1237,7 @@ public final class ProviderManager: ObservableObject {
 
     private func saveEnabledGroups() async {
         guard !enabledGroupsFileUnreadable else { return }
+        newCustomGroups = []
         do {
             if let enabled = savedEnabledGroups {
                 let stored = enabled.isEmpty ? [Self.allGroupsHiddenMarker] : Array(enabled)
@@ -1251,7 +1266,7 @@ public final class ProviderManager: ObservableObject {
             await persistence.delete(Constants.StorageKeys.enabledGroups)
             return nil
         }
-        return Set(arr).subtracting([Self.allGroupsHiddenMarker])
+        return Set(arr).subtracting([Self.allGroupsHiddenMarker]).union(newCustomGroups)
     }
 
     private func saveFavoriteGroupOrder() async {

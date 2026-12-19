@@ -346,14 +346,91 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), sources)
     }
 
+    // MARK: - Custom playlist groups (beads_mobilemusic-m4bn)
+
+    func testNewCustomGroupIsStoredAsVisible() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["Mine"])])
+        XCTAssertTrue(manager.isGroupEnabled("Mine"))
+        let saved = await waitForSavedEnabled(["A1", "Mine"])
+        XCTAssertEqual(saved, ["A1", "Mine"])
+    }
+
+    /// The refresh starts before the new group has been stored.
+    func testNewCustomGroupSurvivesAnImmediateRefresh() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+        let manager = makeManager(["A": ["A1", "A2"]], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        addGroup("Mine", to: playlists)
+        manager.rebuildWithCustomPlaylists(from: playlists.playlists)
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("Mine"))
+        XCTAssertFalse(manager.isGroupEnabled("A2"))
+    }
+
+    func testHiddenCustomGroupStaysHiddenAfterARelaunchWithoutAccounts() async throws {
+        try await persistence.save(["Shown"], to: enabledFile)
+        let stored = [Self.makePlaylist(["Shown", "Hidden"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager([:], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannelsWithoutProviders()
+        XCTAssertEqual(manager.channels.map(\.group), ["Shown"])
+    }
+
+    /// Any playlist edit rebuilds the list; it must not bring back a group the user hid.
+    func testHiddenCustomGroupStaysHiddenWhenAPlaylistChanges() async throws {
+        let stored = [Self.makePlaylist(["One", "Two"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager([:], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannelsWithoutProviders()
+        await manager.toggleGroupEnabled("One")
+        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["One", "Two", "Three"])])
+        XCTAssertFalse(manager.isGroupEnabled("One"))
+        XCTAssertTrue(manager.isGroupEnabled("Three"))
+        let saved = await waitForSavedEnabled(["Two", "Three"])
+        XCTAssertEqual(saved, ["Two", "Three"])
+    }
+
     // MARK: - Helpers
+
+    private static func makePlaylist(_ groups: [String]) -> CustomPlaylist {
+        let made: [CustomPlaylistGroup] = groups.map { name in
+            let url = URL(string: "https://example.com/custom/\(name)")!
+            return CustomPlaylistGroup(name: name, entries: [CustomPlaylistEntry(name: name, streamURL: url)])
+        }
+        return CustomPlaylist(name: "Playlist", groups: made)
+    }
+
+    private func addGroup(_ name: String, to playlists: CustomPlaylistManager) {
+        let playlist = playlists.createPlaylist(name: "Playlist")
+        guard let group = playlists.addGroup(named: name, to: playlist.id) else { return XCTFail("no group") }
+        let url = URL(string: "https://example.com/custom/\(name)")!
+        playlists.addEntry(CustomPlaylistEntry(name: name, streamURL: url), to: group.id, in: playlist.id)
+    }
+
+    /// The store is written from an unawaited Task.
+    private func waitForSavedEnabled(_ expected: Set<String>) async -> Set<String> {
+        for _ in 0..<100 where await savedEnabled() != expected {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await savedEnabled()
+    }
 
     private struct Offline: Error {}
 
     /// One M3U account per key in `groups` and per name in `failing`, sorted by
     /// name, with one channel per group.
-    private func makeManager(_ groups: [String: [String]], failing: [String] = []) -> ProviderManager {
-        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+    private func makeManager(
+        _ groups: [String: [String]], failing: [String] = [], playlists: CustomPlaylistManager? = nil
+    ) -> ProviderManager {
+        let playlists = playlists ?? CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
         let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
         manager.sxmChannelMatcher = { _, _ in }
         manager.providers = (Array(groups.keys) + failing).sorted().map(makeProvider)
