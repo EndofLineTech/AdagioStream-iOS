@@ -390,7 +390,7 @@ struct WelcomeSetupView: View {
                     if isXtreamCodesHTTP {
                         Section {
                             Label(
-                                "This connection is not encrypted. Your credentials and library info could be visible on the network.",
+                                ProviderFormValidation.cleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)
@@ -427,7 +427,7 @@ struct WelcomeSetupView: View {
                     if isSubsonicHTTP {
                         Section {
                             Label(
-                                ProviderFormValidation.subsonicCleartextHTTPWarning,
+                                ProviderFormValidation.cleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)
@@ -464,7 +464,7 @@ struct WelcomeSetupView: View {
                     if isAudiobookshelfHTTP {
                         Section {
                             Label(
-                                "This connection is not encrypted. Your credentials and library info could be visible on the network.",
+                                ProviderFormValidation.cleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)

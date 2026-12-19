@@ -216,7 +216,7 @@ final class ProviderFormValidationTests: XCTestCase {
     }
 
     func testCleartextWarningDoesNotClaimTokenAuthIsSafe() {
-        let w = ProviderFormValidation.subsonicCleartextHTTPWarning
+        let w = ProviderFormValidation.cleartextHTTPWarning
         XCTAssertFalse(w.localizedCaseInsensitiveContains("safe"))
         XCTAssertTrue(w.contains("credentials"))
         XCTAssertTrue(w.contains("https"))

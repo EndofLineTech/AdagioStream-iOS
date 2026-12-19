@@ -62,14 +62,14 @@ enum ProviderFormValidation {
     }
 
     /// beads_mobilemusic-c0m: drives the non-blocking "http is unencrypted"
-    /// warning on the Navidrome forms. Same rule as Android's
+    /// warning on the Xtream, Navidrome and Audiobookshelf forms. Same rule as Android's
     /// `isHostCleartextHttp` (trimmed, case-insensitive `http://` prefix).
     static func isCleartextHTTP(_ host: String) -> Bool {
         host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
     }
 
     /// Same copy is reused verbatim on Android.
-    static let subsonicCleartextHTTPWarning =
+    static let cleartextHTTPWarning =
         "This connection is not encrypted. Your credentials and library info could be visible on the network. Use https if your server supports it."
 
     /// Server/playlist URL as the user typed it, minus surrounding whitespace.
