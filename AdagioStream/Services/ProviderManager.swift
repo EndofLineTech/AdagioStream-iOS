@@ -813,9 +813,33 @@ public final class ProviderManager: ObservableObject {
         rebuildVisibleGroups()
     }
 
+    /// `source`/`destination` are offsets into the visible `favoriteChannels`
+    /// (as SwiftUI `onMove` reports them), not into `favoriteOrder`.
     public func moveFavorite(from source: IndexSet, to destination: Int) {
-        favoriteOrder.move(fromOffsets: source, toOffset: destination)
+        favoriteOrder = Self.reorderedFavoriteOrder(
+            favoriteOrder, visibleIDs: favoriteChannels.map(\.id),
+            from: source, to: destination
+        )
         Task { await saveFavoriteOrder() }
+    }
+
+    /// Applies a move expressed in visible-list offsets to the full persisted
+    /// order. IDs that aren't visible (unloaded provider, deduped duplicate)
+    /// keep their slots; visible IDs are rewritten into their own slots in the
+    /// new order.
+    nonisolated static func reorderedFavoriteOrder(
+        _ order: [String], visibleIDs: [String],
+        from source: IndexSet, to destination: Int
+    ) -> [String] {
+        var moved = visibleIDs
+        moved.move(fromOffsets: source, toOffset: destination)
+        let visible = Set(visibleIDs)
+        var result = order
+        var next = moved.makeIterator()
+        for i in result.indices where visible.contains(result[i]) {
+            if let id = next.next() { result[i] = id }
+        }
+        return result
     }
 
     public func removeFavorite(at offsets: IndexSet) {
