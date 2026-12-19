@@ -435,7 +435,8 @@ final class TimeShiftPlayerTests: XCTestCase {
 
     /// The server never hangs up by itself here.
     func testStopAndSleepTimerAreSilentAtOnce() async throws {
-        for stop in [{ self.service.stopFromUser() }, { self.service.pause(bufferingRadio: false) }] {
+        let stops: [() -> Void] = [{ self.service.stopFromUser() }, { self.service.pause(bufferingRadio: false) }]
+        for stop in stops {
             service.lastTeardownTime = .distantPast
             try await playLive()
             let start = Date()
