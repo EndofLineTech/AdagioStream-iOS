@@ -282,7 +282,7 @@ struct AddProviderView: View {
                     if isSubsonicHTTP {
                         Section {
                             Label(
-                                "This connection is not encrypted. Your credentials and library info could be visible on the network.",
+                                ProviderFormValidation.subsonicCleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)
@@ -487,10 +487,7 @@ struct AddProviderView: View {
     private static let allowedSchemes: Set<String> = ["http", "https"]
 
     private var isSubsonicHTTP: Bool {
-        guard formProviderType == .subsonic,
-              let url = URL(string: subsonicHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .subsonic && ProviderFormValidation.isCleartextHTTP(subsonicHost)
     }
 
     private var isXtreamCodesHTTP: Bool {

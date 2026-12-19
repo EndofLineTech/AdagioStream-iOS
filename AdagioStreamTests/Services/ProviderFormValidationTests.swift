@@ -182,4 +182,18 @@ final class ProviderFormValidationTests: XCTestCase {
             XCTAssertTrue(r.remaining.isEmpty)
         }
     }
+
+    // MARK: - beads_mobilemusic-c0m: cleartext http warning (Android isHostCleartextHttp parity)
+
+    func testIsCleartextHTTPDetectsHTTPIgnoringCaseAndWhitespace() {
+        for host in ["http://nas.local:4533", "HTTP://nas.local", "  http://192.168.1.10:4533 "] {
+            XCTAssertTrue(ProviderFormValidation.isCleartextHTTP(host), host)
+        }
+    }
+
+    func testIsCleartextHTTPFalseForHTTPSEmptyAndSchemeless() {
+        for host in ["https://nas.example.com", "", "nas.local:4533", "httpx://nas"] {
+            XCTAssertFalse(ProviderFormValidation.isCleartextHTTP(host), host)
+        }
+    }
 }

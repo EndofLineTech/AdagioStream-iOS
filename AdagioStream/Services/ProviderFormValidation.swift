@@ -61,6 +61,16 @@ enum ProviderFormValidation {
         return result
     }
 
+    /// beads_mobilemusic-c0m: drives the non-blocking "http is unencrypted"
+    /// warning on the Navidrome forms. Same rule as Android's
+    /// `isHostCleartextHttp` (trimmed, case-insensitive `http://` prefix).
+    static func isCleartextHTTP(_ host: String) -> Bool {
+        host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
+    }
+
+    static let subsonicCleartextHTTPWarning =
+        "http is unencrypted. Your token auth is still safe, but the connection isn't private. Use https if your server supports it."
+
     /// True when `string` parses as a URL whose scheme (case-insensitive) is
     /// in `allowedSchemes`.
     static func isValidURL(_ string: String, allowedSchemes: Set<String>) -> Bool {
