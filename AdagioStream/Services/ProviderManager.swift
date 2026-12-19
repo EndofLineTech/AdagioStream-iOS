@@ -93,7 +93,7 @@ public final class ProviderManager: ObservableObject {
     /// Nil means the current provider load is incomplete. The last published
     /// complete inventory remains visible, but custom changes cannot refresh it.
     private var currentCompleteProviderRawGroupCounts: [String: Int]?
-    private var isLoadingChannels = false
+    private var channelLoad: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
     private let persistence = PersistenceService.shared
@@ -610,18 +610,32 @@ public final class ProviderManager: ObservableObject {
 
     // MARK: - Channel Loading
 
+    /// Reloads every account. Cancelling the caller (a closed form) doesn't stop it, as on
+    /// Android: a load cut short leaves no channels. A call during a load waits for it, and
+    /// the load runs again when the accounts changed meanwhile.
     public func loadChannels() async {
-        guard !isLoadingChannels else {
-            DebugLogger.shared.log("loadChannels: skipped — already loading", category: .providers)
-            return
+        if let channelLoad {
+            DebugLogger.shared.log("loadChannels: already loading — waiting for it", category: .providers)
+            return await channelLoad.value
         }
-        isLoadingChannels = true
-        defer { isLoadingChannels = false }
         isLoading = true
+        let load = Task {
+            var enabled: [Provider]
+            repeat {
+                enabled = providers.filter(\.isEnabled)
+                await loadChannels(of: enabled)
+            } while enabled != providers.filter(\.isEnabled)
+            channelLoad = nil
+            isLoading = false
+        }
+        channelLoad = load
+        await load.value
+    }
+
+    private func loadChannels(of enabled: [Provider]) async {
         error = nil
         channelLoadError = nil
 
-        let enabled = providers.filter(\.isEnabled)
         pruneEPG()
         let m3uCount = enabled.filter { if case .m3u = $0.type { return true } else { return false } }.count
         let xcCount = enabled.filter { if case .xtreamCodes = $0.type { return true } else { return false } }.count
@@ -716,7 +730,6 @@ public final class ProviderManager: ObservableObject {
 
         await reconcileGroupPreferences()
         applyGroupFilter()
-        isLoading = false
 
         // Match every raw candidate, including groups hidden from display.
         refreshSXMChannelMatches()

@@ -349,6 +349,75 @@ final class GroupPreferenceTests: XCTestCase {
         }
     }
 
+    /// Closing the form cancels its save. Once the account is stored, the reload must finish.
+    func testCancellingAfterTheAccountIsStoredStillLoadsEveryAccount() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+
+        let reloadStarted = expectation(description: "reload started")
+        reloadStarted.assertForOverFulfill = false
+        manager.providerChannelLoader = { provider in
+            if manager.providers.count == 2 {
+                reloadStarted.fulfill()
+                try await Task.sleep(nanoseconds: 100_000_000) // throws when cancelled, like a download
+            }
+            return [Self.makeChannel(provider.name + "1")]
+        }
+        let save = Task { await manager.saveNewProvider(added) }
+        await fulfillment(of: [reloadStarted], timeout: 5)
+        save.cancel()
+        await save.value
+
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.channelCountByProvider.count, 2)
+        XCTAssertEqual(Set(manager.allGroupCounts.keys), ["A1", "B1"])
+    }
+
+    func testCancellingTheCheckStoresNothing() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let added = manager.providers.removeLast()
+        let checkStarted = expectation(description: "check started")
+        checkStarted.assertForOverFulfill = false
+        manager.providerChannelLoader = { _ in
+            checkStarted.fulfill()
+            try await Task.sleep(nanoseconds: 100_000_000)
+            return [Self.makeChannel("A1")]
+        }
+        let save = Task { await manager.saveNewProvider(added) }
+        await fulfillment(of: [checkStarted], timeout: 5)
+        save.cancel()
+        await save.value
+        XCTAssertTrue(manager.providers.isEmpty)
+    }
+
+    /// A load now outlives its form, so an account added or deleted meanwhile must count.
+    func testAccountChangesDuringALoadAreLoadedToo() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        let first = manager.providers[0]
+        let loadStarted = expectation(description: "load started")
+        loadStarted.assertForOverFulfill = false
+        manager.providerChannelLoader = { provider in
+            if provider.name == "A" {
+                loadStarted.fulfill()
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            return [Self.makeChannel(provider.name + "1")]
+        }
+        let load = Task { await manager.loadChannels() }
+        await fulfillment(of: [loadStarted], timeout: 5)
+        await manager.saveNewProvider(added, enableAllGroups: true)
+        XCTAssertEqual(Set(manager.channels.map(\.group)), ["A1", "B1"])
+        await load.value
+
+        let reload = Task { await manager.loadChannels() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await manager.deleteProvider(first)
+        await reload.value
+        XCTAssertEqual(manager.channels.map(\.group), ["B1"])
+    }
+
     // MARK: - Unreadable file
 
     private func enabledFileURL() async -> URL {

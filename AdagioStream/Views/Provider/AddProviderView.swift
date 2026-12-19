@@ -459,7 +459,8 @@ struct AddProviderView: View {
                 // the sheet goes away, whether via Cancel or an interactive
                 // swipe-dismiss — otherwise the background Task can still call
                 // through to providerManager.addProvider after the user believed
-                // they'd aborted.
+                // they'd aborted. This stops only the check before saving: once the
+                // account is stored, ProviderManager finishes loading the channels.
                 saveTask?.cancel()
                 signInTask?.cancel()
             }
