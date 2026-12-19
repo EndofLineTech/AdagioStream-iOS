@@ -11,9 +11,8 @@ final class AudiobookshelfSaveTests: XCTestCase {
         var tokens: Tokens?
         var rejected: Tokens?
 
-        /// Like KeychainService: the old item is gone before the new one is added.
+        /// Like KeychainService: a failed save leaves the old item.
         func save(_ new: Tokens) throws {
-            tokens = nil
             if new == rejected { throw KeychainService.KeychainError.saveFailed(-34018) }
             tokens = new
         }
@@ -25,10 +24,7 @@ final class AudiobookshelfSaveTests: XCTestCase {
     private let new = Tokens(accessToken: "new-access", refreshToken: "new-refresh")
 
     override func setUp() async throws { MockURLProtocolHandler.reset() }
-    override func tearDown() async throws {
-        MockURLProtocolHandler.reset()
-        KeychainService.delete(for: Constants.StorageKeys.providers)
-    }
+    override func tearDown() async throws { MockURLProtocolHandler.reset() }
 
     func testRejectedSignInToAnotherHostKeepsTheOldTokens() async {
         let manager = makeManager(stored: account("good"))
@@ -107,6 +103,18 @@ final class AudiobookshelfSaveTests: XCTestCase {
         }
     }
 
+    /// The tokens were stored, then the account list could not be: both stay as they were.
+    func testAnAccountThatCannotBeStoredKeepsTheOldTokens() async {
+        for stored in [nil, account("good")] {
+            let manager = makeManager(stored: stored, isWritable: false)
+            answer(librariesStatus: 200)
+            await manager.saveNewProvider(account("other"), ssoTokens: new)
+            XCTAssertEqual(store.tokens, stored == nil ? nil : old)
+            XCTAssertEqual(manager.providers.map(\.type), [stored?.type].compactMap { $0 })
+            assertErrorHoldsNoToken(manager)
+        }
+    }
+
     /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
     /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {
@@ -130,10 +138,15 @@ final class AudiobookshelfSaveTests: XCTestCase {
         return Provider(id: id, name: "Books", type: type)
     }
 
-    private func makeManager(stored: Provider?) -> ProviderManager {
+    private func makeManager(stored: Provider?, isWritable: Bool = true) -> ProviderManager {
         store.tokens = stored == nil ? nil : old
         let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
-        let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
+        let accounts = ProviderStore(read: { nil }, save: { _ in
+            if !isWritable { throw KeychainService.KeychainError.saveFailed(-25308) }
+        })
+        let manager = ProviderManager(
+            automaticallyLoad: false, customPlaylistManager: playlists, store: accounts
+        )
         manager.sxmChannelMatcher = { _, _ in }
         if let stored { manager.providers = [stored] }
         let store = self.store

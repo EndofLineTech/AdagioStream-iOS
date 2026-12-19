@@ -65,26 +65,34 @@ public enum KeychainService {
     // MARK: - Service-parameterized variants (tests + migrator)
 
     /// Save under an arbitrary service id. Used by tests with a unique
-    /// `com.adagiostream.app.tests` identifier, and by the keychain
-    /// migrator for in-place attribute updates.
-    public static func _save(_ data: Data, for key: String, service: String) throws {
-        let deleteQuery: [String: Any] = [
+    /// `com.adagiostream.app.tests` identifier.
+    ///
+    /// An existing item is changed in place and keeps its attributes, so a failed save
+    /// leaves the stored data as it was. Never delete first: that loses every account when
+    /// the add then fails. `update` and `add` are test seams.
+    public static func _save(
+        _ data: Data, for key: String, service: String,
+        update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
+        add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
+    ) throws {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: syncs(service: service),
-        ]
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        var status = update(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+                kSecAttrSynchronizable as String: syncs(service: service),
+            ]
+            status = add(item as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
         }

@@ -10,11 +10,7 @@ final class GroupPreferenceTests: XCTestCase {
     private let enabledFile = Constants.StorageKeys.enabledGroups
 
     override func setUp() async throws { await clearFiles() }
-    override func tearDown() async throws {
-        await clearFiles()
-        // The tests below save their example accounts to the simulator's Keychain.
-        KeychainService.delete(for: Constants.StorageKeys.providers)
-    }
+    override func tearDown() async throws { await clearFiles() }
 
     private func clearFiles() async {
         await persistence.delete(Constants.StorageKeys.favoriteGroups)
@@ -697,7 +693,9 @@ final class GroupPreferenceTests: XCTestCase {
         _ groups: [String: [String]], failing: [String] = [], playlists: CustomPlaylistManager? = nil
     ) -> ProviderManager {
         let playlists = playlists ?? CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
-        let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
+        let manager = ProviderManager(
+            automaticallyLoad: false, customPlaylistManager: playlists, store: .inMemory()
+        )
         manager.sxmChannelMatcher = { _, _ in }
         manager.providers = (Array(groups.keys) + failing).sorted().map(makeProvider)
         manager.providerChannelLoader = { provider in

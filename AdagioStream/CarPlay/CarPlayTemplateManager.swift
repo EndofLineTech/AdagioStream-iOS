@@ -207,7 +207,8 @@ class CarPlayTemplateManager: NSObject {
         // (providersEmpty forced false, see rootPlaceholderState call site)
         // refreshes to the real state instead of sitting on "Loading…".
         hydrationCancellable = providerManager.$didHydrateProviders
-            .removeDuplicates()
+            .combineLatest(providerManager.$accountsProblem)
+            .removeDuplicates(by: ==)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateRootSections()
@@ -1001,7 +1002,7 @@ class CarPlayTemplateManager: NSObject {
         let musicItems: [CPListItem]
         if providerManager.subsonicAPI != nil {
             musicItems = makeMusicCategoryItems()
-        } else if Self.shouldShowMusicSetupHint(
+        } else if providerManager.accountsProblem == nil, Self.shouldShowMusicSetupHint(
             hasChannels: !items.isEmpty,
             hasAudiobooks: !audiobookItems.isEmpty,
             hasPodcasts: !podcastItems.isEmpty
@@ -1029,6 +1030,7 @@ class CarPlayTemplateManager: NSObject {
                 // and isLoading (force true) rather than letting it read as
                 // unconfigured.
                 let state = Self.rootPlaceholderState(
+                    accountsProblem: providerManager.accountsProblem,
                     providersEmpty: providerManager.didHydrateProviders && providerManager.providers.isEmpty,
                     isLoading: providerManager.isLoading || !providerManager.didHydrateProviders,
                     // uxf: channelLoadError (not the shared `error` field) so an
@@ -1479,6 +1481,8 @@ class CarPlayTemplateManager: NSObject {
         /// matches reality instead of telling a working setup to "check your
         /// connection".
         case empty
+        /// Accounts are stored but can't be read: never "add an account".
+        case unreadable(StoredAccountsProblem)
 
         var text: String {
             switch self {
@@ -1486,6 +1490,7 @@ class CarPlayTemplateManager: NSObject {
             case .loading: return "Loading channels…"
             case .failed: return "Couldn't load channels"
             case .empty: return "No Channels Available"
+            case .unreadable: return "Can't read your accounts"
             }
         }
 
@@ -1495,6 +1500,8 @@ class CarPlayTemplateManager: NSObject {
             case .loading: return nil
             case .failed: return "Check your connection"
             case .empty: return nil
+            case .unreadable(.locked): return "Unlock your iPhone"
+            case .unreadable(.undecodable): return "Open Adagio Stream on your iPhone"
             }
         }
     }
@@ -1516,7 +1523,10 @@ class CarPlayTemplateManager: NSObject {
     /// failure from a configured-and-loaded-but-empty account — previously
     /// every configured+non-loading+empty state collapsed into `.failed`
     /// regardless of `ProviderManager.error`.
-    nonisolated static func rootPlaceholderState(providersEmpty: Bool, isLoading: Bool, hasError: Bool) -> RootPlaceholder {
+    nonisolated static func rootPlaceholderState(
+        accountsProblem: StoredAccountsProblem? = nil, providersEmpty: Bool, isLoading: Bool, hasError: Bool
+    ) -> RootPlaceholder {
+        if providersEmpty, let accountsProblem { return .unreadable(accountsProblem) }
         if providersEmpty { return .unconfigured }
         if isLoading { return .loading }
         if hasError { return .failed }
