@@ -351,7 +351,7 @@ struct PlaylistDetailView: View {
                         leading: .position(index + 1),
                         starred: viewModel.playlistTrackStarStates[track.id]?.starred,
                         onToggleStar: {
-                            Task { await viewModel.toggleStar(id: track.id, currentlyStarred: viewModel.playlistTrackStarStates[track.id]?.starred ?? false) }
+                            Task { await viewModel.toggleStar(id: track.id, kind: .song, currentlyStarred: viewModel.playlistTrackStarStates[track.id]?.starred ?? false) }
                         },
                         downloadAPI: api,
                         showsInlinePlayButton: true,

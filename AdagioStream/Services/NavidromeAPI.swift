@@ -284,25 +284,37 @@ public struct NavidromeAPI {
     // view could combine both for display purposes, but the backing stores remain
     // distinct: server-side Subsonic star vs. local channel favorite order.
 
-    /// Stars (favorites) an item on the Navidrome server via `star.view?id=`.
-    ///
-    /// Subsonic also supports `albumId` and `artistId` params, but Navidrome
-    /// accepts a plain `id` for all three entity types — track, album, or artist.
+    /// What a star request targets. Subsonic names the query parameter by kind:
+    /// `id` for songs, `albumId` for albums, `artistId` for artists.
+    public enum StarKind {
+        case song, album, artist
+
+        var queryName: String {
+            switch self {
+            case .song: return "id"
+            case .album: return "albumId"
+            case .artist: return "artistId"
+            }
+        }
+    }
+
+    /// Stars (favorites) an item on the Navidrome server via `star.view`, sending
+    /// `id`, `albumId` or `artistId` according to `kind`.
     ///
     /// Returns normally on `status == "ok"`.  Throws a mapped `APIError` on failure.
-    public func star(id: String) async throws {
-        guard let url = buildURL(endpoint: "star", params: ["id": id]) else {
+    public func star(id: String, kind: StarKind) async throws {
+        guard let url = buildURL(endpoint: "star", params: [kind.queryName: id]) else {
             throw APIError.invalidURL
         }
         let data = try await fetchRawData(from: url, attempt: 1)
         try decodeWriteOK(data: data)
     }
 
-    /// Removes the star (unfavorites) an item on the Navidrome server via `unstar.view?id=`.
+    /// Removes the star from an item via `unstar.view`, sending the parameter for `kind`.
     ///
     /// Returns normally on `status == "ok"`.  Throws a mapped `APIError` on failure.
-    public func unstar(id: String) async throws {
-        guard let url = buildURL(endpoint: "unstar", params: ["id": id]) else {
+    public func unstar(id: String, kind: StarKind) async throws {
+        guard let url = buildURL(endpoint: "unstar", params: [kind.queryName: id]) else {
             throw APIError.invalidURL
         }
         let data = try await fetchRawData(from: url, attempt: 1)

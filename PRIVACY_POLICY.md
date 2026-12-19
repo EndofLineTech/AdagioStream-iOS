@@ -14,7 +14,7 @@ Adagio Stream is an IPTV audio streaming app. Your privacy is important to us. T
 All data is stored locally on your device and is never transmitted to us. We have no access to it.
 
 - **Provider credentials** — Server URLs, usernames, and passwords you enter for Xtream Codes or M3U providers are stored securely in the iOS Keychain on your device.
-- **Favorites and playlists** — Your favorited channels, saved songs, custom playlists, and favorite groups are stored locally.
+- **Favorites and playlists** — Your favorited channels, loved songs, custom playlists, and favorite groups are stored locally.
 - **Preferences** — App settings including appearance, sort order, buffer duration, text size, and last played channel.
 - **Cached images** — Channel logos and artwork are cached on your device to improve performance.
 - **Debug logs** — When enabled by you in Settings, the app writes diagnostic logs to your device. These logs automatically redact credentials (passwords and usernames are masked). Logs may contain channel names, server hostnames, and connection timing. Debug logging is off by default and logs are never transmitted unless you explicitly share them.

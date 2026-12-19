@@ -13,7 +13,7 @@ background playback support.
 - **EPG** — Electronic program guide integration for both M3U and Xtream Codes
 - **SiriusXM Metadata** — Automatic track detection with song title, artist, and artwork via xmplaylist.com
 - **Live Sports Scores** — Real-time NFL, MLB, NBA, and NHL scores from ESPN on matched channels
-- **Saved Songs** — Save tracks you hear on SiriusXM channels to your library
+- **Loved Songs** — Love tracks you hear on SiriusXM channels to keep them in your Loved list
 - **Custom Playlists** — Create and share custom channel playlists
 
 ### Navidrome music library (Subsonic API)
