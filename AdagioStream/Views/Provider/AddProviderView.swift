@@ -37,8 +37,8 @@ struct AddProviderView: View {
     // Test Connection (parity-t68.11): one model per form; the row is shared.
     @StateObject private var connectionTest = ConnectionTestModel()
 
-    // Audiobookshelf discovery (URL-first flow, bug 1e4). `.task(id: absHost)`
-    // drives it; `absDiscoveryToken` is bumped by "Retry" to re-run without an
+    // Audiobookshelf discovery (URL-first flow, bug 1e4). `.task(id:)`
+    // (keyed on provider type, host and retry token) drives it; `absDiscoveryToken` is bumped by "Retry" to re-run without an
     // edit. `absDiscoveryPhase` is the single source of truth for the UI.
     @State private var absDiscoveryPhase: ABSDiscoveryPhase = .idle
     @State private var absDiscoveryToken = 0
@@ -539,7 +539,7 @@ struct AddProviderView: View {
 
     // MARK: - Audiobookshelf OpenID / SSO (wv4.3)
 
-    /// URL-first `GET /status` discovery, driven by `.task(id: absHost)`.
+    /// URL-first `GET /status` discovery, driven by `.task(id:)`, keyed on provider type, `absHost` and the retry token.
     ///
     /// Runs on the main actor; SwiftUI cancels and restarts it whenever `absHost`
     /// (or the Retry token) changes, so there is no manual "did the host change
