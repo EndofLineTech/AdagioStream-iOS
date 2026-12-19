@@ -12,8 +12,8 @@ public final class PlayerViewModel: ObservableObject {
     }
 
     public var currentEPG: [EPGEntry] {
-        guard let channelID = audioPlayer.currentChannel?.epgChannelID else { return [] }
-        return providerManager.epgData[channelID]?.sorted(by: { $0.start < $1.start }) ?? []
+        guard let channel = audioPlayer.currentChannel else { return [] }
+        return providerManager.epgData.entries(for: channel)?.sorted(by: { $0.start < $1.start }) ?? []
     }
 
     public var nowPlaying: EPGEntry? {

@@ -289,6 +289,201 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
                        "Genre state should be .loaded after first successful fetch")
     }
 
+    // MARK: - toggleStar on genre tracks
+
+    private static let okEmptyJSON = """
+    {"subsonic-response":{"status":"ok","version":"1.16.1"}}
+    """
+
+    func testToggleStarOnGenreTrackStarsAndHitsStarEndpoint() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertNil(vm.starError)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view")
+    }
+
+    func testToggleStarOnStarredGenreTrackUnstars() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/unstar.view")
+    }
+
+    func testToggleStarOnGenreTrackRevertsAndSetsErrorOnFailure() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertNotNil(vm.starError)
+    }
+
+    // MARK: - toggleStar: same track loaded in several screens
+
+    func testToggleStarUpdatesEveryLoadedCopyWhenStatesAgree() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: false)
+
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view")
+    }
+
+    func testToggleStarFollowsTheRowTappedWhenCopiesDisagree() async throws {
+        // Stale album copy says starred; the genre row the user taps says not starred.
+        vm.albumTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view",
+                       "must star (what the tapped row shows), not unstar")
+    }
+
+    func testToggleStarFailureRevertsEveryCopyToTheTappedRowsState() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, false,
+                       "copies end up the same after a failed request")
+        XCTAssertNotNil(vm.starError)
+    }
+
+    func testToggleStarDoesNotInsertIntoStatesThatDoNotHoldTheTrack() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: false)
+
+        XCTAssertNil(vm.albumTrackStarStates["t1"])
+        XCTAssertNil(vm.playlistTrackStarStates["t1"])
+    }
+
+    // MARK: - toggleStar: kind decides the parameter and the copies touched
+
+    private func query(_ name: String) -> String? {
+        let url = MockURLProtocolHandler.capturedRequests.last?.url
+        return URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+    }
+
+    func testToggleStarSendsParameterForEachKind() async throws {
+        let cases: [(NavidromeAPI.StarKind, String)] = [(.song, "id"), (.album, "albumId"), (.artist, "artistId")]
+        for (kind, param) in cases {
+            for starred in [false, true] {
+                MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+                await vm.toggleStar(id: "x1", kind: kind, currentlyStarred: starred)
+                XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path,
+                               starred ? "/rest/unstar.view" : "/rest/star.view")
+                XCTAssertEqual(query(param), "x1", "\(kind) starred=\(starred)")
+                for other in ["id", "albumId", "artistId"] where other != param {
+                    XCTAssertNil(query(other), "\(kind) must not send \(other)")
+                }
+            }
+        }
+    }
+
+    func testStarringAnAlbumLeavesASongWithTheSameIdAlone() async throws {
+        vm.albumTrackStarStates["same"] = .init(starred: false, userRating: nil)
+        vm.browseAlbumStarStates["same"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "same", kind: .album, currentlyStarred: false)
+
+        XCTAssertEqual(vm.browseAlbumStarStates["same"]?.starred, true)
+        XCTAssertEqual(vm.albumTrackStarStates["same"]?.starred, false)
+    }
+
+    func testStarringASongLeavesAnAlbumWithTheSameIdAlone() async throws {
+        vm.albumTrackStarStates["same"] = .init(starred: false, userRating: nil)
+        vm.searchAlbumStarStates["same"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "same", kind: .song, currentlyStarred: false)
+
+        XCTAssertEqual(vm.albumTrackStarStates["same"]?.starred, true)
+        XCTAssertEqual(vm.searchAlbumStarStates["same"]?.starred, false)
+    }
+
+    // MARK: - setRating: same track loaded in several screens
+
+    func testSetRatingUpdatesEveryCopyWhenValuesAgree() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: 2)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: 2)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.setRating(id: "t1", kind: .song, rating: 4, currentRating: 2)
+
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.userRating, 4)
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.userRating, 4)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/setRating.view")
+        XCTAssertEqual(query("rating"), "4")
+    }
+
+    func testSetRatingUpdatesTheVisibleRowWhenCopiesDisagree() async throws {
+        // Stale album copy; the playlist row the user touched shows 5.
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: 1)
+        vm.playlistTrackStarStates["t1"] = .init(starred: false, userRating: 5)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.setRating(id: "t1", kind: .song, rating: 3, currentRating: 5)
+
+        XCTAssertEqual(vm.playlistTrackStarStates["t1"]?.userRating, 3)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.userRating, 3)
+    }
+
+    func testSetRatingZeroClearsEveryCopy() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: 1)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: 5)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.setRating(id: "t1", kind: .song, rating: 0, currentRating: 5)
+
+        XCTAssertNil(vm.albumTrackStarStates["t1"]?.userRating)
+        XCTAssertNil(vm.genreTrackStarStates["t1"]?.userRating)
+        XCTAssertEqual(query("rating"), "0")
+    }
+
+    func testSetRatingFailureRevertsEveryCopyToTheDisplayedValue() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: 1)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: 5)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
+
+        await vm.setRating(id: "t1", kind: .song, rating: 3, currentRating: 5)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.userRating, 5)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.userRating, 5)
+        XCTAssertNotNil(vm.starError)
+    }
+
+    func testSetRatingOnAlbumLeavesASongWithTheSameIdAlone() async throws {
+        vm.albumTrackStarStates["same"] = .init(starred: false, userRating: 2)
+        vm.browseAlbumStarStates["same"] = .init(starred: false, userRating: 2)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.setRating(id: "same", kind: .album, rating: 5, currentRating: 2)
+
+        XCTAssertEqual(vm.browseAlbumStarStates["same"]?.userRating, 5)
+        XCTAssertEqual(vm.albumTrackStarStates["same"]?.userRating, 2)
+    }
+
     // MARK: - loadTracks(forGenre:): loaded state
 
     func testLoadTracksForGenreTransitionsToLoaded() async throws {

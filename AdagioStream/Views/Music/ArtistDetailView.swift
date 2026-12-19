@@ -31,7 +31,7 @@ struct ArtistDetailView: View {
                         starred: viewModel.selectedArtistStarState?.starred ?? false,
                         accessibilityLabel: "Star \(artist.name)"
                     ) {
-                        Task { await viewModel.toggleStar(id: artist.id) }
+                        Task { await viewModel.toggleStar(id: artist.id, kind: .artist, currentlyStarred: viewModel.selectedArtistStarState?.starred ?? false) }
                     }
                 }
             }

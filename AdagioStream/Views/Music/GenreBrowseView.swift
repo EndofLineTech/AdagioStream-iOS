@@ -127,6 +127,17 @@ struct GenreDetailView: View {
                     api: api
                 )
             }
+            .alert(
+                "Star Error",
+                isPresented: Binding(
+                    get: { viewModel.starError != nil },
+                    set: { if !$0 { viewModel.clearStarError() } }
+                )
+            ) {
+                Button("OK") { viewModel.clearStarError() }
+            } message: {
+                Text(viewModel.starError ?? "")
+            }
     }
 
     @ViewBuilder
@@ -154,8 +165,10 @@ struct GenreDetailView: View {
                     track: track,
                     leading: .coverArt(api: api, coverArtID: track.coverArt),
                     subtitle: track.genre,
-                    // 65x.3: pass star state for starred indicator
-                    starIndicator: viewModel.genreTrackStarStates[track.id]?.starred ?? false,
+                    starred: viewModel.genreTrackStarStates[track.id]?.starred,
+                    onToggleStar: {
+                        Task { await viewModel.toggleStar(id: track.id, kind: .song, currentlyStarred: viewModel.genreTrackStarStates[track.id]?.starred ?? false) }
+                    },
                     showsInlinePlayButton: true
                 ) {
                     // d6q.1: enqueue the full genre song list starting at the

@@ -104,8 +104,20 @@ public final class NavidromeLibraryViewModel: ObservableObject {
 
     // MARK: - Init
 
-    public init(api: NavidromeAPI) {
+    /// Library cache used to backfill details of already-downloaded tracks.
+    /// nil means `NavidromeStore.shared` (resolved lazily so tests that don't
+    /// need it never open the production database).
+    private let store: NavidromeStore?
+
+    public init(api: NavidromeAPI, store: NavidromeStore? = nil) {
         self.api = api
+        self.store = store
+    }
+
+    /// AC5: tracks already downloaded get their title/artist saved once they
+    /// are seen online. Best effort — never affects the screen.
+    func backfillDownloadedDetails(_ tracks: [Track]) {
+        try? (store ?? NavidromeStore.shared).cacheDownloadDetails(for: tracks, onlyDownloaded: true)
     }
 
     // MARK: - Convenience

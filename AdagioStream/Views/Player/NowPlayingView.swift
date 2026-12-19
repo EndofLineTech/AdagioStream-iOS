@@ -715,8 +715,8 @@ struct NowPlayingView: View {
     }
 
     private var currentEPG: EPGEntry? {
-        guard let channelID = audioPlayer.currentChannel?.epgChannelID else { return nil }
-        return providerManager.epgData[channelID]?.first(where: \.isCurrentlyAiring)
+        guard let channel = audioPlayer.currentChannel else { return nil }
+        return providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring)
     }
 }
 

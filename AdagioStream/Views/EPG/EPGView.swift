@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct EPGView: View {
-    let channelID: String
+    let channel: Channel
     @EnvironmentObject var providerManager: ProviderManager
 
     var body: some View {
@@ -22,13 +22,7 @@ struct EPGView: View {
                                 .font(.headline)
                             Spacer()
                             if entry.isCurrentlyAiring {
-                                Text("LIVE")
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.red, in: Capsule())
+                                LiveBadge()
                             } else if !entry.isUpcoming {
                                 // uxd.5: past entries were signaled by opacity
                                 // alone — invisible to VoiceOver and to anyone
@@ -61,16 +55,18 @@ struct EPGView: View {
         }
         .navigationTitle("Program Guide")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await ShortEPGLoader.shared.load(channel) }
     }
 
     private var entries: [EPGEntry] {
-        (providerManager.epgData[channelID] ?? []).sorted { $0.start < $1.start }
+        (providerManager.epgData.entries(for: channel) ?? []).sorted { $0.start < $1.start }
     }
 
     /// EPG data is fetched inline as part of `ProviderManager.loadChannels()`
     /// (the same XMLTV/M3U-EPG parse that populates `epgData`), so its
     /// `isLoading`/`error` are the parent channel-load state (uxc.5) — this
-    /// view has no dedicated EPG fetch of its own to track loading/error for.
+    /// view tracks no fetch of its own: the short guide requested on open is
+    /// silent and simply fills in `epgData` when it lands.
     /// Distinguishes "still loading" and "failed" from "genuinely no guide
     /// data for this channel", which the bare `entries.isEmpty` check before
     /// this fix couldn't tell apart.
@@ -78,5 +74,18 @@ struct EPGView: View {
         if providerManager.isLoading { return .loading }
         if let error = providerManager.error { return .error(error) }
         return entries.isEmpty ? .empty : .loaded
+    }
+}
+
+/// Red "LIVE" capsule shared by the per-channel guide and the Program Guide screen.
+struct LiveBadge: View {
+    var body: some View {
+        Text("LIVE")
+            .font(.caption2)
+            .fontWeight(.bold)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.red, in: Capsule())
     }
 }

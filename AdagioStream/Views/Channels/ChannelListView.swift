@@ -9,6 +9,7 @@ struct ChannelListView: View {
     @State private var channelToAdd: Channel?
     @State private var epgChannel: Channel?
     @State private var editMode: EditMode = .inactive
+    @State private var showGuide = false
 
     /// Sentinel expand-key for the Favorites section; the leading NUL can't
     /// appear in an M3U group-title, so a real group named "Favorites" can't collide.
@@ -78,6 +79,12 @@ struct ChannelListView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { showGuide = true } label: {
+                        Image(systemName: "calendar")
+                    }
+                    .accessibilityLabel("Program guide")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if providerManager.favoriteChannels.count > 1 {
                             Button {
@@ -110,6 +117,7 @@ struct ChannelListView: View {
                     .accessibilityLabel("Group options")
                 }
             }
+            .navigationDestination(isPresented: $showGuide) { GuideView() }
             .searchable(text: $searchText, prompt: "Search channels")
             .onChange(of: searchText) { _, text in
                 if !text.isEmpty { editMode = .inactive }
@@ -128,7 +136,7 @@ struct ChannelListView: View {
             }
             .sheet(item: $epgChannel) { channel in
                 NavigationStack {
-                    EPGView(channelID: channel.epgChannelID ?? channel.id)
+                    EPGView(channel: channel)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("Done") { epgChannel = nil }
@@ -290,8 +298,7 @@ struct ChannelListView: View {
     }
 
     private func currentEPG(for channel: Channel) -> EPGEntry? {
-        guard let epgID = channel.epgChannelID else { return nil }
-        return providerManager.epgData[epgID]?.first(where: \.isCurrentlyAiring)
+        providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring)
     }
 
     private var groups: [ChannelGroup] {
