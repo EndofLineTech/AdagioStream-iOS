@@ -219,6 +219,8 @@ extension AudioPlayerService {
         // Route changes can wake the app from suspension — check for any
         // buffering timeouts that expired while the process was suspended.
         Task { @MainActor in
+            // The car or the headphones are gone: nothing goes on by itself on the speaker.
+            if reason == .oldDeviceUnavailable { self.movingOnSince = nil }
             self.syncState()
         }
     }
@@ -643,6 +645,10 @@ extension AudioPlayerService {
     /// nothing changes, and what was interrupted still comes back after the call.
     internal var isPlayRefusedDuringCall: Bool {
         guard radioHold != nil || interruptedSource != nil else { return false }
+        return isSessionRefused
+    }
+
+    internal var isSessionRefused: Bool {
         if let sessionAvailableOverride { return !sessionAvailableOverride }
         do {
             try AVAudioSession.sharedInstance().setActive(true)

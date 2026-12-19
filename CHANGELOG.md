@@ -75,9 +75,16 @@ large jumps that delay ASC processing.
 - Songs, audiobooks and podcasts are heard to the very end. The last second or two
   used to be cut off.
 - If the next episode, or the next file of a book, can't be opened for lack of signal,
-  it opens when the network is back, or when you press Play once.
+  it opens when the network is back within 5 minutes, or when you press Play once.
+- Losing the connection in the middle of an episode or book no longer marks it finished
+  or skips the rest. It goes on from the same place.
 - Pausing in the last second of a book file or episode and pressing Play goes on with
-  what comes next.
+  what comes next. After the last one, Play closes the player.
+- Progress saved offline no longer sets an audiobook or episode back on the server after
+  you have listened further online.
+- A finished download starts from the beginning when you play it again.
+- What you choose in the last moments of an episode is no longer replaced by the next
+  episode.
 - A station that was still connecting when a call came in no longer starts during the
   call. It plays live afterwards.
 - Pressing Play or LIVE during a call no longer throws away the saved audio.

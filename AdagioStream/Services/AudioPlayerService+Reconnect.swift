@@ -94,10 +94,12 @@ extension AudioPlayerService {
     /// (already logged there as "Path transition: ...").
     private func handlePathTransition(reason: String) {
         guard let channel = currentChannel else {
-            // What follows a book file or episode couldn't be opened.
-            if isMovingOn, audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying {
-                log.log("Path-driven retry of the next file or episode — \(reason)", category: .player)
+            // A book or show couldn't go on. Hours later nobody expects it to.
+            if let since = movingOnSince, Date().timeIntervalSince(since) < 300,
+               audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying, !isSessionRefused {
+                log.log("Path-driven retry of the book or episode — \(reason)", category: .player)
                 resume()
+                if movingOnSince != nil { movingOnSince = since }  // only Play starts the time again
             }
             return
         }

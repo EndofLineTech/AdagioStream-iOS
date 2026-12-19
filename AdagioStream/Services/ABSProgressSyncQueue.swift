@@ -78,6 +78,14 @@ public actor ABSProgressSyncQueue {
         pending.first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
     }
 
+    /// The server has been told a newer place for `key`.
+    public func removeOutdated(_ key: ABSEpisodeProgressKey, before date: Date) {
+        let limit = Int64(date.timeIntervalSince1970 * 1000)
+        let count = pending.count
+        pending.removeAll { $0.libraryItemId == key.libraryItemId && $0.episodeId == key.episodeId && $0.lastUpdate < limit }
+        if pending.count != count { persist() }
+    }
+
     public var isEmpty: Bool { pending.isEmpty }
 
     /// Flushes the queue via the batch endpoint. On a 2xx the queue is cleared;

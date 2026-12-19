@@ -70,29 +70,62 @@ extension AudioPlayerService {
     internal func sleepPause(_ fired: SleepTimer) {
         log.log("Sleep timer fired: \(fired)", category: .player)
         if let session = audiobookSession, let position = sleepBookPosition {
-            var place = hasPlayerEnded ? session.currentFile.endOffset : position
+            var place = isAtEndOfItem ? session.currentFile.endOffset : position
             // Far past it, the end was the wrong one, and would lose the place.
             if case .endOfChapter(let end) = fired, position < end + 5 { place = end }
             holdForSleep(at: place, end: session.currentFile.endOffset)
         } else if case .library = playbackSource {
             let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
-            holdForSleep(at: hasPlayerEnded ? trackDuration ?? elapsed : elapsed, end: trackDuration)
+            holdForSleep(at: isAtEndOfItem ? trackDuration ?? elapsed : elapsed, end: trackDuration)
         }
         pause(bufferingRadio: false)
     }
 
-    internal var isAtEndOfItem: Bool { hasPlayerEnded || audiobookSession?.hasFileEnded == true }
+    /// The player is done with the loaded item, to its end or not.
+    internal var isPlayerDone: Bool { hasPlayerEnded || audiobookSession?.hasFileEnded == true }
+
+    /// It is done because the item has ended. When the connection is lost the
+    /// player ends as well, after what it had received.
+    internal var isAtEndOfItem: Bool {
+        if audiobookSession?.hasFileEnded == true { return true }
+        guard hasPlayerEnded else { return false }
+        if audiobookSession?.isOffline == true { return true }
+        guard let end = audiobookSession?.currentFile.endOffset ?? trackDuration else { return true }
+        // The player's last time is a second or more early, and a seek may not be settled.
+        var reached = Double(mediaPlayer.time.intValue) / 1000
+        // The server's length may be wrong, so the player's own counts too.
+        let length = Double(mediaPlayer.media?.length.intValue ?? 0) / 1000
+        if length > 0, length - reached < 10 { return true }
+        if let session = audiobookSession {
+            reached = max(session.currentFile.startOffset + reached, audiobookTarget?.position ?? 0)
+            // Twice at the same place: there is no more of it.
+            if let lostAt = session.lostAt, abs(reached - lostAt) < 3 { return true }
+        }
+        return end - reached < 10
+    }
 
     /// Whatever pauses at the end: the very end can't be reopened, so Play goes
     /// on with what follows.
     internal func holdAtEndOfItem() {
-        guard isAtEndOfItem, sleepHold == nil else { return }
+        guard isActiveSession, isAtEndOfItem, sleepHold == nil else { return }
         if let file = audiobookSession?.currentFile {
             holdForSleep(at: file.endOffset, end: file.endOffset)
         } else if case .library = playbackSource {
             let end = trackDuration ?? trackElapsed
             holdForSleep(at: end, end: end)
         }
+    }
+
+    /// The last of what was received has been heard. Play, or the network when
+    /// it comes back, opens the same file here.
+    internal func audiobookConnectionLost() {
+        // Something else is about to replace it.
+        guard openingGeneration != playbackGeneration else { return isBuffering = true }
+        holdForSleep(at: audiobookCurrentGlobalTime, end: nil)
+        pause(bufferingRadio: false)
+        audiobookSession?.lostAt = audiobookGlobalTime
+        movingOnSince = Date()
+        error = "The connection was lost. Press Play to go on from here."
     }
 
     private func holdForSleep(at position: Double, end: Double?) {
@@ -152,7 +185,10 @@ extension AudioPlayerService {
         guard sleepHoldPosition != nil, sleepHold?.atEnd == true else { return false }
         if let session = audiobookSession {
             session.hasFileEnded = false  // opening what follows may have failed before
+            isActiveSession = true  // so that a tap cancels it
             audiobookFileEnded()
+            isActiveSession = audiobookSession != nil && isActiveSession
+            isBuffering = isActiveSession
         } else {
             advance()
         }

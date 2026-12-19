@@ -41,6 +41,8 @@ final class AudiobookSession {
     var currentFile: AudiobookTimeline.File
     /// What follows `currentFile` is being opened, so its end counts only once.
     var hasFileEnded = false
+    /// Where the connection was lost last.
+    var lostAt: Double?
 
     /// Book-global offset at which the currently-loaded file started playing.
     /// `globalTime == currentFile.startOffset + (VLC per-file seconds)`.
@@ -138,9 +140,11 @@ extension AudioPlayerService {
 
     /// Resume-position precedence (yu8.3): an explicit override wins, then the
     /// server's `/play` currentTime (seeded from user progress), then the last
-    /// cached book record. `nil` server value falls through.
-    static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double) -> Double {
-        override ?? sessionCurrentTime ?? bookCurrentTime
+    /// cached book record. `nil` server value falls through. A finished item
+    /// (of `total` seconds) starts over: its very end can't be opened.
+    static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double, total: Double = .infinity) -> Double {
+        let position = override ?? sessionCurrentTime ?? bookCurrentTime
+        return position >= total - SleepTimer.endTolerance ? 0 : position
     }
 
     /// `timeListened` for a sync: seconds advanced since the last sync, clamped
@@ -175,6 +179,7 @@ extension AudioPlayerService {
         // repeated failure is a fresh value change and no stale error lingers.
         // Covers the playDownloaded* variants, which are only reached from here.
         error = nil
+        movingOnSince = nil
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -197,6 +202,7 @@ extension AudioPlayerService {
         // Opening takes a while. Whatever is chosen meanwhile, or a pause or
         // stop, changes the generation, and this one must not start any more.
         playbackGeneration += 1
+        openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
             do {
@@ -225,7 +231,8 @@ extension AudioPlayerService {
                 let resume = AudioPlayerService.resumePosition(
                     override: startGlobalTime,
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
-                    bookCurrentTime: book.currentTime
+                    bookCurrentTime: book.currentTime,
+                total: timeline.totalDuration
                 )
                 guard let located = timeline.locate(global: resume) else { return }
 
@@ -283,6 +290,7 @@ extension AudioPlayerService {
             return
         }
         playbackGeneration += 1
+        openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id)
@@ -290,7 +298,8 @@ extension AudioPlayerService {
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
                 sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
-                bookCurrentTime: book.currentTime
+                bookCurrentTime: book.currentTime,
+                total: timeline.totalDuration
             )
             guard let located = timeline.locate(global: resume) else { return }
 
@@ -333,6 +342,7 @@ extension AudioPlayerService {
         // repeated failure is a fresh value change and no stale error lingers.
         // Covers the playDownloaded* variants, which are only reached from here.
         error = nil
+        movingOnSince = nil
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one
@@ -353,6 +363,7 @@ extension AudioPlayerService {
 
         // As in playAudiobook: what is chosen meanwhile wins.
         playbackGeneration += 1
+        openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
             do {
@@ -370,7 +381,8 @@ extension AudioPlayerService {
                 let resume = AudioPlayerService.resumePosition(
                     override: startGlobalTime,
                     sessionCurrentTime: session.currentTime,
-                    bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0
+                    bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
+                    total: timeline.totalDuration
                 )
                 guard let located = timeline.locate(global: resume) else { return }
 
@@ -451,6 +463,7 @@ extension AudioPlayerService {
             return
         }
         playbackGeneration += 1
+        openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id)
@@ -458,7 +471,8 @@ extension AudioPlayerService {
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
                 sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
-                bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0
+                bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
+                total: timeline.totalDuration
             )
             guard let located = timeline.locate(global: resume) else { return }
 
@@ -497,10 +511,11 @@ extension AudioPlayerService {
     /// After the end of an item this waits there, so that one Play opens what
     /// follows, and so does the network when it comes back.
     private func openingFailed(_ message: String) {
+        openingGeneration = nil
         if audiobookSession?.hasFileEnded == true {
-            let wasMovingOn = isMovingOn
+            let since = movingOnSince
             pause(bufferingRadio: false)
-            isMovingOn = wasMovingOn
+            movingOnSince = since
         }
         error = message
     }
@@ -687,13 +702,14 @@ extension AudioPlayerService {
     internal func audiobookFileEnded() {
         guard let session = audiobookSession, !session.hasFileEnded else { return }
         session.hasFileEnded = true
-        isMovingOn = true
-        // The player's last time is a second or more early, and the target may
-        // not be settled. Much earlier, the connection was lost: keep that place.
-        let end = session.currentFile.endOffset
-        if end - max(playerGlobalTime(in: session), audiobookTarget?.position ?? 0) < 10 { audiobookTarget = .init(position: end) }
+        audiobookTarget = .init(position: session.currentFile.endOffset)  // the player's last time is a second or more early
         // Report the file/episode boundary as progress before chaining.
         syncAudiobookProgress(force: true)
+
+        // The listener has chosen something else, which is being opened. If that
+        // fails, this waits at its end.
+        guard openingGeneration != playbackGeneration else { return }
+        movingOnSince = Date()
 
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api
@@ -713,10 +729,14 @@ extension AudioPlayerService {
                 }
                 if let next {
                     self.log.log("podcast: episode \(episodeId) ended — auto-playing next episode \(next.id)", category: .player)
+                    let since = self.movingOnSince
                     self.playPodcastEpisode(next, via: api, context: context)
+                    self.movingOnSince = since  // not the listener's choice
                 } else {
                     self.log.log("podcast: reached end of show \"\(context.showTitle ?? context.libraryItemId)\"", category: .player)
                     self.stopAudiobook()
+                    self.isActiveSession = false
+                    self.isBuffering = false
                     self.sleepTimer.playbackStopped()
                 }
             }
@@ -827,6 +847,7 @@ extension AudioPlayerService {
     /// within the current file. Reuses `AudiobookTimeline.locate`.
     public func seekAudiobook(toGlobal t: Double) {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
+        movingOnSince = nil
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
         audiobookTarget = .init(position: audiobookGlobalTime, armedAt: soundHeard)
         currentChapter = session.timeline.chapter(at: audiobookGlobalTime)
@@ -837,8 +858,8 @@ extension AudioPlayerService {
         }
         // Moved back at the end, when the player is already done: load it again.
         // That wins over a next episode which is being opened.
-        if isAtEndOfItem { playbackGeneration += 1 }
-        if located.file.index == session.currentFile.index, !(isActiveSession && isAtEndOfItem) {
+        if isPlayerDone { playbackGeneration += 1 }
+        if located.file.index == session.currentFile.index, !(isActiveSession && isPlayerDone) {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
             if pendingAudiobookSeekMs != nil {
                 pendingAudiobookSeekMs = ms  // still opening: go here instead
@@ -847,6 +868,8 @@ extension AudioPlayerService {
             }
             updateNowPlayingInfoForAudiobook()
         } else {
+            // The old player has no say any more: neither its end nor a pause at it counts.
+            isActiveSession = false
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
         syncAudiobookProgress(force: true)
@@ -913,6 +936,7 @@ extension AudioPlayerService {
             return
         }
 
+        let sent = Date()
         Task { @MainActor in
             do {
                 let status = try await api.syncSession(
@@ -921,6 +945,8 @@ extension AudioPlayerService {
                     timeListened: listened,
                     duration: duration
                 )
+                // What was queued offline before is out of date, and would set the server back.
+                if (200...299).contains(status) { await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent) }
                 if status == 404 {
                     self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
                     // Only reopen if we're still playing this same book.
