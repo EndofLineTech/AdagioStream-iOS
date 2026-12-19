@@ -42,6 +42,15 @@ struct GuideView: View {
     @EnvironmentObject var audioPlayer: AudioPlayerService
     @Environment(\.dismiss) private var dismiss
 
+    private var emptyState: ChannelListEmptyState? {
+        ChannelListEmptyState.resolve(
+            channelCount: providerManager.channels.count,
+            groupCount: providerManager.allGroupCounts.count,
+            providerCount: providerManager.providers.count,
+            loadFailed: providerManager.channelLoadError != nil
+        )
+    }
+
     var body: some View {
         Group {
             if providerManager.isLoading && providerManager.channels.isEmpty {
@@ -52,10 +61,18 @@ struct GuideView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if providerManager.sortedVisibleGroups.isEmpty {
-                EmptyStateView(
-                    title: "No channels available",
-                    systemImage: "calendar"
-                )
+                if emptyState == .allGroupsHidden {
+                    EmptyStateView(
+                        title: "All Groups Hidden",
+                        systemImage: "eye.slash",
+                        description: "Enable groups in Settings → Groups to see channels here."
+                    )
+                } else {
+                    EmptyStateView(
+                        title: "No channels available",
+                        systemImage: "calendar"
+                    )
+                }
             } else {
                 List {
                     ForEach(providerManager.sortedVisibleGroups) { group in

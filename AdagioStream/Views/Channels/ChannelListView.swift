@@ -15,6 +15,15 @@ struct ChannelListView: View {
     /// appear in an M3U group-title, so a real group named "Favorites" can't collide.
     private static let favoritesKey = "\u{0}favorites"
 
+    private var allGroupsHidden: Bool {
+        ChannelListEmptyState.resolve(
+            channelCount: providerManager.channels.count,
+            groupCount: providerManager.allGroupCounts.count,
+            providerCount: providerManager.providers.count,
+            loadFailed: providerManager.channelLoadError != nil
+        ) == .allGroupsHidden
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -27,6 +36,15 @@ struct ChannelListView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+                        .containerRelativeFrame([.horizontal, .vertical])
+                    }
+                } else if allGroupsHidden {
+                    ScrollView {
+                        EmptyStateView(
+                            title: "All Groups Hidden",
+                            systemImage: "eye.slash",
+                            description: "Enable groups in Settings → Groups to see channels here."
+                        )
                         .containerRelativeFrame([.horizontal, .vertical])
                     }
                 } else if providerManager.channels.isEmpty && providerManager.providers.isEmpty {
@@ -55,15 +73,6 @@ struct ChannelListView: View {
                             }
                             .buttonStyle(.bordered)
                         }
-                        .containerRelativeFrame([.horizontal, .vertical])
-                    }
-                } else if providerManager.sortedVisibleGroups.isEmpty {
-                    ScrollView {
-                        EmptyStateView(
-                            title: "All Groups Hidden",
-                            systemImage: "eye.slash",
-                            description: "Enable groups in Settings → Groups to see channels here."
-                        )
                         .containerRelativeFrame([.horizontal, .vertical])
                     }
                 } else {
