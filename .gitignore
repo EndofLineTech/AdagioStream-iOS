@@ -19,6 +19,7 @@ build/
 *.db
 .beads-credential-key
 .beads/proxieddb/
+*.gate.lock*
 .claude/
 
 # VLCKit binaries fetched by scripts/fetch-vlckit.sh (too large for git)
