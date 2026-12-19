@@ -623,6 +623,30 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(service.toast, "Sleep timer turned off")
     }
 
+    /// libVLC is "ended" for a moment only, then "stopped". A busy main thread
+    /// must not miss the end, with the timer or without it.
+    func testEndOfEpisodeBehindABusyMainThread() async throws {
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        try await playBook([], kind: .podcast(episodeId: "b", context: context), files: 1, at: 10)
+        service.sleepTimer.choose(.endOfEpisode)
+        try await blockMainThreadOverTheEnd()
+        try await waitForFire()
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, length, accuracy: 0.001)
+    }
+
+    func testNextTrackFollowsABusyMainThread() async throws {
+        try await playTracks()
+        service.seek(to: 10)
+        try await blockMainThreadOverTheEnd()
+        try await wait { service.currentTrack?.id == "b" }
+    }
+
+    /// The player is done about a second before its 14 s have been heard.
+    private func blockMainThreadOverTheEnd() async throws {
+        try await wait { service.mediaPlayer.time.intValue > 11_000 }
+        Thread.sleep(forTimeInterval: 2.5)
+    }
+
     // MARK: The saved place of a book
 
     /// Until the book plays from its place, the player reports the file's start.

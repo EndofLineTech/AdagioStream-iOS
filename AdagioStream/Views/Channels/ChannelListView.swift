@@ -50,9 +50,10 @@ struct ChannelListView: View {
                 } else if providerManager.channels.isEmpty && providerManager.providers.isEmpty {
                     ScrollView {
                         EmptyStateView(
-                            title: "No Accounts",
+                            title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
                             systemImage: "server.rack",
-                            description: "Add an account in Settings → Accounts to get started."
+                            description: providerManager.accountsProblem?.message
+                                ?? "Add an account in Settings → Accounts to get started."
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
                     }

@@ -3,7 +3,7 @@ import Foundation
 /// A user-configured stream provider (M3U URL or Xtream Codes account).
 /// Persisted to the iOS Keychain under
 /// `Constants.StorageKeys.providers` (encoded as JSON).
-public struct Provider: Codable, Identifiable {
+public struct Provider: Codable, Identifiable, Equatable {
     public let id: UUID
     public var name: String
     public var type: ProviderType

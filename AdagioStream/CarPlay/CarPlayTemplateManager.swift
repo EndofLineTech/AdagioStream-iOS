@@ -60,6 +60,7 @@ class CarPlayTemplateManager: NSObject {
     private var hadChannels = false
     /// Maps CPListItem identity to channel ID for live detail text updates.
     private var itemChannelMap: [ObjectIdentifier: String] = [:]
+    private let channelSearch = CarPlayChannelSearch()
     private var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     private var startupStreamID: String?
     private var hasAttemptedStartupStream = false
@@ -207,7 +208,8 @@ class CarPlayTemplateManager: NSObject {
         // (providersEmpty forced false, see rootPlaceholderState call site)
         // refreshes to the real state instead of sitting on "Loading…".
         hydrationCancellable = providerManager.$didHydrateProviders
-            .removeDuplicates()
+            .combineLatest(providerManager.$accountsProblem)
+            .removeDuplicates(by: ==)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateRootSections()
@@ -999,7 +1001,7 @@ class CarPlayTemplateManager: NSObject {
         let musicItems: [CPListItem]
         if providerManager.subsonicAPI != nil {
             musicItems = makeMusicCategoryItems()
-        } else if Self.shouldShowMusicSetupHint(
+        } else if providerManager.accountsProblem == nil, Self.shouldShowMusicSetupHint(
             hasChannels: !items.isEmpty,
             hasAudiobooks: !audiobookItems.isEmpty,
             hasPodcasts: !podcastItems.isEmpty
@@ -1027,6 +1029,7 @@ class CarPlayTemplateManager: NSObject {
                 // and isLoading (force true) rather than letting it read as
                 // unconfigured.
                 let state = Self.rootPlaceholderState(
+                    accountsProblem: providerManager.accountsProblem,
                     providersEmpty: providerManager.didHydrateProviders && providerManager.providers.isEmpty,
                     isLoading: providerManager.isLoading || !providerManager.didHydrateProviders,
                     // uxf: channelLoadError (not the shared `error` field) so an
@@ -1086,6 +1089,9 @@ class CarPlayTemplateManager: NSObject {
         let sections = buildRootSections()
         let root = CPListTemplate(title: "Adagio Stream", sections: sections)
         rootTemplate = root
+        if #available(iOS 27, *) {
+            root.trailingNavigationBarButtons = [makeSearchButton()]
+        }
         log.log("setRootTemplate: \(sections.flatMap(\.items).count) items", category: .carplay)
         interfaceController.setRootTemplate(root, animated: true, completion: nil)
     }
@@ -1163,7 +1169,7 @@ class CarPlayTemplateManager: NSObject {
     }
 
     private func trackDetailText(for channel: Channel) -> String? {
-        trackDetailTextByID(channel.id)
+        trackDetailTextByID(channel.id, channel: channel)
     }
 
     private func pushFavorites() {
@@ -1187,13 +1193,17 @@ class CarPlayTemplateManager: NSObject {
         guard let logoURL = channel.logoURL else { return }
         Task {
             guard let image = await ImageCacheService.shared.image(for: logoURL) else { return }
-            let size = CGSize(width: 40, height: 40)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            let scaled = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: size))
-            }
-            item.setImage(scaled)
+            Self.setChannelIcon(image, on: item)
         }
+    }
+
+    private static func setChannelIcon(_ image: UIImage, on item: CPListItem) {
+        let size = CGSize(width: 40, height: 40)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let scaled = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        item.setImage(scaled)
     }
 
     private func refreshChannelListDetailText() {
@@ -1211,14 +1221,15 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    private func trackDetailTextByID(_ channelID: String) -> String? {
+    /// Pass the channel when you have it: looking it up scans the whole list.
+    private func trackDetailTextByID(_ channelID: String, channel: Channel? = nil) -> String? {
         if let track = SXMMetadataService.shared.feedTracks[channelID] {
             return "\(track.artistDisplay) — \(track.title)"
         }
         if let game = ESPNScoreService.shared.gamesByChannel[channelID] {
             return game.displayText
         }
-        if let channel = providerManager.channels.first(where: { $0.id == channelID }),
+        if let channel = channel ?? providerManager.channels.first(where: { $0.id == channelID }),
            let program = providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring) {
             return program.title
         }
@@ -1329,6 +1340,38 @@ class CarPlayTemplateManager: NSObject {
 
         let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: sortPrefixes))
         interfaceController.pushTemplate(template, animated: true, completion: nil)
+    }
+
+    // MARK: - Channel Search (4ie2)
+
+    /// Audio apps may use `CPSearchTemplate` only from iOS 27; before that it raises an
+    /// exception in the car. The class itself dates from iOS 12, so the compiler doesn't
+    /// warn: create it nowhere else.
+    @available(iOS 27, *)
+    private func makeSearchButton() -> CPBarButton {
+        // withRenderingMode makes a copy, so the label doesn't end up on a shared symbol.
+        let image = (UIImage(systemName: "magnifyingglass") ?? UIImage()).withRenderingMode(.alwaysTemplate)
+        image.accessibilityLabel = "Search channels"
+        return CPBarButton(image: image) { [weak self] _ in
+            guard let self else { return }
+            let search = CPSearchTemplate()
+            search.delegate = self
+            self.interfaceController.pushTemplate(search, animated: true, completion: nil)
+        }
+    }
+
+    /// What a search row plays, and the list it was found in.
+    private struct SearchHit {
+        let channel: Channel
+        let searched: [Channel]
+    }
+
+    /// Not in `itemChannelMap`: that only refreshes list templates, and every keystroke makes new rows.
+    private func searchRow(for channel: Channel, logo: UIImage?, searched: [Channel]) -> CPListItem {
+        let item = CPListItem(text: channel.name, detailText: trackDetailText(for: channel) ?? channel.group)
+        item.userInfo = SearchHit(channel: channel, searched: searched)
+        if let logo { Self.setChannelIcon(logo, on: item) }
+        return item
     }
 
     // MARK: - Music Library Browse (8rg.1)
@@ -1477,6 +1520,8 @@ class CarPlayTemplateManager: NSObject {
         /// matches reality instead of telling a working setup to "check your
         /// connection".
         case empty
+        /// Accounts are stored but can't be read: never "add an account".
+        case unreadable(StoredAccountsProblem)
 
         var text: String {
             switch self {
@@ -1484,6 +1529,7 @@ class CarPlayTemplateManager: NSObject {
             case .loading: return "Loading channels…"
             case .failed: return "Couldn't load channels"
             case .empty: return "No Channels Available"
+            case .unreadable: return "Can't read your accounts"
             }
         }
 
@@ -1493,6 +1539,8 @@ class CarPlayTemplateManager: NSObject {
             case .loading: return nil
             case .failed: return "Check your connection"
             case .empty: return nil
+            case .unreadable(.locked): return "Unlock your iPhone"
+            case .unreadable(.undecodable): return "Open Adagio Stream on your iPhone"
             }
         }
     }
@@ -1514,7 +1562,10 @@ class CarPlayTemplateManager: NSObject {
     /// failure from a configured-and-loaded-but-empty account — previously
     /// every configured+non-loading+empty state collapsed into `.failed`
     /// regardless of `ProviderManager.error`.
-    nonisolated static func rootPlaceholderState(providersEmpty: Bool, isLoading: Bool, hasError: Bool) -> RootPlaceholder {
+    nonisolated static func rootPlaceholderState(
+        accountsProblem: StoredAccountsProblem? = nil, providersEmpty: Bool, isLoading: Bool, hasError: Bool
+    ) -> RootPlaceholder {
+        if providersEmpty, let accountsProblem { return .unreadable(accountsProblem) }
         if providersEmpty { return .unconfigured }
         if isLoading { return .loading }
         if hasError { return .failed }
@@ -1570,5 +1621,37 @@ class CarPlayTemplateManager: NSObject {
     ) -> String? {
         if index == currentIndex { return "Now Playing" }
         return duration.map { formatDuration($0) }
+    }
+}
+
+// MARK: - CPSearchTemplateDelegate (4ie2)
+
+extension CarPlayTemplateManager: CPSearchTemplateDelegate {
+    func searchTemplate(
+        _ searchTemplate: CPSearchTemplate, updatedSearchText searchText: String,
+        completionHandler: @escaping ([CPListItem]) -> Void
+    ) {
+        let channels = providerManager.visibleChannels
+        channelSearch.search(
+            searchText, in: channels, limit: CPListTemplate.maximumItemCount,
+            loadLogo: { await ImageCacheService.shared.image(for: $0) }
+        ) { [weak self] found, logos in
+            completionHandler(found.compactMap { channel in
+                self?.searchRow(for: channel, logo: channel.logoURL.flatMap { logos[$0] }, searched: channels)
+            })
+        }
+    }
+
+    func searchTemplate(
+        _ searchTemplate: CPSearchTemplate, selectedResult item: CPListItem,
+        completionHandler: @escaping () -> Void
+    ) {
+        if let hit = item.userInfo as? SearchHit {
+            let group = CarPlayChannelSearch.ownGroup(
+                of: hit.channel, in: providerManager.visibleChannels, searched: hit.searched
+            )
+            playChannelAndShowNowPlaying(hit.channel, within: group)
+        }
+        completionHandler()
     }
 }

@@ -99,6 +99,7 @@ public actor AudiobookshelfAuth {
         /// Refresh itself failed — caller must force re-login (tokens cleared).
         case reauthRequired
         case malformedResponse
+        case tokensNotStored
         case network(Error)
 
         public var errorDescription: String? {
@@ -108,6 +109,7 @@ public actor AudiobookshelfAuth {
             case .refreshFailed(let code): return "Session refresh failed (HTTP \(code))."
             case .reauthRequired: return "Your session expired. Please sign in again."
             case .malformedResponse: return "The server response was not in the expected format."
+            case .tokensNotStored: return "The sign-in could not be stored on this device. The account was not saved."
             case .network(let e): return "Cannot reach the server: \(e.localizedDescription)"
             }
         }
@@ -123,6 +125,11 @@ public actor AudiobookshelfAuth {
     private let tokenStoreKey: String
 
     private var tokens: Tokens?
+    /// True while an account is checked before it is saved: tokens stay in memory.
+    private var isUnsaved = false
+    /// What `storeTokens()` replaced, for `undoStoreTokens()`.
+    private var replacedTokens: Tokens?
+    private var didStoreTokens = false
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -134,7 +141,7 @@ public actor AudiobookshelfAuth {
     // MARK: - Injection seams (tests override these; production uses Keychain)
 
     private let loadTokens: (String) -> Tokens?
-    private let saveTokens: (Tokens, String) -> Void
+    private let saveTokens: (Tokens, String) throws -> Void
     private let clearTokens: (String) -> Void
 
     // MARK: - Init
@@ -149,7 +156,7 @@ public actor AudiobookshelfAuth {
         providerID: String,
         session: URLSession? = nil,
         loadTokens: ((String) -> Tokens?)? = nil,
-        saveTokens: ((Tokens, String) -> Void)? = nil,
+        saveTokens: ((Tokens, String) throws -> Void)? = nil,
         clearTokens: ((String) -> Void)? = nil
     ) {
         self.host = host
@@ -263,22 +270,46 @@ public actor AudiobookshelfAuth {
         return tokens?.accessToken
     }
 
-    /// Seeds a token pair obtained out-of-band (the OpenID/SSO flow) into the
-    /// same Keychain storage a password login uses. After this, refresh/rotation
-    /// and 401-retry work identically — an OIDC provider never calls `login()`
-    /// (it has no password). See `AudiobookshelfOIDC`.
-    public func seedTokens(_ pair: Tokens) {
-        persist(pair)
+    /// Call first when checking an account that isn't saved yet. The stored tokens may belong
+    /// to the account it replaces, so nothing is written or cleared until `storeTokens()`.
+    /// `pair` comes from an SSO sign-in; a password account passes nil and logs in.
+    public func startUnsaved(with pair: Tokens?) {
+        isUnsaved = true
+        tokens = pair
     }
 
-    /// Removes this provider's tokens from the Keychain without a network
-    /// round-trip. Used when an OIDC sign-in's tokens were seeded but the
-    /// provider was never actually added (e.g. the add was cancelled mid-flow)
-    /// — otherwise the orphaned token pair sits under `providerID` indefinitely
-    /// (beads_mobilemusic-uxb kickback finding 2). Mirrors `forgetTokens()`'s
-    /// storage layout exactly; there is no separate deletion path to keep in sync.
-    public func discardSeededTokens() {
-        forgetTokens()
+    /// The account passed its check and is being saved: store its tokens. From here on,
+    /// refresh and 401-retry work the same for SSO and password accounts. If this throws,
+    /// the account must not be saved.
+    public func storeTokens() throws {
+        guard isUnsaved, let tokens else { return }
+        replacedTokens = loadTokens(tokenStoreKey)
+        do {
+            try saveTokens(tokens, tokenStoreKey)
+        } catch {
+            throw AuthError.tokensNotStored
+        }
+        isUnsaved = false
+        didStoreTokens = true
+    }
+
+    /// The account itself could not be saved: the stored tokens are again what they were
+    /// before `storeTokens()`.
+    func undoStoreTokens() {
+        guard didStoreTokens else { return }
+        didStoreTokens = false
+        isUnsaved = true
+        if let replacedTokens {
+            try? saveTokens(replacedTokens, tokenStoreKey)
+        } else {
+            clearTokens(tokenStoreKey)
+        }
+    }
+
+    /// The account was deleted.
+    func deleteTokens() {
+        tokens = nil
+        clearTokens(tokenStoreKey)
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -344,12 +375,12 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        saveTokens(pair, tokenStoreKey)
+        if !isUnsaved { try? saveTokens(pair, tokenStoreKey) }
     }
 
     private func forgetTokens() {
         tokens = nil
-        clearTokens(tokenStoreKey)
+        if !isUnsaved { clearTokens(tokenStoreKey) }
     }
 
     // MARK: - Networking helper
@@ -369,9 +400,8 @@ public actor AudiobookshelfAuth {
         return try? JSONDecoder().decode(Tokens.self, from: data)
     }
 
-    private static func keychainSave(_ tokens: Tokens, _ key: String) {
-        guard let data = try? JSONEncoder().encode(tokens) else { return }
-        try? KeychainService.save(data, for: key)
+    private static func keychainSave(_ tokens: Tokens, _ key: String) throws {
+        try KeychainService.save(JSONEncoder().encode(tokens), for: key)
     }
 
     private static func keychainClear(_ key: String) {

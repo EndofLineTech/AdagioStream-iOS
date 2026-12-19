@@ -27,6 +27,8 @@ large jumps that delay ASC processing.
   saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
   LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
   Advanced settings. Stations with several quality levels play as before.
+- **Channel search in CarPlay** — On iOS 27 or later, the magnifying glass in CarPlay
+  finds channels and custom playlist entries by name.
 - **Sleep timer** — Pause radio, music, audiobooks or podcasts after 5 to 60 minutes
   of listening, with the last 10 seconds fading out, or at the end of the chapter,
   episode or track. It's the moon button on Now Playing, and the time runs only while
