@@ -91,6 +91,7 @@ public struct MusicLibraryView: View {
 
     // Track titles for the offline downloaded list (l31.3).
     @State private var offlineTrackTitles: [String: String] = [:]
+    @State private var offlineTrackArtists: [String: String] = [:]
 
     // Presents the add-account flow from the "no library" empty state (3h6.11).
     @State private var showAddProvider = false
@@ -406,6 +407,7 @@ public struct MusicLibraryView: View {
                                 OfflineTrackRow(
                                     record: record,
                                     title: offlineTrackTitles[record.id],
+                                    artist: offlineTrackArtists[record.id],
                                     onPlay: {
                                         playOfflineDownloads(startingAt: record.id, downloads: downloads)
                                     }
@@ -484,14 +486,17 @@ public struct MusicLibraryView: View {
     private func resolveOfflineTrackTitles(downloads: [DownloadRecord]) {
         let store = NavidromeStore.shared
         var titles: [String: String] = [:]
+        var artists: [String: String] = [:]
         for record in downloads {
             if let track = try? store.writer.read({ db in
                 try Track.fetchOne(db, key: record.id)
             }) {
                 titles[record.id] = track.title
+                if let artist = track.artist, !artist.isEmpty { artists[record.id] = artist }
             }
         }
         offlineTrackTitles = titles
+        offlineTrackArtists = artists
     }
 
     /// Plays downloaded tracks starting at the tapped track.
@@ -644,10 +649,11 @@ struct BookSearchResultsView: View {
 private struct OfflineTrackRow: View {
     let record: DownloadRecord
     let title: String?
+    let artist: String?
     let onPlay: () -> Void
 
     private var displayTitle: String {
-        title ?? record.id
+        title ?? "Unknown Track"
     }
 
     var body: some View {
@@ -657,10 +663,18 @@ private struct OfflineTrackRow: View {
                     .foregroundStyle(.blue)
                     .accessibilityHidden(true)
 
-                Text(displayTitle)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayTitle)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    if let artist, !artist.isEmpty {
+                        Text(artist)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
 
                 Spacer()
 
@@ -672,7 +686,7 @@ private struct OfflineTrackRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(displayTitle)
+        .accessibilityLabel(artist.map { "\(displayTitle), \($0)" } ?? displayTitle)
         .accessibilityHint("Play downloaded track")
     }
 }

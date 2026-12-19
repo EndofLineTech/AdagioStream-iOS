@@ -43,6 +43,7 @@ extension NavidromeLibraryViewModel {
             playlistTracks = tracks
             playlistTrackStarStates = trackStates
             playlistTracksState = tracks.isEmpty ? .empty : .loaded
+            backfillDownloadedDetails(tracks)
         } catch let apiErr as NavidromeAPI.APIError {
             playlistTracksState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {

@@ -28,6 +28,9 @@ struct DataDeletionService {
             await persistence.delete(key)
         }
 
+        // 2b. Music details stored for downloads (artists/albums/tracks)
+        try? deleteMusicDetails(in: .shared)
+
         // 3. Image cache
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
@@ -62,6 +65,10 @@ struct DataDeletionService {
             providerManager: providerManager,
             sxmMetadataService: sxmMetadataService ?? .shared
         )
+    }
+
+    static func deleteMusicDetails(in store: NavidromeStore) throws {
+        try store.deleteMusicDetails()
     }
 
     @MainActor
