@@ -282,7 +282,7 @@ struct AddProviderView: View {
                     if isSubsonicHTTP {
                         Section {
                             Label(
-                                "This connection is not encrypted. Your credentials and library info could be visible on the network.",
+                                ProviderFormValidation.subsonicCleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)
@@ -487,31 +487,22 @@ struct AddProviderView: View {
     private static let allowedSchemes: Set<String> = ["http", "https"]
 
     private var isSubsonicHTTP: Bool {
-        guard formProviderType == .subsonic,
-              let url = URL(string: subsonicHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .subsonic && ProviderFormValidation.isCleartextHTTP(subsonicHost)
     }
 
     private var isXtreamCodesHTTP: Bool {
-        guard formProviderType == .xtreamCodes,
-              let url = URL(string: xcHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .xtreamCodes && ProviderFormValidation.isCleartextHTTP(xcHost)
     }
 
     private var isAudiobookshelfHTTP: Bool {
-        guard formProviderType == .audiobookshelf,
-              let url = URL(string: absHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .audiobookshelf && ProviderFormValidation.isCleartextHTTP(absHost)
     }
 
     /// Valid HTTPS ABS host, or nil. SSO carries code/code_verifier/tokens, so
     /// the discovery + sign-in path is https-only (the password path still
     /// accepts http via `allowedSchemes`, unchanged).
     private var absSSOHost: URL? {
-        guard let url = URL(string: absHost),
+        guard let url = ProviderFormValidation.trimmedURL(absHost),
               url.scheme?.lowercased() == "https" else { return nil }
         return url
     }
@@ -738,13 +729,13 @@ struct AddProviderView: View {
         let type: Provider.ProviderType
         switch formProviderType {
         case .m3u:
-            guard let url = URL(string: m3uURL) else {
+            guard let url = ProviderFormValidation.trimmedURL(m3uURL) else {
                 error = "Invalid playlist URL"
                 isSaving = false
                 return
             }
             let epg: URL? = {
-                guard let u = URL(string: epgURL),
+                guard let u = ProviderFormValidation.trimmedURL(epgURL),
                       let s = u.scheme?.lowercased(),
                       Self.allowedSchemes.contains(s) else { return nil }
                 return u
@@ -752,7 +743,7 @@ struct AddProviderView: View {
             type = .m3u(url: url, epgURL: epg)
 
         case .xtreamCodes:
-            guard let host = URL(string: xcHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(xcHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -760,7 +751,7 @@ struct AddProviderView: View {
             type = .xtreamCodes(host: host, username: xcUsername, password: xcPassword)
 
         case .subsonic:
-            guard let host = URL(string: subsonicHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(subsonicHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -768,7 +759,7 @@ struct AddProviderView: View {
             type = .subsonic(host: host, username: subsonicUsername, password: subsonicPassword)
 
         case .audiobookshelf:
-            guard let host = URL(string: absHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(absHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return

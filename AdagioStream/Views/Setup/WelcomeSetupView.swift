@@ -427,7 +427,7 @@ struct WelcomeSetupView: View {
                     if isSubsonicHTTP {
                         Section {
                             Label(
-                                "This connection is not encrypted. Your credentials and library info could be visible on the network.",
+                                ProviderFormValidation.subsonicCleartextHTTPWarning,
                                 systemImage: "exclamationmark.triangle"
                             )
                             .foregroundStyle(.orange)
@@ -578,24 +578,15 @@ struct WelcomeSetupView: View {
     private static let allowedSchemes: Set<String> = ["http", "https"]
 
     private var isSubsonicHTTP: Bool {
-        guard connectionType == .subsonic,
-              let url = URL(string: subsonicHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        connectionType == .subsonic && ProviderFormValidation.isCleartextHTTP(subsonicHost)
     }
 
     private var isXtreamCodesHTTP: Bool {
-        guard connectionType == .xtreamCodes,
-              let url = URL(string: xcHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        connectionType == .xtreamCodes && ProviderFormValidation.isCleartextHTTP(xcHost)
     }
 
     private var isAudiobookshelfHTTP: Bool {
-        guard connectionType == .audiobookshelf,
-              let url = URL(string: absHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        connectionType == .audiobookshelf && ProviderFormValidation.isCleartextHTTP(absHost)
     }
 
     // beads_mobilemusic-uxb.3: single source of truth for validation, shared
@@ -658,13 +649,13 @@ struct WelcomeSetupView: View {
         let type: Provider.ProviderType
         switch connectionType {
         case .m3u:
-            guard let url = URL(string: m3uURL) else {
+            guard let url = ProviderFormValidation.trimmedURL(m3uURL) else {
                 error = "Invalid playlist URL"
                 isSaving = false
                 return
             }
             let epg: URL? = {
-                guard let u = URL(string: epgURL),
+                guard let u = ProviderFormValidation.trimmedURL(epgURL),
                       let s = u.scheme?.lowercased(),
                       Self.allowedSchemes.contains(s) else { return nil }
                 return u
@@ -672,7 +663,7 @@ struct WelcomeSetupView: View {
             type = .m3u(url: url, epgURL: epg)
 
         case .xtreamCodes:
-            guard let host = URL(string: xcHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(xcHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -680,7 +671,7 @@ struct WelcomeSetupView: View {
             type = .xtreamCodes(host: host, username: xcUsername, password: xcPassword)
 
         case .subsonic:
-            guard let host = URL(string: subsonicHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(subsonicHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -688,7 +679,7 @@ struct WelcomeSetupView: View {
             type = .subsonic(host: host, username: subsonicUsername, password: subsonicPassword)
 
         case .audiobookshelf:
-            guard let host = URL(string: absHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(absHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return

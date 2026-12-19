@@ -182,4 +182,43 @@ final class ProviderFormValidationTests: XCTestCase {
             XCTAssertTrue(r.remaining.isEmpty)
         }
     }
+
+    // MARK: - beads_mobilemusic-c0m: cleartext http warning (Android isHostCleartextHttp parity)
+
+    func testIsCleartextHTTPDetectsHTTPIgnoringCaseAndWhitespace() {
+        for host in ["http://nas.local:4533", "HTTP://nas.local", "  http://192.168.1.10:4533 "] {
+            XCTAssertTrue(ProviderFormValidation.isCleartextHTTP(host), host)
+        }
+    }
+
+    func testIsCleartextHTTPFalseForHTTPSEmptyAndSchemeless() {
+        for host in ["https://nas.example.com", "", "nas.local:4533", "httpx://nas"] {
+            XCTAssertFalse(ProviderFormValidation.isCleartextHTTP(host), host)
+        }
+    }
+
+    func testSurroundingWhitespaceInHostIsAcceptedAndTrimmed() {
+        let r = ProviderFormValidation.validate(
+            kind: .subsonic, name: "n", host: "  http://nas.local:4533 ", username: "u", password: "p"
+        )
+        XCTAssertNil(r.host)
+        XCTAssertEqual(ProviderFormValidation.trimmedURL("  http://nas.local:4533 ")?.absoluteString, "http://nas.local:4533")
+    }
+
+    func testIsCleartextHTTPIgnoresWhitespaceForXtreamStyleHostWithPort() {
+        XCTAssertTrue(ProviderFormValidation.isCleartextHTTP(" http://xtream.example:8080"))
+        XCTAssertTrue(ProviderFormValidation.isCleartextHTTP("\nHTTP://xtream.example:8080 "))
+    }
+
+    func testTrimmedURLIsNilForEmptyAndWhitespaceOnly() {
+        XCTAssertNil(ProviderFormValidation.trimmedURL(""))
+        XCTAssertNil(ProviderFormValidation.trimmedURL("   "))
+    }
+
+    func testCleartextWarningDoesNotClaimTokenAuthIsSafe() {
+        let w = ProviderFormValidation.subsonicCleartextHTTPWarning
+        XCTAssertFalse(w.localizedCaseInsensitiveContains("safe"))
+        XCTAssertTrue(w.contains("credentials"))
+        XCTAssertTrue(w.contains("https"))
+    }
 }
