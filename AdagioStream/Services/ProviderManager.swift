@@ -1112,14 +1112,18 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func toggleGroupEnabled(_ group: String) async {
+        // The intent is what the user saw, not what a re-read of the file may hold.
+        let enable = !isGroupEnabled(group)
         await retryUnreadableEnabledGroups()
         enabledGroupsFileUnreadable = false
         if savedEnabledGroups != nil {
-            if savedEnabledGroups?.remove(group) == nil {
+            if enable {
                 savedEnabledGroups?.insert(group)
+            } else {
+                savedEnabledGroups?.remove(group)
             }
             collapseEnabledGroupsIfAll()
-        } else {
+        } else if !enable {
             // First disable: transition from nil (all enabled) to explicit set minus this group
             savedEnabledGroups = allKnownGroups.subtracting([group])
         }

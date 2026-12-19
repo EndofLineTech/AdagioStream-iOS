@@ -174,7 +174,7 @@ final class GroupPreferenceTests: XCTestCase {
     /// The account now points at a service that has none of the saved group names.
     func testEditingAnAccountToANewServiceKeepsSavedNamesAndReportsAllHidden() async throws {
         try await persistence.save(["A1", "A2"], to: enabledFile)
-        var served: [String] = ["A1", "A2"]
+        var served: [String] = ["A1", "A2", "A3"] // A3 stays hidden, so the list is not "all shown"
         let manager = makeManager([:], failing: ["A"])
         manager.providerChannelLoader = { _ in served.map(Self.makeChannel) }
         await manager.loadChannels()
@@ -232,18 +232,24 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(saved, ["B1"])
     }
 
-    /// The file is readable again by the time the user changes a group: the change
-    /// builds on what it holds, not on what was loaded.
+    /// The file is readable again by the time the user turns A2 off: the change
+    /// builds on what it holds (A2 off either way), not on what was loaded, and
+    /// "Z9" (an account that isn't loaded) stays. Not every loaded group is on, so
+    /// the list does not collapse to "all shown".
     func testGroupChangeRereadsAFileThatWasUnreadable() async throws {
-        let url = await enabledFileURL()
-        try Data("not json".utf8).write(to: url)
-        let manager = makeManager(["A": ["A1", "A2"]])
-        await manager.loadChannels()
+        for stored in [["A1", "Z9"], ["A1", "A2", "Z9"]] {
+            let url = await enabledFileURL()
+            try Data("not json".utf8).write(to: url)
+            let manager = makeManager(["A": ["A1", "A2", "A3"]])
+            await manager.loadChannels()
+            XCTAssertTrue(manager.isGroupEnabled("A2"))
 
-        try await persistence.save(["A1", "Z9"], to: enabledFile)
-        await manager.toggleGroupEnabled("A2")
-        let saved = await savedEnabled()
-        XCTAssertEqual(saved, ["A1", "Z9", "A2"])
+            try await persistence.save(stored, to: enabledFile)
+            await manager.toggleGroupEnabled("A2")
+            let saved = await savedEnabled()
+            XCTAssertEqual(saved, ["A1", "Z9"], "stored: \(stored)")
+            XCTAssertFalse(manager.isGroupEnabled("A2"))
+        }
     }
 
     func testEnabledFileWithAnEmptyListIsRemoved() async throws {
