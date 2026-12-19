@@ -31,8 +31,19 @@ public enum Constants {
 
     /// Time-shift buffer tunables.
     public enum TimeShift {
+        /// Delay never exceeds this; the buffer is a rolling window of it.
         public static let maxDuration: TimeInterval = 120
-        public static let minBytes: Int = 4096
+        /// A smaller buffer is treated as none.
+        public static let minDuration: TimeInterval = 2
+        public static let minBytes: Int64 = 4096
+        /// Capture stops and the buffer is discarded after this long without playing.
+        public static let idleLimit: TimeInterval = 15 * 60
+        /// Wait before the single retry of a dropped capture.
+        public static let retryDelay: TimeInterval = 2
+        /// A longer hole in arriving data (app suspended) freezes the buffer.
+        public static let maxGap: TimeInterval = 20
+        /// Longest wait for data at the live edge before rejoining live.
+        public static let maxStarvation: TimeInterval = 5
     }
 
     /// Xtream Codes provider URL conventions.
