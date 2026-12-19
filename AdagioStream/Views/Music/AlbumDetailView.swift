@@ -212,9 +212,9 @@ struct AlbumDetailView: View {
             Task { await viewModel.toggleStar(id: track.id) }
         } label: {
             Label(starred ? "Unstar" : "Star",
-                  systemImage: starred ? "heart.slash" : "heart")
+                  systemImage: starred ? "star.slash" : "star")
         }
-        .tint(.pink)
+        .tint(.accentColor)
         .accessibilityLabel(starred ? "Unstar \(track.title)" : "Star \(track.title)")
     }
 

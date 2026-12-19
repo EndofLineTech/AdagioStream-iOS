@@ -12,7 +12,7 @@
 //     so the title gets full width (bug sbx).
 //   - Playlist: always-numbered position badge + optional inline star/
 //     download buttons + inline play button.
-//   - Genre: small cover-art thumbnail + optional passive star indicator +
+//   - Genre: small cover-art thumbnail + optional inline star toggle +
 //     inline play button.
 //
 // Each caller supplies only the slots it needs; unused slots render nothing,
@@ -36,12 +36,8 @@ struct TrackRowView: View {
     /// Optional secondary line under the title (artist name or genre name).
     var subtitle: String? = nil
 
-    /// 65x.3: Passive starred indicator (genre rows) — shown next to the title,
-    /// not interactive. Mutually exclusive with `starred`/`onToggleStar` below.
-    var starIndicator: Bool = false
-
-    /// 65x.2: Interactive star toggle (playlist rows). When both `starred` and
-    /// `onToggleStar` are non-nil, a heart button is shown after the duration.
+    /// 65x.2: Interactive star toggle (playlist and genre rows). When both `starred` and
+    /// `onToggleStar` are non-nil, a star button is shown after the duration.
     var starred: Bool? = nil
     var onToggleStar: (() -> Void)? = nil
 
@@ -91,9 +87,6 @@ struct TrackRowView: View {
                             .font(.body)
                             .foregroundStyle(.primary)
                             .lineLimit(titleLineLimit)
-                        if starIndicator {
-                            NavidromeStarIndicator(starred: true)
-                        }
                     }
 
                     if let subtitle {

@@ -289,6 +289,43 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
                        "Genre state should be .loaded after first successful fetch")
     }
 
+    // MARK: - toggleStar on genre tracks
+
+    private static let okEmptyJSON = """
+    {"subsonic-response":{"status":"ok","version":"1.16.1"}}
+    """
+
+    func testToggleStarOnGenreTrackStarsAndHitsStarEndpoint() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1")
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertNil(vm.starError)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view")
+    }
+
+    func testToggleStarOnStarredGenreTrackUnstars() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1")
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/unstar.view")
+    }
+
+    func testToggleStarOnGenreTrackRevertsAndSetsErrorOnFailure() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
+
+        await vm.toggleStar(id: "t1")
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertNotNil(vm.starError)
+    }
+
     // MARK: - loadTracks(forGenre:): loaded state
 
     func testLoadTracksForGenreTransitionsToLoaded() async throws {

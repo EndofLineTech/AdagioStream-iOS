@@ -1,4 +1,4 @@
-// 65x.2 — Reusable heart/star toggle button for Navidrome music library items.
+// 65x.2 — Reusable star toggle button for Navidrome music library items.
 // 65x.3 — NavidromeStarIndicator (read-only) and navidromePlayCountText helper.
 //
 // FAVORITES SEPARATION NOTE:
@@ -21,10 +21,10 @@ func navidromePlayCountText(_ playCount: Int?) -> String? {
 #if canImport(UIKit)
 import SwiftUI
 
-/// A heart-icon button that reflects and toggles the Navidrome server-side star state
+/// A star-icon button that reflects and toggles the Navidrome server-side star state
 /// for a music library item (track, album, or artist).
 ///
-/// The button shows a filled red heart when starred, an unfilled secondary heart when not.
+/// The button shows a filled accent-colour star when starred, an unfilled secondary star when not.
 /// Tapping calls `onToggle` — the caller is responsible for the async operation.
 struct NavidromeStarButton: View {
     /// Whether the item is currently starred on the server.
@@ -38,9 +38,9 @@ struct NavidromeStarButton: View {
         Button {
             onToggle()
         } label: {
-            Image(systemName: starred ? "heart.fill" : "heart")
+            Image(systemName: starred ? "star.fill" : "star")
                 .font(.title3)
-                .foregroundStyle(starred ? Color.red : Color.secondary)
+                .foregroundStyle(starred ? Color.accentColor : Color.secondary)
                 .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
@@ -51,11 +51,11 @@ struct NavidromeStarButton: View {
 
 // MARK: - NavidromeStarIndicator (65x.3)
 
-/// A compact read-only heart indicator for starred items in browse row/cell contexts.
+/// A compact read-only star indicator for starred items in browse row/cell contexts.
 ///
 /// Unlike `NavidromeStarButton` this is non-interactive — it is a static
-/// indicator only.  Used in album grid cells, search result rows, and genre
-/// track rows where the full interactive toggle would be too prominent.
+/// indicator only.  Used in album grid cells and search result rows
+/// where the full interactive toggle would be too prominent.
 ///
 /// Only rendered when `starred == true` to avoid visual noise on unstarred items.
 struct NavidromeStarIndicator: View {
@@ -63,9 +63,9 @@ struct NavidromeStarIndicator: View {
 
     var body: some View {
         if starred {
-            Image(systemName: "heart.fill")
+            Image(systemName: "star.fill")
                 .font(.caption2)
-                .foregroundStyle(Color.red.opacity(0.85))
+                .foregroundStyle(Color.accentColor.opacity(0.85))
                 .accessibilityHidden(true)   // row-level accessibilityLabel carries this info
         }
     }

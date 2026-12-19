@@ -1,7 +1,7 @@
 // NavidromeLibraryViewModel+Stars.swift
 // Star/rating actions domain (65x.2, beads_mobilemusic-01a). This is the one
 // genuinely cross-domain slice: toggling a star or setting a rating has to
-// reach into whichever entity (album track, playlist track, the selected
+// reach into whichever entity (album/playlist/genre track, the selected
 // album, or the selected artist) currently owns the given id. Those
 // properties (`selectedAlbumStarState`, `albumTrackStarStates`,
 // `selectedArtistStarState`, `playlistTrackStarStates`, `starError`) stay on
@@ -49,6 +49,22 @@ extension NavidromeLibraryViewModel {
                 starError = apiErr.errorDescription ?? "Failed to update star."
             } catch {
                 playlistTrackStarStates[id]?.starred = currentlyStarred
+                starError = error.localizedDescription
+            }
+        } else if genreTrackStarStates[id] != nil {
+            let currentlyStarred = genreTrackStarStates[id]?.starred ?? false
+            genreTrackStarStates[id]?.starred = !currentlyStarred
+            do {
+                if currentlyStarred {
+                    try await api.unstar(id: id)
+                } else {
+                    try await api.star(id: id)
+                }
+            } catch let apiErr as NavidromeAPI.APIError {
+                genreTrackStarStates[id]?.starred = currentlyStarred
+                starError = apiErr.errorDescription ?? "Failed to update star."
+            } catch {
+                genreTrackStarStates[id]?.starred = currentlyStarred
                 starError = error.localizedDescription
             }
         } else if id == selectedAlbum?.id {
