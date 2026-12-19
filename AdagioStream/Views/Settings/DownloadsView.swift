@@ -87,6 +87,7 @@ struct DownloadsView: View {
                         DownloadedTrackRow(
                             record: record,
                             title: trackTitles[record.id],
+                            artist: resolvedTracks[record.id]?.artist,
                             onPlay: {
                                 playDownloads(startingAt: record.id)
                             },
@@ -236,7 +237,7 @@ public func minimalTrack(from record: DownloadRecord) -> Track {
         id: record.id,
         albumId: "",
         artistId: "",
-        title: record.id.isEmpty ? "Unknown Track" : record.id,  // placeholder until the cache refreshes
+        title: "Unknown Track",  // placeholder until details are saved (never the internal ID)
         updatedAt: record.updatedAt
     )
 }
@@ -246,11 +247,12 @@ public func minimalTrack(from record: DownloadRecord) -> Track {
 private struct DownloadedTrackRow: View {
     let record: DownloadRecord
     let title: String?
+    let artist: String?
     let onPlay: () -> Void
     let onDelete: () -> Void
 
     private var displayTitle: String {
-        title ?? record.id
+        title ?? "Unknown Track"
     }
 
     private var fileSizeText: String? {
@@ -275,6 +277,13 @@ private struct DownloadedTrackRow: View {
                         .font(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+
+                    if let artist, !artist.isEmpty {
+                        Text(artist)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
 
                     if let size = fileSizeText {
                         Text(size)

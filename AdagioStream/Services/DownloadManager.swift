@@ -306,6 +306,10 @@ public final class DownloadManager: NSObject, ObservableObject {
     public func download(track: Track, via api: NavidromeAPI) {
         let trackID = track.id
 
+        // Store title/artist/album so the download shows real names offline.
+        // A failed save must never stop the download.
+        try? store.cacheForDownload(track)
+
         // Idempotency guard — don't re-download a completed track.
         if let existing = try? store.download(forTrackID: trackID),
            existing.status == .completed {
