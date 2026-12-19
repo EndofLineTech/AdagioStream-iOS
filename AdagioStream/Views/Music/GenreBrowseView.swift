@@ -167,7 +167,7 @@ struct GenreDetailView: View {
                     subtitle: track.genre,
                     starred: viewModel.genreTrackStarStates[track.id]?.starred,
                     onToggleStar: {
-                        Task { await viewModel.toggleStar(id: track.id, currentlyStarred: viewModel.genreTrackStarStates[track.id]?.starred ?? false) }
+                        Task { await viewModel.toggleStar(id: track.id, kind: .song, currentlyStarred: viewModel.genreTrackStarStates[track.id]?.starred ?? false) }
                     },
                     showsInlinePlayButton: true
                 ) {

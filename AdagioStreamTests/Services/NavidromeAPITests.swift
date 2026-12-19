@@ -1016,7 +1016,7 @@ final class NavidromeAPITests: XCTestCase {
         """
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
 
-        try await api.star(id: "track-42")
+        try await api.star(id: "track-42", kind: .song)
 
         let captured = MockURLProtocolHandler.capturedRequests.first
         XCTAssertNotNil(captured)
@@ -1041,7 +1041,7 @@ final class NavidromeAPITests: XCTestCase {
         """
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
         // Must not throw.
-        try await api.star(id: "trk-1")
+        try await api.star(id: "trk-1", kind: .song)
     }
 
     /// star.view: status=failed → throws mapped APIError.
@@ -1052,7 +1052,7 @@ final class NavidromeAPITests: XCTestCase {
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
 
         do {
-            try await api.star(id: "bad-id")
+            try await api.star(id: "bad-id", kind: .song)
             XCTFail("Expected throw on status=failed")
         } catch NavidromeAPI.APIError.subsonicError(let code, _) {
             XCTAssertEqual(code, 70)
@@ -1068,7 +1068,7 @@ final class NavidromeAPITests: XCTestCase {
         """
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
 
-        try await api.unstar(id: "album-99")
+        try await api.unstar(id: "album-99", kind: .album)
 
         let captured = MockURLProtocolHandler.capturedRequests.first
         XCTAssertNotNil(captured)
@@ -1077,7 +1077,7 @@ final class NavidromeAPITests: XCTestCase {
         let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
-        XCTAssertEqual(q("id"), "album-99")
+        XCTAssertEqual(q("albumId"), "album-99")
         XCTAssertEqual(q("u"), "alice")
         XCTAssertNotNil(q("t"))
         XCTAssertNotNil(q("s"))
@@ -1092,7 +1092,7 @@ final class NavidromeAPITests: XCTestCase {
         {"subsonic-response":{"status":"ok","version":"1.16.1"}}
         """
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
-        try await api.unstar(id: "trk-1")
+        try await api.unstar(id: "trk-1", kind: .song)
     }
 
     /// unstar.view: status=failed → throws.
@@ -1103,7 +1103,7 @@ final class NavidromeAPITests: XCTestCase {
         MockURLProtocolHandler.responseQueue = [.init(json: json)]
 
         do {
-            try await api.unstar(id: "bad-id")
+            try await api.unstar(id: "bad-id", kind: .song)
             XCTFail("Expected throw on status=failed")
         } catch NavidromeAPI.APIError.subsonicError(let code, _) {
             XCTAssertEqual(code, 70)
