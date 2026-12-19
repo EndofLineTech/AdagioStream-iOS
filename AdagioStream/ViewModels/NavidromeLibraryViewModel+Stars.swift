@@ -13,93 +13,39 @@ extension NavidromeLibraryViewModel {
 
     public func clearStarError() { starError = nil }
 
-    /// Toggles the star state for any Navidrome entity (track, album, or artist).
+    /// Toggles the star for any Navidrome entity (track, album, or artist).
     ///
-    /// Optimistically updates the local state dictionary before the network call,
-    /// then reverts on failure.
-    public func toggleStar(id: String) async {
-        // Determine current state and the dictionary to update.
-        if albumTrackStarStates[id] != nil {
-            let currentlyStarred = albumTrackStarStates[id]?.starred ?? false
-            albumTrackStarStates[id]?.starred = !currentlyStarred
-            do {
-                if currentlyStarred {
-                    try await api.unstar(id: id)
-                } else {
-                    try await api.star(id: id)
-                }
-            } catch let apiErr as NavidromeAPI.APIError {
-                albumTrackStarStates[id]?.starred = currentlyStarred // revert
-                starError = apiErr.errorDescription ?? "Failed to update star."
-            } catch {
-                albumTrackStarStates[id]?.starred = currentlyStarred
-                starError = error.localizedDescription
+    /// A star belongs to the item, not to a screen, so the caller passes the state
+    /// the user is looking at (`currentlyStarred`) and every loaded copy of `id`
+    /// (album, playlist, genre, browse and search state) is set to the opposite
+    /// before the request, and back again if it fails.
+    public func toggleStar(id: String, currentlyStarred: Bool) async {
+        setStarred(!currentlyStarred, id: id)
+        do {
+            if currentlyStarred {
+                try await api.unstar(id: id)
+            } else {
+                try await api.star(id: id)
             }
-        } else if playlistTrackStarStates[id] != nil {
-            let currentlyStarred = playlistTrackStarStates[id]?.starred ?? false
-            playlistTrackStarStates[id]?.starred = !currentlyStarred
-            do {
-                if currentlyStarred {
-                    try await api.unstar(id: id)
-                } else {
-                    try await api.star(id: id)
-                }
-            } catch let apiErr as NavidromeAPI.APIError {
-                playlistTrackStarStates[id]?.starred = currentlyStarred
-                starError = apiErr.errorDescription ?? "Failed to update star."
-            } catch {
-                playlistTrackStarStates[id]?.starred = currentlyStarred
-                starError = error.localizedDescription
-            }
-        } else if genreTrackStarStates[id] != nil {
-            let currentlyStarred = genreTrackStarStates[id]?.starred ?? false
-            genreTrackStarStates[id]?.starred = !currentlyStarred
-            do {
-                if currentlyStarred {
-                    try await api.unstar(id: id)
-                } else {
-                    try await api.star(id: id)
-                }
-            } catch let apiErr as NavidromeAPI.APIError {
-                genreTrackStarStates[id]?.starred = currentlyStarred
-                starError = apiErr.errorDescription ?? "Failed to update star."
-            } catch {
-                genreTrackStarStates[id]?.starred = currentlyStarred
-                starError = error.localizedDescription
-            }
-        } else if id == selectedAlbum?.id {
-            let currentlyStarred = selectedAlbumStarState?.starred ?? false
-            selectedAlbumStarState?.starred = !currentlyStarred
-            do {
-                if currentlyStarred {
-                    try await api.unstar(id: id)
-                } else {
-                    try await api.star(id: id)
-                }
-            } catch let apiErr as NavidromeAPI.APIError {
-                selectedAlbumStarState?.starred = currentlyStarred
-                starError = apiErr.errorDescription ?? "Failed to update star."
-            } catch {
-                selectedAlbumStarState?.starred = currentlyStarred
-                starError = error.localizedDescription
-            }
-        } else if id == selectedArtist?.id {
-            let currentlyStarred = selectedArtistStarState?.starred ?? false
-            selectedArtistStarState?.starred = !currentlyStarred
-            do {
-                if currentlyStarred {
-                    try await api.unstar(id: id)
-                } else {
-                    try await api.star(id: id)
-                }
-            } catch let apiErr as NavidromeAPI.APIError {
-                selectedArtistStarState?.starred = currentlyStarred
-                starError = apiErr.errorDescription ?? "Failed to update star."
-            } catch {
-                selectedArtistStarState?.starred = currentlyStarred
-                starError = error.localizedDescription
-            }
+        } catch let apiErr as NavidromeAPI.APIError {
+            setStarred(currentlyStarred, id: id)
+            starError = apiErr.errorDescription ?? "Failed to update star."
+        } catch {
+            setStarred(currentlyStarred, id: id)
+            starError = error.localizedDescription
         }
+    }
+
+    /// Writes `starred` into every loaded state that holds `id`. Never inserts.
+    private func setStarred(_ starred: Bool, id: String) {
+        albumTrackStarStates[id]?.starred = starred
+        playlistTrackStarStates[id]?.starred = starred
+        genreTrackStarStates[id]?.starred = starred
+        searchSongStarStates[id]?.starred = starred
+        browseAlbumStarStates[id]?.starred = starred
+        searchAlbumStarStates[id]?.starred = starred
+        if id == selectedAlbum?.id { selectedAlbumStarState?.starred = starred }
+        if id == selectedArtist?.id { selectedArtistStarState?.starred = starred }
     }
 
     /// Sets a 0–5 rating for a track or album.  0 clears the rating.

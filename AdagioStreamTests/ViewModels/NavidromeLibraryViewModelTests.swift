@@ -299,7 +299,7 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
         MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
 
-        await vm.toggleStar(id: "t1")
+        await vm.toggleStar(id: "t1", currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
 
         XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
         XCTAssertNil(vm.starError)
@@ -310,7 +310,7 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         vm.genreTrackStarStates["t1"] = .init(starred: true, userRating: nil)
         MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
 
-        await vm.toggleStar(id: "t1")
+        await vm.toggleStar(id: "t1", currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
 
         XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
         XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/unstar.view")
@@ -320,10 +320,61 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
         MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
 
-        await vm.toggleStar(id: "t1")
+        await vm.toggleStar(id: "t1", currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
 
         XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
         XCTAssertNotNil(vm.starError)
+    }
+
+    // MARK: - toggleStar: same track loaded in several screens
+
+    func testToggleStarUpdatesEveryLoadedCopyWhenStatesAgree() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", currentlyStarred: false)
+
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view")
+    }
+
+    func testToggleStarFollowsTheRowTappedWhenCopiesDisagree() async throws {
+        // Stale album copy says starred; the genre row the user taps says not starred.
+        vm.albumTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", currentlyStarred: vm.genreTrackStarStates["t1"]?.starred ?? false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, true)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.last?.url?.path, "/rest/star.view",
+                       "must star (what the tapped row shows), not unstar")
+    }
+
+    func testToggleStarFailureRevertsEveryCopyToTheTappedRowsState() async throws {
+        vm.albumTrackStarStates["t1"] = .init(starred: true, userRating: nil)
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.errorJSON)]
+
+        await vm.toggleStar(id: "t1", currentlyStarred: false)
+
+        XCTAssertEqual(vm.genreTrackStarStates["t1"]?.starred, false)
+        XCTAssertEqual(vm.albumTrackStarStates["t1"]?.starred, false,
+                       "copies end up the same after a failed request")
+        XCTAssertNotNil(vm.starError)
+    }
+
+    func testToggleStarDoesNotInsertIntoStatesThatDoNotHoldTheTrack() async throws {
+        vm.genreTrackStarStates["t1"] = .init(starred: false, userRating: nil)
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.okEmptyJSON)]
+
+        await vm.toggleStar(id: "t1", currentlyStarred: false)
+
+        XCTAssertNil(vm.albumTrackStarStates["t1"])
+        XCTAssertNil(vm.playlistTrackStarStates["t1"])
     }
 
     // MARK: - loadTracks(forGenre:): loaded state
