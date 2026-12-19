@@ -19,11 +19,11 @@ final class UnreadableFilesTests: XCTestCase {
 
     private func clear() async {
         for file in files { await persistence.delete(file) }
+        await persistence.deleteSetAsideFiles()
     }
 
     private let locked = "can't be read right now. Unlock the device and try again."
-    private let undecodable = "can't be read by this version of the app. Update the app, "
-        + "or start over with Settings → Advanced → Delete All My Data."
+    private struct Failure: Error {}
 
     // MARK: - Playlists
 
@@ -66,23 +66,102 @@ final class UnreadableFilesTests: XCTestCase {
         }
     }
 
-    func testPlaylistsThatCannotBeDecodedAreKeptUntilDeleteAll() async throws {
+    /// Damaged for good, as on Android: go on with an empty list, the next save keeps a copy.
+    func testDamagedFilesAreCopiedAtTheNextSave() async throws {
         let garbage = Data("[{\"future\":1}]".utf8)
-        let file = await url(Keys.customPlaylists)
-        try garbage.write(to: file)
-        let manager = CustomPlaylistManager()
-        await manager.waitUntilHydrated()
-        _ = manager.createPlaylist(name: "New")
-        XCTAssertEqual(manager.refusedMessage, "Your playlists " + undecodable)
-        await manager.waitUntilPersisted()
-        XCTAssertEqual(try Data(contentsOf: file), garbage)
+        for file in [Keys.customPlaylists, Keys.savedSongs, Keys.favorites, Keys.favoriteGroups, Keys.enabledGroups] {
+            try garbage.write(to: await url(file))
+        }
+        let playlists = CustomPlaylistManager()
+        await playlists.waitUntilHydrated()
+        XCTAssertNotNil(playlists.createPlaylist(name: "New"))
+        await playlists.waitUntilPersisted()
+        let songs = SavedSongsManager()
+        await songs.waitUntilLoaded()
+        XCTAssertTrue(songs.toggleSave(track: track("New"), channel: nil))
+        await songs.waitUntilPersisted()
+        let manager = makeManager()
+        await manager.loadChannels()
+        await manager.toggleFavorite(manager.channels[0])
+        await manager.toggleGroupFavorite("G")
+        let kept = try await setAside()
+        XCTAssertEqual(kept, Array(repeating: garbage, count: 4))
+        // Enable All deletes the file; its copy stays.
+        await manager.setAllGroupsEnabled(true)
+        let all = try await setAside()
+        XCTAssertEqual(all, Array(repeating: garbage, count: 5))
+        XCTAssertNil(manager.refusedChange)
 
-        await persistence.delete(Keys.customPlaylists)
+        await persistence.deleteSetAsideFiles()
+        let left = try await setAside()
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    func testLoadingADamagedFileTwiceKeepsItsOnlyCopy() async throws {
+        let garbage = Data("not json".utf8)
+        try garbage.write(to: await url(Keys.favorites))
+        for _ in 0..<20 {
+            async let first: [String]? = persistence.stored(in: Keys.favorites)
+            async let second: [String]? = persistence.stored(in: Keys.favorites)
+            async let saved: Void = persistence.save(["new"], to: Keys.favorites)
+            async let third: [String]? = persistence.stored(in: Keys.favorites)
+            _ = try await (first, second, saved, third)
+        }
+        let kept = try await setAside()
+        XCTAssertEqual(kept, [garbage])
+        let current: [String]? = try await persistence.stored(in: Keys.favorites)
+        XCTAssertEqual(current, ["new"])
+    }
+
+    /// A second read may still be running when the user changes what the first one loaded.
+    func testAnOverlappingReadDoesNotDropAChange() async throws {
+        var count = 0
+        var lastRead: CheckedContinuation<Void, Never>?
+        let lastStarted = expectation(description: "last read started")
+        let manager = CustomPlaylistManager(playlistLoader: {
+            count += 1
+            if count == 1 { throw CocoaError(.fileReadNoPermission) }
+            if count == 2 {
+                await withCheckedContinuation { continuation in
+                    lastRead = continuation
+                    lastStarted.fulfill()
+                }
+            }
+            return [CustomPlaylist(name: "Old")]
+        }, playlistSaver: { _ in })
+        let slow = Task { await manager.waitUntilHydrated() }
+        await fulfillment(of: [lastStarted], timeout: 5)
+        await manager.waitUntilHydrated()
+        XCTAssertNotNil(manager.createPlaylist(name: "New"))
+        lastRead?.resume()
+        await slow.value
+        XCTAssertEqual(manager.playlists.map(\.name), ["Old", "New"])
+    }
+
+    func testDeleteAllEmptiesTheListsInMemory() async throws {
+        try await persistence.save([CustomPlaylist(name: "Old")], to: Keys.customPlaylists)
+        try await persistence.save([song("Old")], to: Keys.savedSongs)
+        let playlists = CustomPlaylistManager()
+        let songs = SavedSongsManager()
+        await playlists.waitUntilHydrated()
+        await songs.waitUntilLoaded()
         NotificationCenter.default.post(name: .didDeleteAllData, object: nil)
-        await wait(for: manager.$problem) { $0 == nil }
-        _ = manager.createPlaylist(name: "New")
-        XCTAssertEqual(manager.playlists.map(\.name), ["New"])
-        await manager.waitUntilPersisted()
+        await wait(for: playlists.$playlists) { $0.isEmpty }
+        await wait(for: songs.$songs) { $0.isEmpty }
+    }
+
+    func testFailedSavesAreReported() async throws {
+        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in throw Failure() })
+        await playlists.waitUntilHydrated()
+        _ = playlists.createPlaylist(name: "New")
+        await playlists.waitUntilPersisted()
+        XCTAssertEqual(playlists.saveError?.hasPrefix("Failed to save playlists: "), true)
+
+        let songs = SavedSongsManager(saver: { _ in throw Failure() })
+        await songs.waitUntilLoaded()
+        songs.toggleSave(track: track("New"), channel: nil)
+        await songs.waitUntilPersisted()
+        XCTAssertEqual(songs.saveError?.hasPrefix("Failed to save loved songs: "), true)
     }
 
     /// The groups of playlists read late are not new: what the user hid stays hidden.
@@ -110,7 +189,7 @@ final class UnreadableFilesTests: XCTestCase {
         try await setReadable(false, Keys.savedSongs)
         let manager = SavedSongsManager()
         await manager.waitUntilLoaded()
-        let track = SXMTrack(id: "New", title: "New", artists: [], artworkURL: nil, startedAt: nil)
+        let track = track("New")
         XCTAssertFalse(manager.toggleSave(track: track, channel: nil))
         XCTAssertEqual(manager.refusedMessage, "Your loved songs " + locked)
         XCTAssertTrue(manager.songs.isEmpty)
@@ -147,6 +226,26 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertEqual(manager.favoriteGroupOrder, ["Old", "G"])
     }
 
+    /// The tap meant "add", and the file read for it already has the favorite.
+    func testAddingAFavoriteThatIsAlreadyStoredKeepsIt() async throws {
+        try await persistence.save(["c"], to: Keys.favorites)
+        try await persistence.save(["G"], to: Keys.favoriteGroups)
+        for file in [Keys.favorites, Keys.favoriteGroups] { try await setReadable(false, file) }
+        let manager = makeManager()
+        await manager.loadChannels()
+        for file in [Keys.favorites, Keys.favoriteGroups] { try await setReadable(true, file) }
+        await manager.toggleFavorite(manager.channels[0])
+        await manager.toggleGroupFavorite("G")
+        XCTAssertEqual(manager.favoriteOrder, ["c"])
+        XCTAssertEqual(manager.favoriteGroupOrder, ["G"])
+        XCTAssertTrue(manager.channels[0].isFavorite)
+
+        await manager.toggleFavorite(manager.channels[0])
+        await manager.toggleGroupFavorite("G")
+        XCTAssertTrue(manager.favoriteOrder.isEmpty)
+        XCTAssertTrue(manager.favoriteGroupOrder.isEmpty)
+    }
+
     func testHiddenGroupsOfALockedFileAreNotReplaced() async throws {
         try await persistence.save(["H"], to: Keys.enabledGroups)
         try await setReadable(false, Keys.enabledGroups)
@@ -175,6 +274,9 @@ final class UnreadableFilesTests: XCTestCase {
         )
         await viewModel.loadSettings()
         XCTAssertFalse(viewModel.hasLoadedSettings)
+        XCTAssertFalse(viewModel.needsSetup, "settings that can't be read don't mean a first start")
+        await viewModel.updateArtworkDisplayMode(.channelLogo)
+        XCTAssertEqual(AudioPlayerService.shared.artworkDisplayMode, .coverArt)
         await viewModel.updateOfflineMode(true)
         XCTAssertEqual(viewModel.refusedChange, "Your settings " + locked)
         XCTAssertFalse(viewModel.settings.offlineMode)
@@ -194,21 +296,54 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertTrue(changed.offlineMode && changed.hasCompletedSetup)
     }
 
-    /// Refusing every change would show the setup at each start, so these are set aside.
-    func testSettingsThatCannotBeDecodedAreSetAside() async throws {
-        let garbage = Data("not json".utf8)
-        try garbage.write(to: await url(settingsFile))
+    /// The retry that comes with a change works: make the change, without a message.
+    func testAChangeAfterTheUnlockIsMade() async throws {
+        var stored = AppSettings.default
+        stored.hasCompletedSetup = true
+        try await persistence.save(stored, to: settingsFile)
+        try await setReadable(false, settingsFile)
+        let viewModel = makeViewModel()
+        await viewModel.loadSettings()
+        try await setReadable(true, settingsFile)
+        await viewModel.updateOfflineMode(true)
+        XCTAssertNil(viewModel.refusedChange)
+        XCTAssertTrue(viewModel.settings.hasCompletedSetup && viewModel.settings.offlineMode)
+    }
+
+    func testASettingThatCannotBeSavedIsNotChanged() async throws {
+        let manager = makeManager()
         let viewModel = SettingsViewModel(
-            audioPlayer: .shared, providerManager: makeManager(), settingsFilename: settingsFile, automaticallyLoad: false
+            audioPlayer: .shared, providerManager: manager, settingsFilename: settingsFile, automaticallyLoad: false,
+            settingsSaver: { _, _ in throw Failure() }
         )
         await viewModel.loadSettings()
+        XCTAssertTrue(viewModel.needsSetup)
+        await viewModel.updateChannelSortOrder(.alphabetical, providerManager: manager)
+        let expected = "Your settings could not be saved on this device, so nothing was changed. Try again."
+        XCTAssertEqual(viewModel.refusedChange, expected)
+        XCTAssertEqual(viewModel.settings.channelSortOrder, .providerOrder)
+        XCTAssertEqual(manager.channelSortOrder, .providerOrder)
+    }
+
+    private func makeViewModel() -> SettingsViewModel {
+        SettingsViewModel(
+            audioPlayer: .shared, providerManager: makeManager(), settingsFilename: settingsFile, automaticallyLoad: false
+        )
+    }
+
+    /// Refusing every change would show the setup at each start.
+    func testDamagedSettingsAreCopiedAtTheNextSave() async throws {
+        let garbage = Data("not json".utf8)
+        try garbage.write(to: await url(settingsFile))
+        let viewModel = makeViewModel()
+        async let other: Void = viewModel.loadSettings()
+        await viewModel.loadSettings()
+        await other
         await viewModel.updateOfflineMode(true)
         let saved: AppSettings = try await persistence.load(from: settingsFile)
         XCTAssertTrue(saved.offlineMode)
-        let aside = await url(settingsFile + ".unreadable")
-        XCTAssertEqual(try Data(contentsOf: aside), garbage)
-        await persistence.delete(settingsFile)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: aside.path))
+        let kept = try await setAside()
+        XCTAssertEqual(kept, [garbage])
     }
 
     // MARK: - Offline audiobook progress
@@ -229,6 +364,61 @@ final class UnreadableFilesTests: XCTestCase {
         await queue.enqueue(progress("newer"))
         let reloaded = await ABSProgressSyncQueue(fileURL: file).snapshot()
         XCTAssertEqual(reloaded.count, 3)
+    }
+
+    /// The stored place is newer than the one in memory, or the other way round.
+    func testTheNewestPlaceOfABookWins() async throws {
+        for storedIsNewer in [true, false] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+            await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 500, updated: 2))
+            try setReadable(false, at: file)
+            let queue = ABSProgressSyncQueue(fileURL: file)
+            await queue.enqueue(progress("b", at: 100, updated: storedIsNewer ? 1 : 3))
+            try setReadable(true, at: file)
+            let places = await queue.snapshot()
+            XCTAssertEqual(places.map(\.currentTime), [storedIsNewer ? 500 : 100])
+        }
+    }
+
+    /// Sending what is in memory would later let the stored, older place replace it.
+    func testNothingIsSentWhileTheQueueCannotBeRead() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 100, updated: 1))
+        try setReadable(false, at: file)
+        let queue = ABSProgressSyncQueue(fileURL: file)
+        await queue.enqueue(progress("b", at: 500, updated: 2))
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
+        let host = URL(string: "https://abs.example")!
+        let auth = AudiobookshelfAuth(
+            host: host, username: "u", password: "p", providerID: "queue", session: MockURLProtocolHandler.makeSession(),
+            loadTokens: { _ in .init(accessToken: "a", refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
+        )
+        let api = AudiobookshelfAPI(host: host, auth: auth)
+        let wasSent = await queue.flush(via: api)
+        XCTAssertFalse(wasSent)
+        try setReadable(true, at: file)
+        let place = await queue.pendingPosition(forBook: "b")
+        XCTAssertEqual(place, 500)
+        MockURLProtocolHandler.reset()
+    }
+
+    func testADamagedQueueIsKeptAndDeleteAllRemovesTheQueue() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        try Data("not json".utf8).write(to: file)
+        let queue = ABSProgressSyncQueue(fileURL: file)
+        await queue.enqueue(progress("old"))
+        let kept = try await setAside()
+        XCTAssertEqual(kept, [Data("not json".utf8)])
+
+        await queue.deleteAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        await queue.enqueue(progress("new"))
+        let left = await queue.snapshot()
+        XCTAssertEqual(left.map(\.libraryItemId), ["new"])
     }
 
     // MARK: - Helpers
@@ -256,7 +446,19 @@ final class UnreadableFilesTests: XCTestCase {
     }
 
     private func song(_ id: String) -> SavedSong {
-        SavedSong(track: SXMTrack(id: id, title: id, artists: [], artworkURL: nil, startedAt: nil), channel: nil)
+        SavedSong(track: track(id), channel: nil)
+    }
+
+    private func track(_ id: String) -> SXMTrack {
+        SXMTrack(id: id, title: id, artists: [], artworkURL: nil, startedAt: nil)
+    }
+
+    /// What was kept of damaged files.
+    private func setAside() async throws -> [Data] {
+        let folder = await persistence.baseDirectoryURL()
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "unreadable" }
+            .map { try Data(contentsOf: $0) }
     }
 
     private func group(_ name: String) -> CustomPlaylistGroup {
@@ -264,8 +466,8 @@ final class UnreadableFilesTests: XCTestCase {
         return CustomPlaylistGroup(name: name, entries: [CustomPlaylistEntry(name: name, streamURL: url)])
     }
 
-    private func progress(_ id: String) -> ABSProgressUpdate {
-        ABSProgressUpdate(libraryItemId: id, currentTime: 1, duration: 2)
+    private func progress(_ id: String, at time: Double = 1, updated: Int64 = 1) -> ABSProgressUpdate {
+        ABSProgressUpdate(libraryItemId: id, currentTime: time, duration: 1000, lastUpdate: updated)
     }
 
     /// One account with one channel "c" in group "G".

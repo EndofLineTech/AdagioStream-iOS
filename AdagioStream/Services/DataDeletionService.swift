@@ -28,6 +28,8 @@ struct DataDeletionService {
         ] {
             await persistence.delete(key)
         }
+        await ABSProgressSyncQueue.shared.deleteAll()
+        await persistence.deleteSetAsideFiles()
 
         // 2b. Music details stored for downloads (artists/albums/tracks)
         try? deleteMusicDetails(in: .shared)
@@ -79,6 +81,7 @@ struct DataDeletionService {
         sxmMetadataService: SXMMetadataService
     ) {
         settingsViewModel.resetAfterDeletingAllData()
+        providerManager.resetAfterDeletingAllData()
         providerManager.setSXMGroupSelection([])
         sxmMetadataService.stopPolling()
     }

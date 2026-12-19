@@ -300,6 +300,7 @@ struct NowPlayingView: View {
         }
         .toast(audioPlayer.toast)
         .messageAlert("Loved Songs Not Changed", $refused)
+        .messageAlert("Loved Songs Not Saved", $savedSongsManager.saveError)
         // d6q.6: Up-next queue sheet
         .sheet(isPresented: $showUpNext) {
             UpNextView()

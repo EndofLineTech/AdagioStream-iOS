@@ -55,6 +55,8 @@ public actor PersistenceService {
     public static let shared = PersistenceService()
 
     private let baseDirectory: URL
+    /// Files that were read but can't be decoded. Replacing or deleting one keeps a copy.
+    private var damaged: Set<String> = []
 
     private init() {
         let appSupport = StorageLocation.applicationSupport
@@ -75,7 +77,9 @@ public actor PersistenceService {
     public func save<T: Codable>(_ value: T, to filename: String) throws {
         let url = baseDirectory.appendingPathComponent(filename)
         let data = try JSONEncoder().encode(value)
+        try keepCopyIfDamaged(filename)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        damaged.remove(filename)
     }
 
     /// JSON-decodes the file at `filename`. Throws on read or decode failure.
@@ -97,18 +101,39 @@ public actor PersistenceService {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// Nil when nothing is stored, or when the file is damaged for good: the next `save` or
+    /// `delete` keeps a copy of it. Throws when it can't be read for the moment; then it must
+    /// not be saved over.
     func stored<T: Decodable>(in filename: String) throws -> T? {
-        try Self.stored(at: baseDirectory.appendingPathComponent(filename))
+        do {
+            let value: T? = try Self.stored(at: baseDirectory.appendingPathComponent(filename))
+            damaged.remove(filename)
+            return value
+        } catch is DecodingError {
+            damaged.insert(filename)
+            return nil
+        }
     }
 
-    /// Keeps a file that can't be decoded under another name, so a new one can be saved.
-    static func setAside(_ url: URL) {
-        try? FileManager.default.removeItem(at: url.appendingPathExtension("unreadable"))
-        try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("unreadable"))
+    func isDamaged(_ filename: String) -> Bool { damaged.contains(filename) }
+
+    private func keepCopyIfDamaged(_ filename: String) throws {
+        guard damaged.contains(filename), fileExists(filename) else { return }
+        try copyDamagedFile(at: baseDirectory.appendingPathComponent(filename))
     }
 
-    func setAside(_ filename: String) {
-        Self.setAside(baseDirectory.appendingPathComponent(filename))
+    /// Keeps the damaged file at `url` under another name, until `deleteSetAsideFiles`.
+    func copyDamagedFile(at url: URL) throws {
+        let name = "\(url.lastPathComponent).\(UUID().uuidString).unreadable"
+        try FileManager.default.copyItem(at: url, to: baseDirectory.appendingPathComponent(name))
+    }
+
+    /// Only for Delete All My Data.
+    func deleteSetAsideFiles() {
+        let files = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)
+        for file in files ?? [] where file.pathExtension == "unreadable" {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// `load` without waiting for the actor, nil on any error. Safe next to a
@@ -123,12 +148,12 @@ public actor PersistenceService {
         (try? load(from: filename) as T) ?? defaultValue
     }
 
-    /// Removes the file at `filename`, and its copy from `setAside`. Idempotent — missing
+    /// Removes the file at `filename`; keeps a copy of a damaged one. Idempotent — missing
     /// file is a no-op.
     public func delete(_ filename: String) {
-        let url = baseDirectory.appendingPathComponent(filename)
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(at: url.appendingPathExtension("unreadable"))
+        guard (try? keepCopyIfDamaged(filename)) != nil else { return }
+        try? FileManager.default.removeItem(at: baseDirectory.appendingPathComponent(filename))
+        damaged.remove(filename)
     }
 
     /// True if a file exists at `filename` inside the base directory.

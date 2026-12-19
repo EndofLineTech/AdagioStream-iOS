@@ -9,20 +9,26 @@ public final class SavedSongsManager: ObservableObject {
 
     /// Set while `songs` is empty because the stored ones can't be used.
     @Published public private(set) var problem: StoredDataProblem?
+    @Published var saveError: String?
     /// Why `toggleSave` was refused.
     var refusedMessage: String? { problem?.message(for: "loved songs") }
     private var firstLoad: Task<Void, Never>?
     /// The stored songs are in memory, so saving can't lose any.
     private var isLoaded = false
     private var rereads = Set<AnyCancellable>()
+    private let saver: @MainActor ([SavedSong]) async throws -> Void
+    private var lastSave: Task<Void, Never>?
 
-    init() {
+    init(saver: @escaping @MainActor ([SavedSong]) async throws -> Void = {
+        try await PersistenceService.shared.save($0, to: Constants.StorageKeys.savedSongs)
+    }) {
+        self.saver = saver
         firstLoad = Task { [weak self] in await self?.loadSongs() }
         NotificationCenter.storedDataMayBeReadable
             .sink { [weak self] _ in Task { @MainActor in await self?.waitUntilLoaded() } }
             .store(in: &rereads)
         NotificationCenter.default.publisher(for: .didDeleteAllData)
-            .sink { [weak self] _ in Task { @MainActor in await self?.loadSongs() } }
+            .sink { [weak self] _ in Task { @MainActor in self?.show([]) } }
             .store(in: &rereads)
     }
 
@@ -69,18 +75,30 @@ public final class SavedSongsManager: ObservableObject {
     private func loadSongs() async {
         do {
             let stored: [SavedSong]? = try await PersistenceService.shared.stored(in: Constants.StorageKeys.savedSongs)
-            isLoaded = true
-            problem = nil
-            songs = stored ?? []
+            // Another read was faster: what it loaded may have been changed since.
+            if !isLoaded { show(stored ?? []) }
         } catch {
-            problem = StoredDataProblem(error)
+            if !isLoaded { problem = StoredDataProblem(error) }
         }
     }
 
+    private func show(_ stored: [SavedSong]) {
+        isLoaded = true
+        problem = nil
+        songs = stored
+    }
+
+    func waitUntilPersisted() async { await lastSave?.value }
+
     private func persist() {
         guard isLoaded else { return }
-        Task {
-            try? await PersistenceService.shared.save(songs, to: Constants.StorageKeys.savedSongs)
+        lastSave = Task { [songs, lastSave] in
+            await lastSave?.value
+            do {
+                try await saver(songs)
+            } catch {
+                saveError = "Failed to save loved songs: \(error.localizedDescription)"
+            }
         }
     }
 }

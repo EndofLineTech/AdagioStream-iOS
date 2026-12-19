@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var audioPlayer: AudioPlayerService
     @EnvironmentObject var providerManager: ProviderManager
     @EnvironmentObject var settingsViewModel: SettingsViewModel
+    @EnvironmentObject var playlistManager: CustomPlaylistManager
     @EnvironmentObject var sxmService: SXMMetadataService
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
@@ -73,6 +74,7 @@ struct ContentView: View {
             showingSetup = true
         }
         .messageAlert("Nothing Changed", $providerManager.refusedChange)
+        .messageAlert("Playlists Not Saved", $playlistManager.saveError)
         .messageAlert("Settings Not Changed", $settingsViewModel.refusedChange)
         .alert("We Reorganized", isPresented: $showingTabReorgTip) {
             Button("Got It") {
@@ -197,11 +199,9 @@ struct ContentView: View {
         withAnimation(.easeOut(duration: 0.8)) {
             splashOpacity = 0
         }
-        // Settings that can't be read don't mean a first start.
-        guard settingsViewModel.hasLoadedSettings else { return }
-        if !settingsViewModel.settings.hasCompletedSetup {
+        if settingsViewModel.needsSetup {
             showingSetup = true
-        } else if !settingsViewModel.settings.hasSeenTabReorgTip {
+        } else if settingsViewModel.hasLoadedSettings, !settingsViewModel.settings.hasSeenTabReorgTip {
             showingTabReorgTip = true
         }
     }

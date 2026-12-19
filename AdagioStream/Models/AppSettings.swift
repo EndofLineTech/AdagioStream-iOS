@@ -243,7 +243,7 @@ public enum ESPNLivePollInterval: Int, Codable, CaseIterable {
 /// User-configurable app settings. Persisted under
 /// `Constants.StorageKeys.settings`. Tolerant decoder so older on-disk
 /// data still loads even after fields are added.
-public struct AppSettings: Codable {
+public struct AppSettings: Codable, Equatable {
     public var bufferDuration: TimeInterval
     public var appearanceMode: AppearanceMode
     public var textSizeMode: TextSizeMode

@@ -27,6 +27,7 @@ struct SavedSongsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { EditButton() }
             .environment(\.editMode, $editMode)
+            .messageAlert("Loved Songs Not Saved", $savedSongsManager.saveError)
         }
     }
 }

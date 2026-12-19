@@ -5,11 +5,12 @@ import Foundation
 public final class CustomPlaylistManager: ObservableObject {
     public static let shared = CustomPlaylistManager()
     typealias PlaylistLoader = @MainActor () async throws -> [CustomPlaylist]
-    typealias PlaylistSaver = @MainActor ([CustomPlaylist]) async -> Void
+    typealias PlaylistSaver = @MainActor ([CustomPlaylist]) async throws -> Void
 
     @Published public private(set) var playlists: [CustomPlaylist] = []
     /// Set while `playlists` is empty because the stored ones can't be used.
     @Published public private(set) var problem: StoredDataProblem?
+    @Published var saveError: String?
     /// Why `createPlaylist` was refused.
     var refusedMessage: String? { problem?.message(for: "playlists") }
 
@@ -26,7 +27,7 @@ public final class CustomPlaylistManager: ObservableObject {
             try await PersistenceService.shared.stored(in: Constants.StorageKeys.customPlaylists) ?? []
         }
         self.playlistSaver = playlistSaver ?? { playlists in
-            try? await PersistenceService.shared.save(playlists, to: Constants.StorageKeys.customPlaylists)
+            try await PersistenceService.shared.save(playlists, to: Constants.StorageKeys.customPlaylists)
         }
         hydrationTask = Task { @MainActor [weak self] in
             await self?.loadPlaylists()
@@ -35,7 +36,7 @@ public final class CustomPlaylistManager: ObservableObject {
             .sink { [weak self] _ in Task { @MainActor in await self?.waitUntilHydrated() } }
             .store(in: &rereads)
         NotificationCenter.default.publisher(for: .didDeleteAllData)
-            .sink { [weak self] _ in Task { @MainActor in await self?.loadPlaylists() } }
+            .sink { [weak self] _ in Task { @MainActor in self?.show([]) } }
             .store(in: &rereads)
     }
 
@@ -142,12 +143,17 @@ public final class CustomPlaylistManager: ObservableObject {
     private func loadPlaylists() async {
         do {
             let stored = try await playlistLoader()
-            isLoaded = true
-            problem = nil
-            playlists = stored
+            // Another read was faster: what it loaded may have been changed since.
+            if !isLoaded { show(stored) }
         } catch {
-            problem = StoredDataProblem(error)
+            if !isLoaded { problem = StoredDataProblem(error) }
         }
+    }
+
+    private func show(_ stored: [CustomPlaylist]) {
+        isLoaded = true
+        problem = nil
+        playlists = stored
     }
 
     /// Also reads again what could not be read before.
@@ -164,9 +170,13 @@ public final class CustomPlaylistManager: ObservableObject {
         guard isLoaded else { return }
         let playlists = playlists
         let precedingTask = persistenceTask
-        persistenceTask = Task { @MainActor [playlistSaver] in
+        persistenceTask = Task { @MainActor [weak self, playlistSaver] in
             await precedingTask?.value
-            await playlistSaver(playlists)
+            do {
+                try await playlistSaver(playlists)
+            } catch {
+                self?.saveError = "Failed to save playlists: \(error.localizedDescription)"
+            }
         }
     }
 }
