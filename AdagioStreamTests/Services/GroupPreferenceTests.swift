@@ -721,6 +721,21 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(saved, ["Two", "Three"])
     }
 
+    // MARK: - CarPlay search (beads_mobilemusic-4ie2)
+
+    /// `visibleChannels`, which the car searches, has the custom entries once and no hidden group.
+    func testCarSearchFindsCustomEntriesButNoHiddenGroups() async throws {
+        let stored = [Self.makePlaylist(["Rock mine", "Rock hidden"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager(["A": ["Rock", "Rock two"]], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("Rock two")
+        await manager.toggleGroupEnabled("Rock hidden")
+        let found: [Channel] = CarPlayChannelSearch.results(for: "ROCK", in: manager.visibleChannels, limit: 10)
+        XCTAssertEqual(found.map(\.group), ["Rock", "Rock mine"])
+    }
+
     // MARK: - Exact copies in Favorites (beads_mobilemusic-m4bn)
 
     func testRemovingAFavoriteRemovesItsExactCopiesToo() async throws {

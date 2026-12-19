@@ -51,7 +51,8 @@ this behaves in a real car.
   recommended default, pending an answer to Q2 (parity-t68.23). Android also
   searches hidden groups today.
 - Each result shows the channel name, its current subtitle and its logo, like
-  the existing channel rows.
+  the existing channel rows. Only the first 12 results show a logo. A logo that
+  takes longer than 0.3 s to load appears after the next keystroke.
 - Choosing a result tunes it and opens Now Playing, through the existing
   `playChannelAndShowNowPlaying` (`:1138`). Next and previous move through the
   **channel's own group**, not the results.
