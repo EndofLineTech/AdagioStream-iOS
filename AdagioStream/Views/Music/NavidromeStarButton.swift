@@ -45,7 +45,7 @@ struct NavidromeStarButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(starred ? "Saved" : "Not saved")
+        .accessibilityValue(starred ? "Starred" : "Not starred")
     }
 }
 
@@ -73,15 +73,15 @@ struct NavidromeStarIndicator: View {
 
 // MARK: - Preview
 
-#Preview("Save states") {
+#Preview("Star states") {
     HStack(spacing: 20) {
-        NavidromeStarButton(starred: false, accessibilityLabel: "Save track") {}
-        NavidromeStarButton(starred: true, accessibilityLabel: "Remove track from Saved") {}
+        NavidromeStarButton(starred: false, accessibilityLabel: "Star track") {}
+        NavidromeStarButton(starred: true, accessibilityLabel: "Unstar track") {}
     }
     .padding()
 }
 
-#Preview("Save indicator") {
+#Preview("Star indicator") {
     HStack(spacing: 12) {
         NavidromeStarIndicator(starred: false)
         NavidromeStarIndicator(starred: true)

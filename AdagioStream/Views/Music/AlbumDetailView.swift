@@ -40,7 +40,7 @@ struct AlbumDetailView: View {
                 )
             }
             .alert(
-                "Save Error",
+                "Star Error",
                 isPresented: Binding(
                     get: { viewModel.starError != nil },
                     set: { if !$0 { viewModel.clearStarError() } }
@@ -114,7 +114,7 @@ struct AlbumDetailView: View {
             HStack(spacing: 16) {
                 NavidromeStarButton(
                     starred: viewModel.selectedAlbumStarState?.starred ?? false,
-                    accessibilityLabel: "Save \(album.title)"
+                    accessibilityLabel: "Star \(album.title)"
                 ) {
                     Task { await viewModel.toggleStar(id: album.id) }
                 }
@@ -203,7 +203,7 @@ struct AlbumDetailView: View {
         }
     }
 
-    /// Save (star) toggle used in both the swipe action and the long-press menu
+    /// Star toggle used in both the swipe action and the long-press menu
     /// (bug sbx — moved off the row to free title width).
     @ViewBuilder
     private func loveButton(for track: Track) -> some View {
@@ -211,11 +211,11 @@ struct AlbumDetailView: View {
         Button {
             Task { await viewModel.toggleStar(id: track.id) }
         } label: {
-            Label(starred ? "Remove from Saved" : "Save",
+            Label(starred ? "Unstar" : "Star",
                   systemImage: starred ? "heart.slash" : "heart")
         }
         .tint(.pink)
-        .accessibilityLabel(starred ? "Remove \(track.title) from Saved" : "Save \(track.title)")
+        .accessibilityLabel(starred ? "Unstar \(track.title)" : "Star \(track.title)")
     }
 
     /// Download affordance for the swipe action — mirrors `downloadContextMenuItem`
