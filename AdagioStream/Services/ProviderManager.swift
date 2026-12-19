@@ -335,8 +335,9 @@ public final class ProviderManager: ObservableObject {
         let newGroups = ownGroups.subtracting(knownGroups)
 
         if !newGroups.isEmpty {
-            if enableAllGroups {
-                // First-time setup: keep all groups enabled
+            if enableAllGroups || (savedEnabledGroups == nil && knownGroups.isEmpty) {
+                // First-time setup, or no groups before this account (as on Android):
+                // hiding the new ones would hide everything. Keep all groups enabled.
                 savedEnabledGroups = nil
                 await saveEnabledGroups()
                 applyGroupFilter()
@@ -1202,6 +1203,11 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// Stored instead of an empty list when the user hides every group. An empty list
+    /// can't say that: older builds wrote it by mistake. They read this as a group that
+    /// doesn't exist. The NUL keeps it apart from real group names.
+    nonisolated static let allGroupsHiddenMarker = "\u{0}all-groups-hidden"
+
     /// Set when the stored hidden-groups file exists but could not be read. The
     /// file is then left alone until the user changes a group, so that a read
     /// error (or a launch with the data not yet readable) cannot cost them their choices.
@@ -1220,7 +1226,8 @@ public final class ProviderManager: ObservableObject {
         guard !enabledGroupsFileUnreadable else { return }
         do {
             if let enabled = savedEnabledGroups {
-                try await persistence.save(Array(enabled), to: Constants.StorageKeys.enabledGroups)
+                let stored = enabled.isEmpty ? [Self.allGroupsHiddenMarker] : Array(enabled)
+                try await persistence.save(stored, to: Constants.StorageKeys.enabledGroups)
             } else {
                 await persistence.delete(Constants.StorageKeys.enabledGroups)
             }
@@ -1240,12 +1247,12 @@ public final class ProviderManager: ObservableObject {
             enabledGroupsFileUnreadable = true
             return nil
         }
-        // A file that decodes to an empty list can't be a real choice: drop it (all enabled).
+        // Not a choice the user made (see allGroupsHiddenMarker): drop it (all enabled).
         guard !arr.isEmpty else {
             await persistence.delete(Constants.StorageKeys.enabledGroups)
             return nil
         }
-        return Set(arr)
+        return Set(arr).subtracting([Self.allGroupsHiddenMarker])
     }
 
     private func saveFavoriteGroupOrder() async {

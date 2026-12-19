@@ -92,7 +92,7 @@ public struct DataExportService {
             savedSongs: savedSongs,
             customPlaylists: customPlaylists,
             favoriteGroups: favoriteGroups,
-            enabledGroups: enabledGroups.map(Array.init),
+            enabledGroups: enabledGroups.map { Array($0.subtracting([ProviderManager.allGroupsHiddenMarker])) },
             settings: settings
         )
     }

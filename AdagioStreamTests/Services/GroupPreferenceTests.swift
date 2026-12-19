@@ -171,6 +171,26 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.newProviderInfo?.groupCount, 1)
     }
 
+    /// Nobody asked to hide anything, so this must not be stored as "all hidden".
+    func testAddingTheFirstAccountShowsItsGroups() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let added = manager.providers.removeLast()
+        await manager.addProvider(added)
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+    }
+
+    func testAddingAnAccountAfterDisableAllKeepsEverythingHidden() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.addProvider(added)
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, [])
+    }
+
     /// The account now points at a service that has none of the saved group names.
     func testEditingAnAccountToANewServiceKeepsSavedNamesAndReportsAllHidden() async throws {
         try await persistence.save(["A1", "A2"], to: enabledFile)
@@ -252,6 +272,50 @@ final class GroupPreferenceTests: XCTestCase {
         }
     }
 
+    // MARK: - Every group hidden (beads_mobilemusic-m4bn)
+
+    func testDisableAllSurvivesARefreshAndARelaunch() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, [])
+        XCTAssertTrue(manager.channels.isEmpty)
+
+        let relaunched = makeManager(["A": ["A1", "A2"]])
+        await relaunched.loadPersistedSettings()
+        await relaunched.loadChannels()
+        XCTAssertTrue(relaunched.channels.isEmpty)
+        XCTAssertEqual(relaunched.enabledGroups, [], "the stored marker is never a group")
+    }
+
+    func testHidingTheLastVisibleGroupSurvivesARefresh() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A1")
+        await manager.loadChannels()
+        XCTAssertFalse(manager.isGroupEnabled("A1"))
+    }
+
+    func testShowingAGroupAfterDisableAllStoresOnlyThatGroup() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A1")
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+    }
+
+    /// An older build that shows one group again keeps the marker next to it.
+    func testMarkerLeftByAnOlderBuildIsIgnored() async throws {
+        try await persistence.save([ProviderManager.allGroupsHiddenMarker, "A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        XCTAssertEqual(manager.enabledGroups, ["A1"])
+    }
+
+    /// Older builds left an empty list behind by mistake, so it still means "all shown".
     func testEnabledFileWithAnEmptyListIsRemoved() async throws {
         try await persistence.save([String](), to: enabledFile)
         let manager = makeManager(["A": ["A1"]])
