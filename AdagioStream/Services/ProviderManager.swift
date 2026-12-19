@@ -12,6 +12,16 @@ public struct NewProviderInfo: Identifiable {
     public let channelCount: Int
 }
 
+/// Where the account list is stored: the Keychain, or a stand-in in tests.
+struct ProviderStore {
+    var read: @MainActor () async throws -> Data? = {
+        try KeychainService.read(for: Constants.StorageKeys.providers)
+    }
+    var save: @MainActor (Data) throws -> Void = {
+        try KeychainService.save($0, for: Constants.StorageKeys.providers)
+    }
+}
+
 /// App-wide provider + channel state. Owns the persisted provider list
 /// (Keychain), channel materialization from each provider, EPG merge,
 /// favorite + group preferences, and downstream metadata service hooks.
@@ -99,6 +109,11 @@ public final class ProviderManager: ObservableObject {
     private let persistence = PersistenceService.shared
     private let settingsFilename: String
     private let customPlaylistManager: CustomPlaylistManager
+    private let store: ProviderStore
+    /// Reads the settings and the stored accounts at launch; see `canChangeProviders`.
+    private var startup: Task<Void, Never>?
+    /// The stored accounts could not be read, so `providers` must not be saved over them.
+    private var storedProvidersUnreadable = false
 
     /// Test seam: overrides the Subsonic ping logic so unit tests can inject
     /// a mock validator without constructing a real NavidromeAPI.
@@ -133,8 +148,10 @@ public final class ProviderManager: ObservableObject {
     init(
         automaticallyLoad: Bool,
         settingsFilename: String = Constants.StorageKeys.settings,
-        customPlaylistManager: CustomPlaylistManager
+        customPlaylistManager: CustomPlaylistManager,
+        store: ProviderStore = ProviderStore()
     ) {
+        self.store = store
         self.settingsFilename = settingsFilename
         self.customPlaylistManager = customPlaylistManager
         // Migrate legacy Keychain items to iCloud-syncable attributes
@@ -155,9 +172,13 @@ public final class ProviderManager: ObservableObject {
             .store(in: &cancellables)
 
         if automaticallyLoad {
-            Task {
+            let startup = Task {
                 await loadPersistedSettings()
                 await loadProviders()
+            }
+            self.startup = startup
+            Task {
+                await startup.value
                 if !providers.isEmpty {
                     await loadChannels()
                 } else {
@@ -201,8 +222,15 @@ public final class ProviderManager: ObservableObject {
     public func loadProviders() async {
         defer { didHydrateProviders = true }
         // Try Keychain first
-        if let data = KeychainService.load(for: Constants.StorageKeys.providers),
-           let decoded = try? JSONDecoder().decode([Provider].self, from: data) {
+        let data: Data?
+        do {
+            data = try await store.read()
+            storedProvidersUnreadable = false
+        } catch {
+            storedProvidersUnreadable = true
+            return
+        }
+        if let data, let decoded = try? JSONDecoder().decode([Provider].self, from: data) {
             providers = decoded
             return
         }
@@ -212,10 +240,20 @@ public final class ProviderManager: ObservableObject {
             from: Constants.StorageKeys.providers, default: []
         )
         providers = fileProviders
-        if !fileProviders.isEmpty {
-            await saveProviders()
+        if !fileProviders.isEmpty, saveProviders() {
             await persistence.delete(Constants.StorageKeys.providers)
         }
+    }
+
+    /// Call before changing `providers`. The launch read replaces the whole list when it ends,
+    /// and a change saved before that would replace the stored accounts, so wait for it. False,
+    /// with `error` set, while the stored accounts can't be read (a locked Keychain).
+    private func canChangeProviders() async -> Bool {
+        await startup?.value
+        if storedProvidersUnreadable { await loadProviders() }
+        guard storedProvidersUnreadable else { return true }
+        error = "Your saved accounts can't be read right now. Unlock the device and try again."
+        return false
     }
 
     /// Validates a candidate provider's credentials/connectivity before it is
@@ -334,6 +372,7 @@ public final class ProviderManager: ObservableObject {
     public func addProvider(
         _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
     ) async {
+        guard await canChangeProviders() else { return }
         // Pre-validate the candidate provider before touching the persisted
         // provider list.
         error = nil
@@ -357,7 +396,7 @@ public final class ProviderManager: ObservableObject {
             .union(favoriteGroupOrder)
 
         providers.append(provider)
-        await saveProviders()
+        saveProviders()
         await loadChannels()
 
         // Disable groups that are new from this provider (unless enableAllGroups is set)
@@ -411,9 +450,10 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func deleteProvider(_ provider: Provider) async {
+        guard await canChangeProviders() else { return }
         providers.removeAll { $0.id == provider.id }
         removeEPG(for: provider.id)
-        await saveProviders()
+        saveProviders()
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
@@ -425,9 +465,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func updateProvider(_ provider: Provider, ssoTokens: AudiobookshelfAuth.Tokens? = nil) async {
-        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else {
-            return
-        }
+        guard await canChangeProviders(), providers.contains(where: { $0.id == provider.id }) else { return }
 
         // Pre-validate, same pattern as addProvider: if the updated
         // credentials fail validation, leave the prior good config untouched
@@ -443,17 +481,20 @@ public final class ProviderManager: ObservableObject {
         guard !Task.isCancelled else { return }
 
         guard await storeTokens(of: auth) else { return }
+        // Looked up only now: the list can change during the check.
+        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else { return }
         // Changed details mean a different guide: drop the old one, keep it otherwise.
         if providers[index].type != provider.type { removeEPG(for: provider.id) }
         providers[index] = provider
-        await saveProviders()
+        saveProviders()
         await loadChannels()
     }
 
     public func toggleProviderEnabled(_ provider: Provider) async {
+        guard await canChangeProviders() else { return }
         if let index = providers.firstIndex(where: { $0.id == provider.id }) {
             providers[index].isEnabled.toggle()
-            await saveProviders()
+            saveProviders()
             await loadChannels()
         }
     }
@@ -504,12 +545,15 @@ public final class ProviderManager: ObservableObject {
         return nil
     }
 
-    private func saveProviders() async {
+    @discardableResult
+    private func saveProviders() -> Bool {
         do {
             let data = try JSONEncoder().encode(providers)
-            try KeychainService.save(data, for: Constants.StorageKeys.providers)
+            try store.save(data)
+            return true
         } catch {
             self.error = "Failed to save providers: \(error.localizedDescription)"
+            return false
         }
     }
 

@@ -179,7 +179,7 @@ final class ProviderManagerTests: XCTestCase {
 
     @MainActor
     func testAddSubsonicProviderSucceedsPersistsProvider() async {
-        let manager = ProviderManager()
+        let manager = ProviderManager(automaticallyLoad: false)
         // Inject a ping validator that always succeeds.
         manager.subsonicPingValidator = { _, _, _ in /* success */ }
 
@@ -203,7 +203,7 @@ final class ProviderManagerTests: XCTestCase {
 
     @MainActor
     func testAddSubsonicProviderPingFailureDoesNotPersist() async {
-        let manager = ProviderManager()
+        let manager = ProviderManager(automaticallyLoad: false)
         // Inject a ping validator that always fails with an auth error.
         manager.subsonicPingValidator = { _, _, _ in
             throw NavidromeAPI.APIError.authenticationFailed
@@ -245,7 +245,7 @@ final class ProviderManagerTests: XCTestCase {
 
     @MainActor
     func testAddProviderInCancelledTaskLeavesProvidersEmpty() async {
-        let manager = ProviderManager()
+        let manager = ProviderManager(automaticallyLoad: false)
         manager.subsonicPingValidator = { _, _, _ in /* success */ }
 
         let provider = Provider(
