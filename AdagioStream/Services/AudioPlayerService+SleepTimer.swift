@@ -18,7 +18,10 @@ extension AudioPlayerService {
     internal func makeSleepTimer() -> SleepTimerRunner {
         SleepTimerRunner(player: .init(
             heard: { [unowned self] in soundHeard },
-            bookPosition: { [unowned self] in sleepBookPosition },
+            bookPosition: { [unowned self] in
+                settleAudiobookTarget()  // in the background the player is looked at every 10 s
+                return sleepBookPosition
+            },
             systemVolume: {
                 let session = AVAudioSession.sharedInstance()
                 return (session.currentRoute.outputs.first?.uid ?? "", session.outputVolume)
@@ -94,7 +97,8 @@ extension AudioPlayerService {
 
     private func holdForSleep(at position: Double, end: Double?) {
         guard let source = playbackSource else { return }
-        let atEnd = end.map { position >= $0 - SleepTimer.endTolerance } ?? false
+        // Further past the end, another file is being opened there.
+        let atEnd = end.map { abs(position - $0) <= SleepTimer.endTolerance } ?? false
         sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: position, atEnd: atEnd)
         if let session = audiobookSession {
             if atEnd {

@@ -25,8 +25,9 @@ enum AudiobookSessionKind: Equatable {
 /// Mutable session state for one playing audiobook (or podcast episode).
 final class AudiobookSession {
     let book: Audiobook
-    let sessionID: String
-    let timeline: AudiobookTimeline
+    /// Changes, with the timeline, when the server's session has expired.
+    var sessionID: String
+    var timeline: AudiobookTimeline
     let api: AudiobookshelfAPI
     /// book vs. podcast-episode (E2 / 72i.1) — drives end-of-media chaining and
     /// progress keying without a parallel session type.
@@ -649,11 +650,12 @@ extension AudioPlayerService {
     /// Lets go of the target once the player is there. If it isn't after 3 s of
     /// sound, more than was queued before the seek, the seek has failed, and
     /// what is heard is the place.
-    private func settleAudiobookTarget() {
+    internal func settleAudiobookTarget() {
         guard let target = audiobookTarget, let armedAt = target.armedAt, pendingAudiobookSeekMs == nil,
               let session = audiobookSession else { return }
         let heard = soundHeard - armedAt
-        let isThere = abs(playerGlobalTime(in: session) - target.position) < 1.5
+        let ahead = playerGlobalTime(in: session) - target.position
+        let isThere = ahead > -1.5 && ahead < heard * Double(AudioPlayerService.playbackRate) + 1.5
         if heard > 3 || (isThere && heard > 0.2) { audiobookTarget = nil }
     }
 
@@ -686,24 +688,29 @@ extension AudioPlayerService {
         guard let session = audiobookSession, !session.hasFileEnded else { return }
         session.hasFileEnded = true
         isMovingOn = true
+        // The player's last time is a second or more early, and the target may
+        // not be settled. Much earlier, the connection was lost: keep that place.
+        let end = session.currentFile.endOffset
+        if end - max(playerGlobalTime(in: session), audiobookTarget?.position ?? 0) < 10 { audiobookTarget = .init(position: end) }
         // Report the file/episode boundary as progress before chaining.
         syncAudiobookProgress(force: true)
 
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api
-            // Auto-delete (E4 / 6b5.4): episode-only, checked here where "this
-            // episode just finished" is unambiguous — never touches books.
-            if AudioPlayerService.shouldAutoDeleteEpisode(
-                finished: true,
-                settingOn: settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
-            ) {
-                DownloadManager.shared.deleteEpisodeDownload(showID: context.libraryItemId, episodeID: episodeId)
-            }
             let behavior = settingsViewModel?.settings.podcastEpisodeEndBehavior ?? .nextUnplayed
             let generation = playbackGeneration
             Task { @MainActor in
                 let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api)
                 guard self.playbackGeneration == generation else { return }
+                // Auto-delete (E4 / 6b5.4): episode-only, checked here where "this
+                // episode just finished" is unambiguous — never touches books.
+                // Not before the guard: paused, the episode stays loaded.
+                if AudioPlayerService.shouldAutoDeleteEpisode(
+                    finished: true,
+                    settingOn: self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
+                ) {
+                    DownloadManager.shared.deleteEpisodeDownload(showID: context.libraryItemId, episodeID: episodeId)
+                }
                 if let next {
                     self.log.log("podcast: episode \(episodeId) ended — auto-playing next episode \(next.id)", category: .player)
                     self.playPodcastEpisode(next, via: api, context: context)
@@ -867,6 +874,7 @@ extension AudioPlayerService {
     /// position so playback continues syncing.
     internal func syncAudiobookProgress(force: Bool = false) {
         guard let session = audiobookSession else { return }
+        settleAudiobookTarget()
         let global = audiobookCurrentGlobalTime
         let listened = AudioPlayerService.timeListened(sinceLastSynced: session.lastSyncedGlobalTime, currentGlobal: global)
         let duration = session.timeline.totalDuration
@@ -917,7 +925,7 @@ extension AudioPlayerService {
                     self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
                     // Only reopen if we're still playing this same book.
                     if self.audiobookSession?.sessionID == sessionID {
-                        self.reopenAudiobookSession(book: book, api: api, atGlobal: global, kind: kind)
+                        self.reopenAudiobookSession(session)
                     }
                 }
             } catch {
@@ -927,37 +935,26 @@ extension AudioPlayerService {
         _ = force // force only affects whether the caller bypassed the tick throttle
     }
 
-    /// Reopens a fresh `/play` session (after a 404) keeping the current
-    /// position, without tearing down VLC if the current file still matches.
-    /// `kind` is threaded through so a podcast episode reopens via the
-    /// episode-scoped path (72i.1) and keeps its show context for auto-play.
-    private func reopenAudiobookSession(book: Audiobook, api: AudiobookshelfAPI, atGlobal global: Double, kind: AudiobookSessionKind) {
-        let episodeID: String? = { if case .podcast(let episodeId, _) = kind { return episodeId }; return nil }()
+    /// Opens a fresh `/play` session for `session` after a 404. Only its id and
+    /// file URLs change: by the time the reply is there, the next file may be
+    /// playing, or the item may have ended. Another book's session is left alone.
+    private func reopenAudiobookSession(_ session: AudiobookSession) {
+        let episodeID: String? = { if case .podcast(let episodeId, _) = session.kind { return episodeId }; return nil }()
         // The reopen's item id must be the SHOW / library-item id, not the
         // episode id: for a podcast `book.id` is the episode id and the show id
         // is `book.libraryItemId` (matches the initial open's `context.libraryItemId`).
         // For a book `libraryItemId == id`, so books reopen unchanged.
-        let itemID = book.libraryItemId
-        let expired = audiobookSession
+        let itemID = session.book.libraryItemId
+        let expired = session.sessionID
         Task { @MainActor in
-            guard let fresh = try? await api.openPlaybackSession(itemID: itemID, episodeID: episodeID, deviceID: AudioPlayerService.absDeviceID) else { return }
-            guard self.audiobookSession === expired else {
-                await api.closeSession(sessionID: fresh.id)
+            guard let fresh = try? await session.api.openPlaybackSession(itemID: itemID, episodeID: episodeID, deviceID: AudioPlayerService.absDeviceID) else { return }
+            let timeline = AudiobookTimeline(session: fresh, bookId: itemID)
+            guard self.audiobookSession === session, session.sessionID == expired, !timeline.files.isEmpty else {
+                await session.api.closeSession(sessionID: fresh.id)
                 return
             }
-            let timeline = AudiobookTimeline(session: fresh, bookId: itemID)
-            guard let located = timeline.locate(global: global) else { return }
-            let abs = AudiobookSession(
-                book: book, sessionID: fresh.id, timeline: timeline, api: api,
-                startFile: located.file, startGlobalTime: global, kind: kind
-            )
-            // A hold at the end of the last file is at the start of this one.
-            let isSameFile = abs.currentFile.index == expired?.currentFile.index
-            abs.hasFileEnded = isSameFile && expired?.hasFileEnded == true
-            if !isSameFile { self.sleepHold?.atEnd = false }
-            self.audiobookSession = abs
-            // VLC keeps playing the same file if it matches; only the session id
-            // changes for future syncs.
+            session.sessionID = fresh.id
+            session.timeline = timeline
         }
     }
 
@@ -966,6 +963,7 @@ extension AudioPlayerService {
     /// Pauses an audiobook: keeps the session, flushes a progress sync.
     internal func pauseAudiobook() {
         syncAudiobookProgress(force: true)
+        if let session = audiobookSession { audiobookGlobalTime = session.lastSyncedGlobalTime }  // where Play goes on
     }
 
     /// Stops an audiobook, closing the server session (releases transcode

@@ -143,7 +143,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// progress sync, and the current file being fed to VLC. The player reuses
     /// the same VLC primitives (retirePlayer, amem bridge, state timer, .ended
     /// chaining) as radio and library tracks.
-    internal var audiobookSession: AudiobookSession?
+    internal var audiobookSession: AudiobookSession? {
+        didSet {
+            // The last one's place and end aren't the new one's.
+            guard audiobookSession !== oldValue else { return }
+            sleepHold = nil
+            hasPlayerEnded = false
+        }
+    }
 
     /// Pending initial per-file seek (f0d). VLCKit ignores a seek issued before
     /// the media is opened, and has no "ready to seek" callback, so the seek is
