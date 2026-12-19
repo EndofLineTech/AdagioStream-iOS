@@ -366,23 +366,22 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
-    /// Saves the account entered in first-run setup and returns its ID. `addedID` is what
-    /// the previous save in this setup returned: if that account was stored, it is updated
-    /// instead of added again. Same rule as Android's `SetupViewModel`.
-    func saveSetupProvider(name: String, type: Provider.ProviderType, addedID: UUID?) async -> UUID {
-        guard let existing = providers.first(where: { $0.id == addedID }) else {
-            let provider = Provider(name: name, type: type)
-            await addProvider(provider, enableAllGroups: true)
-            return provider.id
+    /// Saves the account entered in a form. An account can be stored while the form still
+    /// shows an error (a guide or another account that doesn't load), so saving again
+    /// updates it instead of adding it twice. The form keeps one ID for all its tries.
+    /// `enableAllGroups` is for first-run setup; same rule as Android's `SetupViewModel`.
+    func saveNewProvider(_ provider: Provider, enableAllGroups: Bool = false) async {
+        guard let stored = providers.first(where: { $0.id == provider.id }) else {
+            return await addProvider(provider, enableAllGroups: enableAllGroups)
         }
-        var provider = existing
-        provider.name = name
-        provider.type = type
-        await updateProvider(provider)
-        // Another address or login starts with every group on, like the first save.
-        let saved = providers.first { $0.id == existing.id }
-        if existing.type != type, saved?.type == type { await setAllGroupsEnabled(true) }
-        return existing.id
+        var updated = provider
+        updated.isEnabled = stored.isEnabled
+        await updateProvider(updated)
+        // In setup, another address or login starts with every group on, like the first save.
+        let saved = providers.first { $0.id == provider.id }
+        if enableAllGroups, stored.type != provider.type, saved?.type == provider.type {
+            await setAllGroupsEnabled(true)
+        }
     }
 
     public func deleteProvider(_ provider: Provider) async {
