@@ -315,6 +315,10 @@ extension AudioPlayerService {
         } else {
             clampedSeconds = max(0, seconds)
         }
+        if !isActiveSession, let source = playbackSource {
+            // Paused: the player is gone, so the next play has to start there.
+            sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: clampedSeconds, atEnd: false)
+        }
         let ms = Int32(exactly: (clampedSeconds * 1000).rounded()) ?? Int32(max(0, clampedSeconds * 1000))
         mediaPlayer.time = VLCTime(int: ms)
         // Force immediate now-playing flush so scrubber doesn't lag.

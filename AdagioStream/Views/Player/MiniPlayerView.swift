@@ -151,6 +151,7 @@ struct MiniPlayerView: View {
                     }
 
                     Spacer()
+                    SleepTimerGlyph(runner: audioPlayer.sleepTimer)
                 }
                 .contentShape(Rectangle())
             }
@@ -232,22 +233,25 @@ struct MiniPlayerView: View {
 }
 
 extension View {
-    /// "Back to live" toast (time-shift spec §7). AudioPlayerService shows it for
-    /// 3 s and posts the VoiceOver announcement, so the view itself is hidden.
-    func backToLiveToast(isPresented: Bool) -> some View {
+    /// A toast (time-shift spec §7, sleep timer spec §7). AudioPlayerService
+    /// sets it for 3 s and posts the VoiceOver announcement, so the view itself
+    /// is hidden.
+    func toast(_ message: String?) -> some View {
         overlay(alignment: .top) {
-            if isPresented {
-                Text("Back to live")
+            if let message {
+                Text(message)
                     .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.horizontal)
                     .padding(.top, 56)
                     .transition(.opacity)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
-        .animation(.default, value: isPresented)
+        .animation(.default, value: message)
     }
 }

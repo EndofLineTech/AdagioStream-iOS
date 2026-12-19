@@ -48,6 +48,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// mismatch between what we asked for and what VLC produced.
 @property (class, readonly) NSInteger totalReceivedFrames;
 
+/// Total frames handed to the render block since launch: how much sound has
+/// come out.  Nothing else moves it, not even `flushBuffer`, so it stands
+/// still whenever nothing is heard.  The sleep timer's clock.
+@property (class, readonly) NSInteger totalRenderedFrames;
+
 /// Render-block invocations where the ring buffer didn't have enough
 /// frames to satisfy the requested frameCount and we had to zero-fill
 /// the tail.  Steady-state should be 0; occasional underruns at

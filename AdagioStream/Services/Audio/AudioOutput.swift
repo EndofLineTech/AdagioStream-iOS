@@ -258,7 +258,19 @@ public final class AudioOutput {
     /// library-track resume seeks to its saved position — see
     /// `reactivateAndPlayLibraryTrack` in AudioPlayerService.
     public func setMuted(_ muted: Bool) {
-        engine.mainMixerNode.outputVolume = muted ? 0 : 1
+        isMuted = muted
+        applyVolume()
+    }
+
+    private var isMuted = false
+    /// The sleep timer's fade, 0 to 1. Never the system volume.
+    public var gain: Float = 1 {
+        didSet { if gain != oldValue { applyVolume() } }
+    }
+
+    private func applyVolume() {
+        if Self.isSimulated { return }
+        engine.mainMixerNode.outputVolume = isMuted ? 0 : gain
     }
 
     // MARK: - Interruption gate (46u)

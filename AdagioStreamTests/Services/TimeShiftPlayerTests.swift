@@ -666,7 +666,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         try await pass(3)
         service.resume()
         XCTAssertEqual(service.radioDelay, Date().timeIntervalSince(start), accuracy: 0.3)
-        try await wait(25, "for Back to live") { service.showsBackToLive }
+        try await wait(25, "for Back to live") { service.toast == "Back to live" }
         XCTAssertGreaterThan(speaker.seconds, 5, "played out first")
         XCTAssertEqual(service.radioDelay, 0)
         XCTAssertNil(service.error)

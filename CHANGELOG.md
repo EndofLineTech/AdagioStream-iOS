@@ -29,6 +29,10 @@ large jumps that delay ASC processing.
   Advanced settings. Stations with several quality levels play as before.
 - **Channel search in CarPlay** — On iOS 27 or later, the magnifying glass in CarPlay
   finds channels and custom playlist entries by name.
+- **Sleep timer** — Pause radio, music, audiobooks or podcasts after 5 to 60 minutes
+  of listening, with the last 10 seconds fading out, or at the end of the chapter,
+  episode or track. It's the moon button on Now Playing, and the time runs only while
+  something is playing.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)
@@ -65,6 +69,11 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- The startup channel no longer replaces a song or audiobook that is already loaded,
+  playing or paused, when the app opens or CarPlay connects.
+- An audiobook or podcast keeps its place when it is paused, stopped, interrupted or
+  sent to the background while it is still opening or jumping to another spot.
+- Moving to another spot in a paused song is kept when you press play.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).
