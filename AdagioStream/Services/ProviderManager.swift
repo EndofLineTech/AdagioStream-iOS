@@ -27,6 +27,10 @@ public final class ProviderManager: ObservableObject {
     /// Read through `[String: [EPGEntry]].entries(for:)`.
     @Published public private(set) var epgData: [String: [EPGEntry]] = [:]
     private var epgByProvider: [UUID: [String: [EPGEntry]]] = [:]
+    /// Short guides fetched on tune, per account and guide id. Kept apart from
+    /// `epgByProvider` so a full refresh (which replaces that) doesn't lose the
+    /// short guide of a channel the full guide doesn't cover.
+    private var shortEPGByProvider: [UUID: [String: [EPGEntry]]] = [:]
     @Published public var isLoading = false
     @Published public var error: String?
     /// Channel-load-only error signal (beads_mobilemusic-uxf). `error` above is
@@ -478,11 +482,34 @@ public final class ProviderManager: ObservableObject {
               current.isEnabled, current.type == provider.type else { return }
         if epg.values.allSatisfy(\.isEmpty), epgByProvider[provider.id] != nil { return }
         epgByProvider[provider.id] = epg
+        // The fresh full guide supersedes the short guide of any channel it covers.
+        for (epgID, entries) in epg where !entries.isEmpty { shortEPGByProvider[provider.id]?[epgID] = nil }
         rebuildEPG()
+    }
+
+    /// Stores a channel's short guide under its owning account, with the same
+    /// "still enabled and unedited" check as `setEPG`. Empty results are ignored.
+    /// The shared bare-id entry follows from `mergedEPG`: only the account that
+    /// owns it (first in list order with programmes) changes it.
+    func setShortEPG(_ entries: [EPGEntry], epgKey: String, for provider: Provider) {
+        guard !entries.isEmpty,
+              let current = providers.first(where: { $0.id == provider.id }),
+              current.isEnabled, current.type == provider.type else { return }
+        shortEPGByProvider[provider.id, default: [:]][epgKey] = entries
+        rebuildEPG()
+    }
+
+    /// Short guide wins over every overlapping full-guide programme (a changed
+    /// start counts as overlap); the rest of the schedule is kept. This is the
+    /// single place to change if the PO answers "replace" on spec Q1.
+    nonisolated static func mergeShortGuide(_ full: [EPGEntry], with short: [EPGEntry]) -> [EPGEntry] {
+        let kept = full.filter { old in !short.contains { $0.start < old.end && old.start < $0.end } }
+        return (kept + short).sorted { $0.start < $1.start }
     }
 
     func removeEPG(for providerID: UUID) {
         epgByProvider[providerID] = nil
+        shortEPGByProvider[providerID] = nil
         rebuildEPG()
     }
 
@@ -490,13 +517,21 @@ public final class ProviderManager: ObservableObject {
     func pruneEPG() {
         let enabled = Set(providers.filter(\.isEnabled).map(\.id))
         let kept = epgByProvider.filter { enabled.contains($0.key) }
-        guard kept.count != epgByProvider.count else { return }
+        let keptShort = shortEPGByProvider.filter { enabled.contains($0.key) }
+        guard kept.count != epgByProvider.count || keptShort.count != shortEPGByProvider.count else { return }
         epgByProvider = kept
+        shortEPGByProvider = keptShort
         rebuildEPG()
     }
 
     private func rebuildEPG() {
-        epgData = Self.mergedEPG(epgByProvider, order: providers.map(\.id))
+        var byProvider = epgByProvider
+        for (id, shorts) in shortEPGByProvider {
+            var guide = byProvider[id] ?? [:]
+            for (epgID, short) in shorts { guide[epgID] = Self.mergeShortGuide(guide[epgID] ?? [], with: short) }
+            byProvider[id] = guide
+        }
+        epgData = Self.mergedEPG(byProvider, order: providers.map(\.id))
     }
 
     // MARK: - Channel Loading

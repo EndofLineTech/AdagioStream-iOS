@@ -9,6 +9,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // Install fatal-event capture as early as possible so a CarPlay-only
         // cold launch that later crashes/wedges still leaves a marker (bd a14).
         CrashReporter.install()
+        ShortEPGLoader.shared.start()
         return true
     }
 

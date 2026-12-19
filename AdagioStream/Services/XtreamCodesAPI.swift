@@ -151,6 +151,90 @@ public struct XtreamCodesAPI {
         return try await fetch(url)
     }
 
+    // MARK: - Short guide (beads_mobilemusic-xvzl)
+
+    /// Failure cases carry no URL: the request holds the account's username and password.
+    public enum ShortGuideError: Error { case invalidURL, badStatus, tooLarge }
+
+    static let maxShortEPGBytes = 1_000_000
+    static let maxShortEPGEntries = 100
+    static let maxShortEPGTitleLength = 200
+    static let maxShortEPGDescriptionLength = 2_000
+    private static let maxProgrammeLength: TimeInterval = 48 * 3_600
+
+    /// The channel's now/next programmes (no `limit`: the server picks).
+    /// One attempt, no retry; callers treat any throw as "no data".
+    public func getShortEPG(streamID: Int, epgKey: String) async throws -> [EPGEntry] {
+        guard let url = host.xtreamCodesURL(
+            username: username, password: password, action: "get_short_epg",
+            params: ["stream_id": String(streamID)]
+        ) else { throw ShortGuideError.invalidURL }
+        let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 15))
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw ShortGuideError.badStatus
+        }
+        guard response.expectedContentLength <= Int64(Self.maxShortEPGBytes) else { throw ShortGuideError.tooLarge }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > Self.maxShortEPGBytes { throw ShortGuideError.tooLarge }
+        }
+        return Self.parseShortEPG(data, epgKey: epgKey)
+    }
+
+    /// Lenient parse of untrusted server data: anything unusable is skipped, never thrown.
+    /// Timestamps are Unix seconds as text or numbers; entries are sorted by start.
+    static func parseShortEPG(_ data: Data, epgKey: String) -> [EPGEntry] {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let listings = root["epg_listings"] as? [Any] else { return [] }
+        var entries: [EPGEntry] = []
+        for case let item as [String: Any] in listings {
+            guard let start = unixSeconds(item["start_timestamp"]),
+                  let end = unixSeconds(item["stop_timestamp"]),
+                  end > start, end - start <= maxProgrammeLength,
+                  let rawTitle = item["title"] as? String else { continue }
+            let title = String(decodeBase64Text(rawTitle).prefix(maxShortEPGTitleLength))
+            guard !title.isEmpty else { continue }
+            let description = (item["description"] as? String)
+                .map { String(decodeBase64Text($0).prefix(maxShortEPGDescriptionLength)) }
+            entries.append(EPGEntry(
+                channelID: epgKey, title: title,
+                description: description?.isEmpty == false ? description : nil,
+                start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: end)
+            ))
+            if entries.count == maxShortEPGEntries { break }
+        }
+        return entries.sorted { $0.start < $1.start }
+    }
+
+    /// Unix seconds between 2000 and 2100; milliseconds or junk are rejected.
+    private static func unixSeconds(_ value: Any?) -> TimeInterval? {
+        let seconds: Double?
+        switch value {
+        case let n as NSNumber: seconds = n.doubleValue
+        case let s as String: seconds = Double(s.trimmingCharacters(in: .whitespaces))
+        default: seconds = nil
+        }
+        guard let seconds, seconds.isFinite, seconds > 946_684_800, seconds < 4_102_444_800 else { return nil }
+        return seconds
+    }
+
+    /// Xtream sends titles as base64 but some panels send plain text. Decode when
+    /// the text is valid base64 whose bytes are clean UTF-8, else return it as
+    /// received. (Android checks the *decoded* characters against a short
+    /// allow-list, so quotes, % and + leave raw base64 on screen; don't copy that.)
+    static func decodeBase64Text(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count % 4 == 0,
+              let bytes = Data(base64Encoded: trimmed),
+              let text = String(data: bytes, encoding: .utf8),
+              !text.unicodeScalars.contains(where: {
+                  $0 == "\u{FFFD}" || ($0.properties.generalCategory == .control && !"\n\r\t".unicodeScalars.contains($0))
+              })
+        else { return trimmed }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Full XMLTV EPG URL exposed by most Xtream Codes panels.
     public var xmltvURL: URL? {
         var components = URLComponents(url: host, resolvingAgainstBaseURL: false)
