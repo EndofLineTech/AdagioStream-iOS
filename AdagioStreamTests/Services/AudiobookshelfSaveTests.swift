@@ -132,19 +132,10 @@ final class AudiobookshelfSaveTests: XCTestCase {
         let provider = account("old")
         let manager = makeManager(stored: provider)
         let refreshing = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
-        let started = expectation(description: "refresh started")
-        let deleted = DispatchSemaphore(value: 0)
-        MockURLProtocolHandler.reset()
-        MockURLProtocolHandler.responder = { _ in
-            started.fulfill()
-            _ = deleted.wait(timeout: .now() + 5)
-            return .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}")
-        }
-        let refresh = Task { try await refreshing.refresh() }
-        await fulfillment(of: [started], timeout: 5)
+        let (refresh, finish) = await startRefresh(refreshing)
         let wasDeleted = await manager.deleteProvider(provider)
         XCTAssertTrue(wasDeleted)
-        deleted.signal()
+        finish()
         try await refresh.value
         XCTAssertNil(store.tokens)
 
@@ -160,17 +151,72 @@ final class AudiobookshelfSaveTests: XCTestCase {
         let provider = account("old")
         let manager = makeManager(stored: provider)
         let auth = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let (refresh, finish) = await startRefresh(auth)
         AudiobookshelfAuth.deleteAllTokens { self.store.tokens = nil }
-        answerRefresh()
-        try await auth.refresh()
+        finish()
+        try await refresh.value
         XCTAssertNil(store.tokens)
     }
 
-    private func answerRefresh() {
+    /// The player still has the sign-in from before: it may neither replace nor clear the new one.
+    func testAnOlderSignInLeavesTheNewTokensAlone() async throws {
+        let provider = account("old")
+        for status in [200, 401] {
+            let manager = makeManager(stored: provider)
+            let older = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+            let (refresh, finish) = await startRefresh(older, status: status)
+            let signIn = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+            let pair = Tokens(accessToken: "signed-in", refreshToken: "signed-in-refresh")
+            await signIn.startUnsaved(with: pair)
+            try await signIn.storeTokens()
+            finish()
+            _ = await refresh.result
+            XCTAssertEqual(store.tokens, pair, "answer \(status)")
+
+            // The new sign-in itself goes on.
+            answerRefresh()
+            try await signIn.refresh()
+            XCTAssertEqual(store.tokens, new)
+        }
+    }
+
+    /// The account was not saved after all: the older sign-in is the current one again.
+    func testAnUndoneSignInLetsTheOlderOneGoOn() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let older = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let signIn = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        await signIn.startUnsaved(with: Tokens(accessToken: "x", refreshToken: "y"))
+        try await signIn.storeTokens()
+        await signIn.undoStoreTokens()
+        XCTAssertEqual(store.tokens, old)
+        answerRefresh()
+        try await older.refresh()
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    private func answerRefresh(status: Int = 200) {
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { _ in
-            .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}")
+            .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}", statusCode: status)
         }
+    }
+
+    /// A refresh that has sent its request and gets the answer after `finish`.
+    private func startRefresh(
+        _ auth: AudiobookshelfAuth, status: Int = 200
+    ) async -> (refresh: Task<Void, Error>, finish: () -> Void) {
+        let started = expectation(description: "refresh started")
+        let answer = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in
+            started.fulfill()
+            _ = answer.wait(timeout: .now() + 5)
+            return .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}", statusCode: status)
+        }
+        let refresh = Task { try await auth.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        return (refresh, { _ = answer.signal() })
     }
 
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {

@@ -53,10 +53,10 @@ private extension CharacterSet {
     }()
 }
 
-/// Remembers when accounts were deleted, so that a refresh still running in another
-/// `AudiobookshelfAuth` doesn't store (or clear) tokens afterwards.
-private final class TokenDeletions: @unchecked Sendable {
-    static let shared = TokenDeletions()
+/// Which `AudiobookshelfAuth` may still change the stored tokens: none from before the account
+/// was deleted or signed in to again, although the player or a screen may go on using it.
+private final class TokenOwners: @unchecked Sendable {
+    static let shared = TokenOwners()
     private let lock = NSLock()
     private var count = 0
     private var lastByKey: [String: Int] = [:]
@@ -73,12 +73,38 @@ private final class TokenDeletions: @unchecked Sendable {
         }
     }
 
-    /// Runs `change` unless the tokens under `key` were deleted after `start`.
-    func unlessDeleted(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
+    /// Runs `change` if nothing happened to `key` after `start`.
+    func ifCurrent(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
         try lock.withLock {
-            if max(lastByKey[key] ?? 0, lastOfAll) <= start { try change() }
+            if last(key) <= start { try change() }
         }
     }
+
+    /// Like `ifCurrent`; a change that worked makes the caller the only owner. The result is for
+    /// its `since` and for `undo`.
+    func takeOver(
+        _ key: String, since start: Int, _ change: () throws -> Void
+    ) rethrows -> (now: Int, before: Int)? {
+        try lock.withLock {
+            let before = last(key)
+            guard before <= start else { return nil }
+            try change()
+            count += 1
+            lastByKey[key] = count
+            return (count, before)
+        }
+    }
+
+    /// Makes the owners from before `takeOver` current again, unless something happened since.
+    func undo(_ key: String, _ taken: (now: Int, before: Int), _ change: () -> Void) {
+        lock.withLock {
+            guard last(key) == taken.now else { return }
+            lastByKey[key] = taken.before
+            change()
+        }
+    }
+
+    private func last(_ key: String) -> Int { max(lastByKey[key] ?? 0, lastOfAll) }
 }
 
 /// Audiobookshelf JWT auth: login, refresh with token rotation, and a
@@ -151,15 +177,15 @@ public actor AudiobookshelfAuth {
     private let session: URLSession
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
-    /// Tokens deleted after this are not stored again by this instance.
-    private let createdAt = TokenDeletions.shared.now
+    /// See `TokenOwners`.
+    private var ownerSince = TokenOwners.shared.now
 
     private var tokens: Tokens?
     /// True while an account is checked before it is saved: tokens stay in memory.
     private var isUnsaved = false
     /// What `storeTokens()` replaced, for `undoStoreTokens()`.
     private var replacedTokens: Tokens?
-    private var didStoreTokens = false
+    private var taken: (now: Int, before: Int)?
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -315,46 +341,40 @@ public actor AudiobookshelfAuth {
         guard isUnsaved, let tokens else { return }
         replacedTokens = loadTokens(tokenStoreKey)
         do {
-            try storeUnlessDeleted(tokens)
+            taken = try TokenOwners.shared.takeOver(tokenStoreKey, since: ownerSince) {
+                try saveTokens(tokens, tokenStoreKey)
+            }
         } catch {
             throw AuthError.tokensNotStored
         }
         isUnsaved = false
-        didStoreTokens = true
+        if let taken { ownerSince = taken.now }
     }
 
     /// The account itself could not be saved: the stored tokens are again what they were
     /// before `storeTokens()`.
     func undoStoreTokens() {
-        guard didStoreTokens else { return }
-        didStoreTokens = false
+        guard let taken else { return }
+        self.taken = nil
         isUnsaved = true
-        if let replacedTokens {
-            try? storeUnlessDeleted(replacedTokens)
-        } else {
-            clearUnlessDeleted()
+        TokenOwners.shared.undo(tokenStoreKey, taken) {
+            if let replacedTokens {
+                try? saveTokens(replacedTokens, tokenStoreKey)
+            } else {
+                clearTokens(tokenStoreKey)
+            }
         }
     }
 
     /// The account was deleted.
     func deleteTokens() {
         tokens = nil
-        TokenDeletions.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
     }
 
     /// Delete All My Data. `clear` is a test seam.
     static func deleteAllTokens(_ clear: () -> Void = { KeychainService.deleteAll() }) {
-        TokenDeletions.shared.delete(nil, clear)
-    }
-
-    private func storeUnlessDeleted(_ pair: Tokens) throws {
-        try TokenDeletions.shared.unlessDeleted(tokenStoreKey, since: createdAt) {
-            try saveTokens(pair, tokenStoreKey)
-        }
-    }
-
-    private func clearUnlessDeleted() {
-        TokenDeletions.shared.unlessDeleted(tokenStoreKey, since: createdAt) { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.delete(nil, clear)
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -420,12 +440,14 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        if !isUnsaved { try? storeUnlessDeleted(pair) }
+        guard !isUnsaved else { return }
+        try? TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { try saveTokens(pair, tokenStoreKey) }
     }
 
     private func forgetTokens() {
         tokens = nil
-        if !isUnsaved { clearUnlessDeleted() }
+        guard !isUnsaved else { return }
+        TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { clearTokens(tokenStoreKey) }
     }
 
     // MARK: - Networking helper
