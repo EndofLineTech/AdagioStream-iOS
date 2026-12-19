@@ -325,6 +325,27 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertNil(manager.enabledGroups)
     }
 
+    // MARK: - Grouping by account or source (beads_mobilemusic-m4bn)
+
+    /// Names are chosen so that neither alphabetical nor random order can pass.
+    func testProviderOrderHoldsInEveryGroupingMode() async {
+        let names: [String] = ["H", "C", "G", "A", "F", "B", "E", "D"]
+        var groups: [String: [String]] = [:]
+        for name in names { groups[name] = [name + "1"] }
+        let manager = makeManager(groups)
+        manager.providers = names.map(makeProvider)
+        await manager.loadChannels()
+
+        manager.channelGroupingMode = .byProvider
+        manager.rebuildVisibleGroups()
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), names)
+
+        manager.channelGroupingMode = .bySource
+        manager.rebuildVisibleGroups()
+        let sources: [String] = names.map { "\($0) — \($0)1" }
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), sources)
+    }
+
     // MARK: - Helpers
 
     private struct Offline: Error {}

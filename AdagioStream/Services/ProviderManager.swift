@@ -1066,9 +1066,8 @@ public final class ProviderManager: ObservableObject {
         // Build first-seen index for provider order of groups
         var groupFirstIndex: [String: Int] = [:]
         for (index, channel) in channels.enumerated() {
-            if groupFirstIndex[channel.group] == nil {
-                groupFirstIndex[channel.group] = index
-            }
+            let name = channel[keyPath: groupKeyPath]
+            if groupFirstIndex[name] == nil { groupFirstIndex[name] = index }
         }
 
         sortedVisibleGroups = grouped.map { name, chans in
