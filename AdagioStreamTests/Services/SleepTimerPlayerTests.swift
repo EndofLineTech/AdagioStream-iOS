@@ -887,7 +887,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     func testPausingWhileABookOpens() async throws {
         try await playBook([], at: 2)
         let api = try XCTUnwrap(service.audiobookSession?.api)
-        service.playAudiobook(Audiobook(id: "other", libraryItemId: "slow", libraryId: "L", title: "Other", updatedAt: 0), via: api)
+        service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Other", updatedAt: 0), via: api)
         try await wait { server.requests.contains { $0.path.contains("/play") } }
         service.pause()
         try await assertSilent(for: 1.5)
