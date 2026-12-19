@@ -38,6 +38,11 @@ enum ConnectionTester {
         saveTokens: @escaping (AudiobookshelfAuth.Tokens, String) -> Void = { _, _ in },
         clearTokens: @escaping (String) -> Void = { _ in }
     ) async throws {
+        // Ephemeral by default, so an abandoned test leaves no cookies or cached
+        // URLs (a Navidrome ping URL holds the username and a salted token).
+        let ownSession = session == nil ? makeSession() : nil
+        defer { ownSession?.finishTasksAndInvalidate() }
+        let session = session ?? ownSession
         switch target {
         case .navidrome:
             try await NavidromeAPI(host: host, username: username, password: password, session: session).ping()
@@ -52,6 +57,17 @@ enum ConnectionTester {
         }
     }
 
+    /// Same timeouts as the apps' normal sessions, but nothing is persisted.
+    static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config)
+    }
+
     /// The text shown for a failure: the same message Save shows.
     static func message(for error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -59,8 +75,10 @@ enum ConnectionTester {
 }
 
 /// State of one form's test. At most one test runs; changing a tested field
-/// calls `reset()`, which cancels it. A generation counter makes sure a result
-/// from an older test can never show, even if its work ignores cancellation.
+/// calls `reset()`, which cancels it. A generation counter (bumped by every
+/// start and reset) makes sure a result from an older test can never show,
+/// even if its work ignores cancellation. It is the one guard: cancelling
+/// always comes with a bump, so a separate isCancelled check would be dead.
 @MainActor
 final class ConnectionTestModel: ObservableObject {
 
@@ -91,7 +109,7 @@ final class ConnectionTestModel: ObservableObject {
             } catch {
                 result = .failure(ConnectionTester.message(for: error))
             }
-            guard let self, self.generation == mine, !Task.isCancelled else { return }
+            guard let self, self.generation == mine else { return }
             self.state = result
             self.task = nil
         }

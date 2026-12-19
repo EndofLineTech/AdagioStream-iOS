@@ -516,6 +516,19 @@ struct WelcomeSetupView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .connectionTestLifecycle(model: connectionTest, inputs: connectionTestInputs)
+        }
+    }
+
+    /// What the Test Connection row currently depends on; nil when no row shows.
+    private var connectionTestInputs: ConnectionTestInputs? {
+        switch connectionType {
+        case .subsonic:
+            return ConnectionTestInputs(target: .navidrome, host: subsonicHost, username: subsonicUsername, password: subsonicPassword)
+        case .audiobookshelf:
+            return ConnectionTestInputs(target: .audiobookshelf, host: absHost, username: absUsername, password: absPassword)
+        case .m3u, .xtreamCodes:
+            return nil
         }
     }
 

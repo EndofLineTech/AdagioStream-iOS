@@ -437,6 +437,7 @@ struct AddProviderView: View {
                     }
                 }
             }
+            .connectionTestLifecycle(model: connectionTest, inputs: connectionTestInputs)
             .onAppear { populateFromEditing() }
             .onChange(of: formProviderType) { _, _ in
                 // beads_mobilemusic-uxb kickback finding 4: switching provider
@@ -701,6 +702,19 @@ struct AddProviderView: View {
             username: currentUsernameText,
             password: currentPasswordText
         )
+    }
+
+    /// What the Test Connection row currently depends on; nil when no row shows.
+    private var connectionTestInputs: ConnectionTestInputs? {
+        switch formProviderType {
+        case .subsonic:
+            return ConnectionTestInputs(target: .navidrome, host: subsonicHost, username: subsonicUsername, password: subsonicPassword)
+        case .audiobookshelf:
+            guard absShowsPasswordFields, editing?.type.isAudiobookshelfOIDC != true else { return nil }
+            return ConnectionTestInputs(target: .audiobookshelf, host: absHost, username: absUsername, password: absPassword)
+        case .m3u, .xtreamCodes:
+            return nil
+        }
     }
 
     private var isValid: Bool {

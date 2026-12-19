@@ -1,5 +1,45 @@
 import SwiftUI
 
+/// What a test depends on. Any change drops the result and cancels a running
+/// test. The display name is deliberately not part of this.
+struct ConnectionTestInputs: Equatable {
+    let target: ConnectionTester.Target
+    let host: String, username: String, password: String
+}
+
+/// Form-level lifecycle for the test, shared by both forms. It lives on the
+/// form, not the row: Form rows are built lazily, so a row scrolled off screen
+/// disappears (and would cancel a running test) while the form is still open.
+/// `inputs` is nil when no testable form is showing (other account type,
+/// password section hidden, SSO account); a change to or from nil also resets.
+private struct ConnectionTestLifecycle: ViewModifier {
+    @ObservedObject var model: ConnectionTestModel
+    let inputs: ConnectionTestInputs?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: inputs) { _, _ in model.reset() }
+            .onDisappear { model.reset() }
+            .onChange(of: model.state) { _, state in announce(state) }
+    }
+
+    /// One announcement per result, so VoiceOver users hear the outcome even
+    /// when the row is off screen.
+    private func announce(_ state: ConnectionTestModel.State) {
+        switch state {
+        case .success: AccessibilityNotification.Announcement("Connection successful").post()
+        case .failure(let message): AccessibilityNotification.Announcement(message).post()
+        case .idle, .testing: break
+        }
+    }
+}
+
+extension View {
+    func connectionTestLifecycle(model: ConnectionTestModel, inputs: ConnectionTestInputs?) -> some View {
+        modifier(ConnectionTestLifecycle(model: model, inputs: inputs))
+    }
+}
+
 /// The Test Connection button and its result, shared by the Navidrome and
 /// Audiobookshelf forms in Settings and first-run setup (parity-t68.11).
 /// It only reads the form's fields; it never saves or changes an account.
@@ -10,17 +50,6 @@ struct TestConnectionRow: View {
     let username: String
     let password: String
 
-    /// Any change to a tested field (or the account type) drops the result and
-    /// cancels a running test. The display name is deliberately not part of this.
-    private struct Inputs: Equatable {
-        let target: ConnectionTester.Target
-        let host: String, username: String, password: String
-    }
-
-    private var inputs: Inputs {
-        Inputs(target: target, host: host, username: username, password: password)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button("Test Connection") { run() }
@@ -28,9 +57,6 @@ struct TestConnectionRow: View {
                 .disabled(model.isTesting || !ConnectionTester.canTest(host: host, username: username, password: password))
             status
         }
-        .onChange(of: inputs) { _, _ in model.reset() }
-        .onDisappear { model.reset() }
-        .onChange(of: model.state) { _, state in announce(state) }
     }
 
     @ViewBuilder
@@ -68,16 +94,6 @@ struct TestConnectionRow: View {
         let (target, username, password) = (target, username, password)
         model.start {
             try await ConnectionTester.test(target, host: url, username: username, password: password)
-        }
-    }
-
-    /// One announcement per result, so VoiceOver users hear the outcome without
-    /// having to find the row.
-    private func announce(_ state: ConnectionTestModel.State) {
-        switch state {
-        case .success: AccessibilityNotification.Announcement("Connection successful").post()
-        case .failure(let message): AccessibilityNotification.Announcement(message).post()
-        case .idle, .testing: break
         }
     }
 }
