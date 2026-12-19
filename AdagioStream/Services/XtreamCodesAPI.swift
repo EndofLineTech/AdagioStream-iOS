@@ -27,6 +27,7 @@ public struct XtreamCodesAPI {
     public enum APIError: Error, LocalizedError {
         case invalidURL
         case authenticationFailed
+        case accountExpired, accountBanned, accountDisabled
         case networkError(Error)
         case decodingError(Error)
         case serverError(statusCode: Int)
@@ -37,6 +38,10 @@ public struct XtreamCodesAPI {
             // beads_mobilemusic-uxb.5: match NavidromeAPI / AudiobookshelfAuth's
             // actionable copy instead of a bare "Authentication failed".
             case .authenticationFailed: return "Authentication failed. Check your username and password."
+            // Same fixed text as Android; the server's own text is never shown.
+            case .accountExpired: return "This account has expired."
+            case .accountBanned: return "This account is banned."
+            case .accountDisabled: return "This account is disabled."
             case .networkError(let e): return "Network error: \(e.localizedDescription)"
             case .decodingError(let e): return "Data error: \(e.localizedDescription)"
             case .serverError(let code): return "Server error (HTTP \(code))"
@@ -127,6 +132,13 @@ public struct XtreamCodesAPI {
             throw APIError.invalidURL
         }
         let response: AuthResponse = try await fetch(url)
+        // Checked first: panels can still send `auth: 1` for these.
+        switch response.userInfo?.status?.lowercased() {
+        case "expired": throw APIError.accountExpired
+        case "banned": throw APIError.accountBanned
+        case "disabled": throw APIError.accountDisabled
+        default: break
+        }
         guard response.userInfo?.auth == 1 || response.userInfo?.status == "Active" else {
             throw APIError.authenticationFailed
         }
