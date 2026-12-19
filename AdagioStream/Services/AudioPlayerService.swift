@@ -48,10 +48,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// Plays the station set to start with the app or the car. The accounts may
     /// have taken a while to load, so this is where it's checked that nothing
-    /// is loaded by now, paused or not.
+    /// is loaded by now, paused or not, or waiting for a call to end.
     @discardableResult
     public func playStartupStation(_ channel: Channel, in channels: [Channel]) -> Bool {
-        guard !hasActivePlayback, currentChannel == nil else { return false }
+        guard !hasActivePlayback, currentChannel == nil, interruptedSource == nil else { return false }
         self.channels = channels
         play(channel: channel)
         return true

@@ -536,6 +536,7 @@ extension AudioPlayerService {
                         // Restart the track at the captured index and seek to
                         // the saved position.
                         self.log.log("Scheduling 500ms delayed restart for library track index=\(index)", category: .interruption)
+                        self.interruptedSource = capturedSource  // still waiting; the restart clears it
                         // beads_mobilemusic-crr: a stop() in the 0.5s gap (e.g.
                         // CarPlay disconnect) must cancel this restart.
                         let generation = self.playbackGeneration

@@ -321,6 +321,23 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(timer, .minutes(5))
     }
 
+    /// A long call has stopped the track, which is waiting to come back, when
+    /// the car connects.
+    func testStartupStationLeavesAnInterruptedTrackAlone() async throws {
+        try await playTracks()
+        try await post(.began)
+        try await wait(4, "for the long-call stop") { !service.hasActivePlayback }
+        let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
+        XCTAssertFalse(service.playStartupStation(startup, in: [startup]), "during the call")
+        try await post(.ended, shouldResume: true)
+        XCTAssertFalse(service.playStartupStation(startup, in: [startup]), "just after it")
+        try await waitForSound()
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertNil(service.currentChannel)
+        service.stopFromUser()
+        XCTAssertTrue(service.playStartupStation(startup, in: [startup]), "nothing left to wait for")
+    }
+
     // MARK: Played to the end
 
     /// 5.04 s at 8000 bytes a second, every frame whole.
