@@ -40,7 +40,8 @@ final class XtreamShortEPGTests: XCTestCase {
 
     /// Decoding tests use fixed times around 1_800_000_000; anything that goes
     /// through the real clock uses offsets from `t0` so it can't expire.
-    private let t0 = Date().timeIntervalSince1970.rounded()
+    /// Lazy: XCTest creates every test up front, minutes before the last one runs.
+    private lazy var t0 = Date().timeIntervalSince1970.rounded()
 
     /// On now by the real clock.
     private func liveListing(_ title: String) -> [String: Any] {

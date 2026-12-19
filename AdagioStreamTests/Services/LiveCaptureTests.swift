@@ -302,7 +302,7 @@ final class LiveCaptureTests: XCTestCase {
     /// Restarted at a number only a little lower: not "behind" for ever.
     func testAServerThatRestartsALittleLowerIsRejoined() {
         let start = Date()
-        serveHLS { lines, first in
+        serveHLS { lines, _ in
             guard Date().timeIntervalSince(start) > 2 else { return }
             lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:8"]
             for n in 8..<13 { lines += ["#EXTINF:1,", "\(n).mp3"] }
