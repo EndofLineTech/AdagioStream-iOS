@@ -60,6 +60,7 @@ class CarPlayTemplateManager: NSObject {
     private var hadChannels = false
     /// Maps CPListItem identity to channel ID for live detail text updates.
     private var itemChannelMap: [ObjectIdentifier: String] = [:]
+    private let channelSearch = CarPlayChannelSearch()
     private var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     private var startupStreamID: String?
     private var hasAttemptedStartupStream = false
@@ -1090,6 +1091,9 @@ class CarPlayTemplateManager: NSObject {
         let sections = buildRootSections()
         let root = CPListTemplate(title: "Adagio Stream", sections: sections)
         rootTemplate = root
+        if #available(iOS 27, *) {
+            root.trailingNavigationBarButtons = [makeSearchButton()]
+        }
         log.log("setRootTemplate: \(sections.flatMap(\.items).count) items", category: .carplay)
         interfaceController.setRootTemplate(root, animated: true, completion: nil)
     }
@@ -1333,6 +1337,32 @@ class CarPlayTemplateManager: NSObject {
 
         let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: sortPrefixes))
         interfaceController.pushTemplate(template, animated: true, completion: nil)
+    }
+
+    // MARK: - Channel Search (4ie2)
+
+    /// Audio apps may use `CPSearchTemplate` only from iOS 27; before that it raises an
+    /// exception in the car. The class itself dates from iOS 12, so the compiler doesn't
+    /// warn: create it nowhere else.
+    @available(iOS 27, *)
+    private func makeSearchButton() -> CPBarButton {
+        // withRenderingMode makes a copy, so the label doesn't end up on a shared symbol.
+        let image = (UIImage(systemName: "magnifyingglass") ?? UIImage()).withRenderingMode(.alwaysTemplate)
+        image.accessibilityLabel = "Search channels"
+        return CPBarButton(image: image) { [weak self] _ in
+            guard let self else { return }
+            let search = CPSearchTemplate()
+            search.delegate = self
+            self.interfaceController.pushTemplate(search, animated: true, completion: nil)
+        }
+    }
+
+    /// Not in `itemChannelMap`: that only refreshes list templates, and every keystroke makes new rows.
+    private func searchRow(for channel: Channel) -> CPListItem {
+        let item = CPListItem(text: channel.name, detailText: trackDetailText(for: channel) ?? channel.group)
+        item.userInfo = channel
+        loadChannelIcon(for: channel, into: item)
+        return item
     }
 
     // MARK: - Music Library Browse (8rg.1)
@@ -1582,5 +1612,31 @@ class CarPlayTemplateManager: NSObject {
     ) -> String? {
         if index == currentIndex { return "Now Playing" }
         return duration.map { formatDuration($0) }
+    }
+}
+
+// MARK: - CPSearchTemplateDelegate (4ie2)
+
+extension CarPlayTemplateManager: CPSearchTemplateDelegate {
+    func searchTemplate(
+        _ searchTemplate: CPSearchTemplate, updatedSearchText searchText: String,
+        completionHandler: @escaping ([CPListItem]) -> Void
+    ) {
+        channelSearch.search(
+            searchText, in: providerManager.visibleChannels, limit: CPListTemplate.maximumItemCount
+        ) { [weak self] found in
+            completionHandler(found.compactMap { self?.searchRow(for: $0) })
+        }
+    }
+
+    func searchTemplate(
+        _ searchTemplate: CPSearchTemplate, selectedResult item: CPListItem,
+        completionHandler: @escaping () -> Void
+    ) {
+        if let channel = item.userInfo as? Channel {
+            let group = CarPlayChannelSearch.ownGroup(of: channel, in: providerManager.visibleChannels)
+            playChannelAndShowNowPlaying(channel, within: group)
+        }
+        completionHandler()
     }
 }

@@ -27,6 +27,8 @@ large jumps that delay ASC processing.
   saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
   LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
   Advanced settings. Stations with several quality levels play as before.
+- **Channel search in CarPlay** — On iOS 27 or later, the magnifying glass in CarPlay
+  finds channels and custom playlist entries by name.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)
