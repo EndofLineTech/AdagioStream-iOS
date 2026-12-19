@@ -195,6 +195,7 @@ Notes:
 | E17 | **Storage full** (less than 64 MB free) when pausing | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
 | E18 | **Rapid pause/play** (< 1 s) | Resume in place. A sub-minimum buffer is treated as live with zero delay, so no LIVE pill flashes. |
 | E19 | **SXM / metadata** while behind | Track metadata shown is "now airing", not "now hearing". Acceptable for v1, see Q3. |
+| E20 | **Call or Siri before the station has been heard** (waiting to connect, connecting, retrying) | Nothing starts during the call. Afterwards it plays live. |
 
 ## 7. UI copy
 

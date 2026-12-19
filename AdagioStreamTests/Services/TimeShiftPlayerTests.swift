@@ -289,6 +289,47 @@ final class TimeShiftPlayerTests: XCTestCase {
 
     // MARK: Interruptions
 
+    /// A call that arrives before the station has been heard: silent during the
+    /// call, live afterwards.
+    func testCallWhileConnecting() async throws {
+        enum Phase: CaseIterable { case debounce, buffered, retrying, direct }
+        let live = answer
+        for phase in Phase.allCases {
+            service.lastTeardownTime = phase == .debounce ? Date() : .distantPast
+            service.directStations = phase == .direct ? [channel.streamURL] : []
+            let before = audioRequests
+            answer = { connection, number in
+                if phase == .retrying, number == before + 1 { return _ = connection.head("503 Busy") }
+                if phase != .debounce { usleep(500_000) }
+                live(connection, number)
+            }
+            service.play(channel: channel)
+            switch phase {
+            case .debounce: XCTAssertFalse(service.isActiveSession)
+            case .retrying: try await wait { service.probeStartTime != nil }
+            case .buffered, .direct: try await wait { audioRequests > before }
+            }
+            try await postInterruption(.began)
+            if phase == .direct {
+                // The player rides out its cache first. iOS has stopped our output.
+                try await wait(3, "for the hold") { service.radioHold != nil }
+            }
+            XCTAssertEqual(service.radioHold?.kind, .interrupted, "\(phase)")
+            XCTAssertEqual(service.statusText, "Paused", "\(phase)")
+            XCTAssertFalse(service.isBuffering, "\(phase)")
+            let during = audioRequests
+            speaker.clear()
+            try await pass(2.5)
+            XCTAssertEqual(speaker.seconds, 0, "\(phase)")
+            XCTAssertEqual(audioRequests, during, "\(phase)")
+            try await postInterruption(.ended, shouldResume: true)
+            try await waitForSound()
+            XCTAssertEqual(service.radioDelay, 0, "\(phase)")
+            XCTAssertNil(service.interruptedSource, "\(phase)")
+            service.stopFromUser()
+        }
+    }
+
     /// AC10: no auto-resume keeps the buffer for the user's Play.
     func testInterruptionWithoutResumeBecomesPaused() async throws {
         try await playLive()

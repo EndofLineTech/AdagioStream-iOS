@@ -243,11 +243,14 @@ extension AudioPlayerService {
                 if self.radioHold != nil, self.liveStream != nil { self.beginHoldBackgroundTask() }
 
                 // Radio we record: stop from the first moment, so nothing that
-                // airs meanwhile is lost (time-shift spec §8). A .began while
+                // airs meanwhile is lost (time-shift spec §8). Also a station
+                // that waits to connect, or it would start during the call;
+                // it plays live afterwards. A .began while
                 // already interrupted (a Siri-initiated call posts several)
                 // keeps the same recording.
                 if let channel = self.currentChannel, self.audiobookSession == nil,
-                   (self.isActiveSession && self.liveStream != nil) || self.radioHold?.kind == .interrupted {
+                   (self.isActiveSession && self.liveStream != nil) || self.radioHold?.kind == .interrupted
+                    || (!self.isActiveSession && self.isBuffering) {
                     // Cancels a resume an earlier .ended scheduled.
                     self.playbackGeneration += 1
                     self.interruptedSource = .radio(channel)
