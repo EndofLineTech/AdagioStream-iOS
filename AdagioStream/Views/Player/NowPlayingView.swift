@@ -22,6 +22,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing: Bool = false
     // d6q.6: up-next queue sheet
     @State private var showUpNext: Bool = false
+    @State private var refused: String?
     @AppStorage(SXMSportsPriority.defaultsKey) private var preferScores = true
 
     private var artworkSize: CGFloat { sizeClass == .regular ? 300 : 200 }
@@ -254,6 +255,7 @@ struct NowPlayingView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             savedSongsManager.toggleSave(track: track, channel: audioPlayer.currentChannel)
+                            refused = savedSongsManager.refusedMessage
                         } label: {
                             Image(systemName: savedSongsManager.isSaved(trackID: track.id) ? "heart.fill" : "heart")
                                 .foregroundStyle(savedSongsManager.isSaved(trackID: track.id) ? .red : .secondary)
@@ -285,6 +287,7 @@ struct NowPlayingView: View {
         }
         .backToLiveToast(isPresented: audioPlayer.showsBackToLive)
         // d6q.6: Up-next queue sheet
+        .messageAlert("Loved Songs Not Changed", $refused)
         .sheet(isPresented: $showUpNext) {
             UpNextView()
         }

@@ -759,7 +759,7 @@ final class GroupPreferenceTests: XCTestCase {
     }
 
     private func addGroup(_ name: String, to playlists: CustomPlaylistManager) {
-        let playlist = playlists.createPlaylist(name: "Playlist")
+        guard let playlist = playlists.createPlaylist(name: "Playlist") else { return XCTFail("refused") }
         guard let group = playlists.addGroup(named: name, to: playlist.id) else { return XCTFail("no group") }
         let url = URL(string: "https://example.com/custom/\(name)")!
         playlists.addEntry(CustomPlaylistEntry(name: name, streamURL: url), to: group.id, in: playlist.id)

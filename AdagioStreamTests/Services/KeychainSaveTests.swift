@@ -72,6 +72,22 @@ final class KeychainSaveTests: XCTestCase {
         XCTAssertEqual(synchronizable, kSecAttrSynchronizableAny as String)
     }
 
+    /// Only "not found" means there is nothing to migrate (beads_mobilemusic-zzfn).
+    @MainActor
+    func testTheMigrationIsOnlyDoneWhenTheItemsCouldBeRead() throws {
+        let suite = "KeychainSaveTests.migration"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.removePersistentDomain(forName: suite)
+        let diagnostics = MigrationDiagnostics(defaults: defaults)
+        for status in [errSecInteractionNotAllowed, errSecNotAvailable] {
+            KeychainSyncMigrator.migrate(diagnostics: diagnostics) { _, _ in status }
+            XCTAssertFalse(diagnostics.migrationCompleted)
+        }
+        KeychainSyncMigrator.migrate(diagnostics: diagnostics) { _, _ in errSecItemNotFound }
+        XCTAssertTrue(diagnostics.migrationCompleted)
+    }
+
     func testAFailedAddIsReported() {
         addStatus = errSecNotAvailable
         XCTAssertThrowsError(try save("new"))

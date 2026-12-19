@@ -72,6 +72,8 @@ struct ContentView: View {
             selectedTab = 0
             showingSetup = true
         }
+        .messageAlert("Nothing Changed", $providerManager.refusedChange)
+        .messageAlert("Settings Not Changed", $settingsViewModel.refusedChange)
         .alert("We Reorganized", isPresented: $showingTabReorgTip) {
             Button("Got It") {
                 Task { await settingsViewModel.markTabReorgTipSeen() }
@@ -195,6 +197,8 @@ struct ContentView: View {
         withAnimation(.easeOut(duration: 0.8)) {
             splashOpacity = 0
         }
+        // Settings that can't be read don't mean a first start.
+        guard settingsViewModel.hasLoadedSettings else { return }
         if !settingsViewModel.settings.hasCompletedSetup {
             showingSetup = true
         } else if !settingsViewModel.settings.hasSeenTabReorgTip {

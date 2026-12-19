@@ -52,7 +52,7 @@ struct ChannelListView: View {
                         EmptyStateView(
                             title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
                             systemImage: "server.rack",
-                            description: providerManager.accountsProblem?.message
+                            description: providerManager.accountsProblem?.message(for: "saved accounts")
                                 ?? "Add an account in Settings → Accounts to get started."
                         )
                         .containerRelativeFrame([.horizontal, .vertical])

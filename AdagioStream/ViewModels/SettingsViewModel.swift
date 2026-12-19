@@ -9,6 +9,8 @@ public final class SettingsViewModel: ObservableObject {
 
     @Published public var settings: AppSettings
     @Published public var settingsError: String?
+    /// Why a setting was not changed.
+    @Published var refusedChange: String?
     @Published private(set) var isSXMSelectionPersistenceInFlight = false
 
     private let persistence = PersistenceService.shared
@@ -17,6 +19,8 @@ public final class SettingsViewModel: ObservableObject {
     private let settingsFilename: String
     var settingsSaver: SettingsSaver
     private(set) var hasLoadedSettings = false
+    /// The stored settings could not be read, so they must not be replaced.
+    private var isLocked = false
     private var cancellables = Set<AnyCancellable>()
     private var settingsPersistenceTail: Task<Void, Never>?
 
@@ -52,16 +56,32 @@ public final class SettingsViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        NotificationCenter.storedDataMayBeReadable
+            .sink { [weak self] _ in
+                Task { @MainActor in if self?.isLocked == true { await self?.loadSettings() } }
+            }
+            .store(in: &cancellables)
         if automaticallyLoad {
             Task { await loadSettings() }
         }
     }
 
     public func loadSettings() async {
-        var loadedSettings: AppSettings = await persistence.loadOrDefault(
-            from: settingsFilename,
-            default: .default
-        )
+        var loadedSettings = AppSettings.default
+        do {
+            if let stored: AppSettings = try await persistence.stored(in: settingsFilename) { loadedSettings = stored }
+        } catch {
+            guard StoredDataProblem(error) == .undecodable else {
+                isLocked = true
+                return
+            }
+            // Refusing every change would show the setup at each start.
+            await persistence.setAside(settingsFilename)
+        }
+        if isLocked {
+            isLocked = false
+            refusedChange = nil
+        }
         var migrationNote: String?
         if loadedSettings.bufferDuration > 15 {
             loadedSettings.bufferDuration = 15
@@ -182,12 +202,28 @@ public final class SettingsViewModel: ObservableObject {
         return identifier.isEmpty ? "unknown" : identifier
     }
 
-    public func saveSettings() async {
+    /// Nil unless the stored settings can't be read. Tries once more; if that works, the change
+    /// that was refused can be made again.
+    private func refusal() async -> String? {
+        guard isLocked else { return nil }
+        await loadSettings()
+        if !hasLoadedSettings { settings = .default }
+        return StoredDataProblem.locked.message(for: "settings")
+    }
+
+    /// False, with `refusedChange` set, when nothing was changed.
+    @discardableResult
+    public func saveSettings() async -> Bool {
+        if let refusal = await refusal() {
+            refusedChange = refusal
+            return false
+        }
         await performOrderedSettingsPersistence {
             let settingsToSave = self.settings
             try? await self.settingsSaver(settingsToSave, self.settingsFilename)
         }
         audioPlayer.updateBufferDuration(settings.bufferDuration)
+        return true
     }
 
     func migrateSXMGroupSelectionIfNeeded() async {
@@ -224,21 +260,21 @@ public final class SettingsViewModel: ObservableObject {
 
     public func updateChannelSortOrder(_ order: ChannelSortOrder, providerManager: ProviderManager) async {
         settings.channelSortOrder = order
-        await saveSettings()
+        guard await saveSettings() else { return }
         providerManager.channelSortOrder = order
         providerManager.rebuildVisibleGroups()
     }
 
     public func updateGroupSortOrder(_ order: ChannelSortOrder, providerManager: ProviderManager) async {
         settings.groupSortOrder = order
-        await saveSettings()
+        guard await saveSettings() else { return }
         providerManager.groupSortOrder = order
         providerManager.rebuildVisibleGroups()
     }
 
     public func updateChannelGroupingMode(_ mode: ChannelGroupingMode, providerManager: ProviderManager) async {
         settings.channelGroupingMode = mode
-        await saveSettings()
+        guard await saveSettings() else { return }
         providerManager.channelGroupingMode = mode
         providerManager.rebuildVisibleGroups()
     }
@@ -248,7 +284,7 @@ public final class SettingsViewModel: ObservableObject {
     /// needed — CarPlayTemplateManager observes providerManager.carPlaySourceOrder.
     public func updateCarPlaySourceOrder(_ order: CarPlaySourceOrder, providerManager: ProviderManager) async {
         settings.carPlaySourceOrder = order
-        await saveSettings()
+        guard await saveSettings() else { return }
         providerManager.carPlaySourceOrder = order
     }
 
@@ -290,11 +326,16 @@ public final class SettingsViewModel: ObservableObject {
     func resetAfterDeletingAllData() {
         settings = .default
         settingsError = nil
+        isLocked = false
     }
 
     private func persistSXMSettings(
         _ candidateProvider: @escaping @MainActor () -> AppSettings
     ) async -> AppSettings? {
+        if let refusal = await refusal() {
+            settingsError = refusal
+            return nil
+        }
         guard !isSXMSelectionPersistenceInFlight else { return nil }
         isSXMSelectionPersistenceInFlight = true
         defer { isSXMSelectionPersistenceInFlight = false }

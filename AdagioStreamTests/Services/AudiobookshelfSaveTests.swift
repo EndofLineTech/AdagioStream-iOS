@@ -126,6 +126,53 @@ final class AudiobookshelfSaveTests: XCTestCase {
 
     /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
     /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
+    /// beads_mobilemusic-yf64: each screen has its own `AudiobookshelfAuth`, so a refresh can
+    /// end after another one deleted the account.
+    func testARefreshThatEndsAfterTheDeleteStoresNothing() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let refreshing = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let started = expectation(description: "refresh started")
+        let deleted = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in
+            started.fulfill()
+            _ = deleted.wait(timeout: .now() + 5)
+            return .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}")
+        }
+        let refresh = Task { try await refreshing.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        let wasDeleted = await manager.deleteProvider(provider)
+        XCTAssertTrue(wasDeleted)
+        deleted.signal()
+        try await refresh.value
+        XCTAssertNil(store.tokens)
+
+        // The same account can be added again.
+        answer(librariesStatus: 200)
+        let wasSaved = await manager.addProvider(account("old", password: "p"))
+        XCTAssertTrue(wasSaved)
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    /// Delete All My Data knows no account IDs, so it covers every sign-in in use.
+    func testARefreshThatEndsAfterDeleteAllStoresNothing() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let auth = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        AudiobookshelfAuth.deleteAllTokens { self.store.tokens = nil }
+        answerRefresh()
+        try await auth.refresh()
+        XCTAssertNil(store.tokens)
+    }
+
+    private func answerRefresh() {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in
+            .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}")
+        }
+    }
+
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {
         let manager = makeManager(stored: account("good"))
         MockURLProtocolHandler.responder = { request in

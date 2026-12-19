@@ -7,6 +7,7 @@ struct AddToPlaylistSheet: View {
 
     @State private var selectedPlaylistID: UUID?
     @State private var selectedGroupID: UUID?
+    @State private var refused: String?
     @State private var showingNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var showingNewGroup = false
@@ -101,12 +102,16 @@ struct AddToPlaylistSheet: View {
                 Button("Create") {
                     let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
                     if !name.isEmpty {
-                        let playlist = playlistManager.createPlaylist(name: name)
-                        selectedPlaylistID = playlist.id
-                        selectedGroupID = nil
+                        if let playlist = playlistManager.createPlaylist(name: name) {
+                            selectedPlaylistID = playlist.id
+                            selectedGroupID = nil
+                        } else {
+                            refused = playlistManager.refusedMessage
+                        }
                     }
                 }
             }
+            .messageAlert("Playlist Not Created", $refused)
             .alert("New Group", isPresented: $showingNewGroup) {
                 TextField("Group name", text: $newGroupName)
                 Button("Cancel", role: .cancel) { }

@@ -22,24 +22,7 @@ struct ProviderStore {
     }
 }
 
-/// Accounts are stored, but the app can't use them. They count as neither "none" nor
-/// deleted: nothing may be saved over them.
-public enum StoredAccountsProblem {
-    /// The Keychain can't be read, for example before the first unlock after a restart.
-    case locked
-    /// They were read, but this version of the app understands none of them.
-    case undecodable
-
-    public var message: String {
-        switch self {
-        case .locked:
-            return "Your saved accounts can't be read right now. Unlock the device and try again."
-        case .undecodable:
-            return "Your saved accounts can't be read by this version of the app. Update the app, "
-                + "or start over with Settings → Advanced → Delete All My Data."
-        }
-    }
-}
+public typealias StoredAccountsProblem = StoredDataProblem
 
 /// App-wide provider + channel state. Owns the persisted provider list
 /// (Keychain), channel materialization from each provider, EPG merge,
@@ -131,11 +114,16 @@ public final class ProviderManager: ObservableObject {
     private let store: ProviderStore
     /// Reads the settings and the stored accounts at launch; see `canChangeProviders`.
     private var startup: Task<Void, Never>?
-    /// Set while `providers` is empty although accounts are stored.
+    /// Set while `providers` is empty although accounts are stored. Adding one is still
+    /// possible if the others are in `undecodableProviders`.
     @Published public private(set) var accountsProblem: StoredAccountsProblem?
     /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
     /// Every save writes them back.
     private var undecodableProviders: [Any] = []
+    /// Why a favorite or group was not changed. Separate from `error`, which is about loading.
+    @Published var refusedChange: String?
+    /// Files of this class that are stored but not in memory. They are never saved over.
+    private var unreadable: [String: StoredDataProblem] = [:]
 
     /// Test seam: overrides the Subsonic ping logic so unit tests can inject
     /// a mock validator without constructing a real NavidromeAPI.
@@ -196,13 +184,11 @@ public final class ProviderManager: ObservableObject {
             .store(in: &cancellables)
 
         // The accounts can't be read before the first unlock, where CarPlay can start the app.
-        for name in Self.accountsMayBeReadable {
-            NotificationCenter.default.publisher(for: name)
-                .sink { [weak self] _ in
-                    Task { @MainActor [weak self] in await self?.rereadUnreadableProviders() }
-                }
-                .store(in: &cancellables)
-        }
+        NotificationCenter.storedDataMayBeReadable
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.rereadLockedData() }
+            }
+            .store(in: &cancellables)
 
         if automaticallyLoad {
             let startup = Task {
@@ -222,9 +208,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     func loadPersistedSettings() async {
-        let settings: AppSettings = await persistence.loadOrDefault(
-            from: settingsFilename, default: .default
-        )
+        let settings: AppSettings = await read(settingsFilename) { nil } ?? .default
         channelSortOrder = settings.channelSortOrder
         groupSortOrder = settings.groupSortOrder
         channelGroupingMode = settings.channelGroupingMode
@@ -233,6 +217,27 @@ public final class ProviderManager: ObservableObject {
         // Before any channel loads: a toggle made meanwhile must not save over the stored list.
         favoriteGroupOrder = await loadFavoriteGroupOrder()
         savedEnabledGroups = await loadEnabledGroups()
+    }
+
+    /// What `file` holds, nil when nothing is stored. When it can't be read, that is noted in
+    /// `unreadable`, and the result is `current`.
+    private func read<T: Decodable & Sendable>(_ file: String, else current: () -> T?) async -> T? {
+        do {
+            let stored: T? = try await persistence.stored(in: file)
+            unreadable[file] = nil
+            return stored
+        } catch {
+            unreadable[file] = StoredDataProblem(error)
+            return current()
+        }
+    }
+
+    /// Call before saving `file`. False, with `refusedChange` set, when that would replace something
+    /// that could not be read.
+    private func canSave(_ file: String, _ what: String) -> Bool {
+        guard let problem = unreadable[file] else { return true }
+        refusedChange = problem.message(for: what)
+        return false
     }
 
     func setSXMGroupSelection(_ groupNames: Set<String>) {
@@ -263,7 +268,6 @@ public final class ProviderManager: ObservableObject {
         }
         undecodableProviders = []
         guard let data else {
-            accountsProblem = nil
             await loadProvidersFromOldFile()
             return
         }
@@ -290,23 +294,19 @@ public final class ProviderManager: ObservableObject {
 
     /// Migration: load from plaintext file, move to Keychain, delete file
     private func loadProvidersFromOldFile() async {
-        providers = await persistence.loadOrDefault(from: Constants.StorageKeys.providers, default: [])
+        providers = await read(Constants.StorageKeys.providers) { nil } ?? []
+        accountsProblem = unreadable[Constants.StorageKeys.providers]
         if !providers.isEmpty, (try? store(providers)) != nil {
             await persistence.delete(Constants.StorageKeys.providers)
         }
     }
 
-    #if canImport(UIKit)
-    private static let accountsMayBeReadable = [
-        UIApplication.protectedDataDidBecomeAvailableNotification, UIScene.willEnterForegroundNotification,
-    ]
-    #else
-    private static let accountsMayBeReadable: [Notification.Name] = []
-    #endif
-
-    private func rereadUnreadableProviders() async {
+    private func rereadLockedData() async {
         await startup?.value
-        if accountsProblem != nil { await loadChannels() }
+        guard accountsProblem != nil || unreadable.values.contains(.locked) else { return }
+        KeychainSyncMigrator.runIfNeeded()
+        await loadChannels()
+        if !unreadable.values.contains(.locked) { refusedChange = nil }
     }
 
     /// Call before changing `providers`. The launch read replaces the whole list when it ends,
@@ -315,8 +315,9 @@ public final class ProviderManager: ObservableObject {
     private func canChangeProviders() async -> Bool {
         await startup?.value
         if accountsProblem != nil { await loadProviders() }
-        guard let accountsProblem else { return true }
-        error = accountsProblem.message
+        // Accounts this version doesn't know are written back by every save.
+        guard let accountsProblem, undecodableProviders.isEmpty || accountsProblem == .locked else { return true }
+        error = accountsProblem.message(for: "saved accounts")
         return false
     }
 
@@ -648,6 +649,7 @@ public final class ProviderManager: ObservableObject {
         do {
             try store(changed)
             providers = changed
+            accountsProblem = changed.isEmpty && !undecodableProviders.isEmpty ? .undecodable : nil
             return true
         } catch {
             DebugLogger.shared.log("saveProviders: FAILED — \(String(describing: error))", category: .providers)
@@ -800,6 +802,9 @@ public final class ProviderManager: ObservableObject {
     /// the load runs again when the accounts changed meanwhile. With no accounts left
     /// (Delete All Data) the running load is stopped instead.
     public func loadChannels() async {
+        if unreadable[settingsFilename] == .locked || unreadable[Constants.StorageKeys.favoriteGroups] == .locked {
+            await loadPersistedSettings()
+        }
         if accountsProblem != nil { await loadProviders() }
         if accountsProblem != nil, providers.isEmpty {
             await loadChannelsWithoutProviders()
@@ -921,7 +926,7 @@ public final class ProviderManager: ObservableObject {
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
-            loadSucceeded: errors.isEmpty
+            loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
         )
 
         await reconcileGroupPreferences()
@@ -935,12 +940,15 @@ public final class ProviderManager: ObservableObject {
     }
 
     func loadChannelsWithoutProviders() async {
-        if let accountsProblem { error = accountsProblem.message }
+        if let accountsProblem { error = accountsProblem.message(for: "saved accounts") }
         await customPlaylistManager.waitUntilHydrated()
         favoriteOrder = await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
         // Accounts that can't be read still have groups: an empty list would not be complete.
-        updateRawChannelGroupInventory(providerChannels: [], loadSucceeded: accountsProblem == nil)
+        updateRawChannelGroupInventory(
+            providerChannels: [],
+            loadSucceeded: accountsProblem == nil && customPlaylistManager.problem != .locked
+        )
         applyGroupFilter()
         refreshSXMChannelMatches()
     }
@@ -1115,10 +1123,12 @@ public final class ProviderManager: ObservableObject {
         allGroupCounts = grouped.mapValues(\.count)
 
         // Show groups the user just created. The first list seen is the stored one:
-        // a group hidden there stays hidden.
-        let names = Set(playlists.flatMap(\.groups).map(\.name))
-        if let known = knownCustomGroups { newCustomGroups.formUnion(names.subtracting(known)) }
-        knownCustomGroups = names
+        // a group hidden there stays hidden. Playlists that can't be read yet don't count.
+        if customPlaylistManager.problem == nil {
+            let names = Set(playlists.flatMap(\.groups).map(\.name))
+            if let known = knownCustomGroups { newCustomGroups.formUnion(names.subtracting(known)) }
+            knownCustomGroups = names
+        }
         savedEnabledGroups?.formUnion(newCustomGroups)
     }
 
@@ -1150,7 +1160,17 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// False, with `refusedChange` set, while the stored favorites can't be read.
+    private func canChangeFavorites() async -> Bool {
+        if unreadable[Constants.StorageKeys.favorites] != nil {
+            favoriteOrder = await loadFavoriteOrder()
+            for id in favoriteOrder { setFavorite(true, forChannelID: id) }
+        }
+        return canSave(Constants.StorageKeys.favorites, "favorites")
+    }
+
     public func toggleFavorite(_ channel: Channel) async {
+        guard await canChangeFavorites() else { return }
         let newValue: Bool
         if let index = channels.firstIndex(where: { $0.id == channel.id }) {
             newValue = !channels[index].isFavorite
@@ -1195,6 +1215,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func clearFavorites() async {
+        guard await canChangeFavorites() else { return }
         for id in favoriteOrder {
             setFavorite(false, forChannelID: id)
         }
@@ -1246,28 +1267,11 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadFavoriteOrder() async -> [String] {
-        // Try loading as ordered array first
-        let order: [String] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.favorites, default: []
-        )
-        if !order.isEmpty { return order }
-
-        // Migration: load legacy Set<String> and convert to array
-        let legacySet: Set<String> = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.favorites, default: []
-        )
-        if !legacySet.isEmpty {
-            let migrated = Array(legacySet)
-            do {
-                try await persistence.save(migrated, to: Constants.StorageKeys.favorites)
-            } catch {}
-            return migrated
-        }
-
-        return []
+        await read(Constants.StorageKeys.favorites) { favoriteOrder } ?? []
     }
 
     private func saveFavoriteOrder() async {
+        guard canSave(Constants.StorageKeys.favorites, "favorites") else { return }
         do {
             try await persistence.save(favoriteOrder, to: Constants.StorageKeys.favorites)
         } catch {
@@ -1356,8 +1360,7 @@ public final class ProviderManager: ObservableObject {
     public func toggleGroupEnabled(_ group: String) async {
         // The intent is what the user saw, not what a re-read of the file may hold.
         let enable = !isGroupEnabled(group)
-        await retryUnreadableEnabledGroups()
-        enabledGroupsFileUnreadable = false
+        guard await canChangeEnabledGroups() else { return }
         if savedEnabledGroups != nil {
             if enable {
                 savedEnabledGroups?.insert(group)
@@ -1378,8 +1381,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func setAllGroupsEnabled(_ enabled: Bool) async {
-        await retryUnreadableEnabledGroups()
-        enabledGroupsFileUnreadable = false
+        guard await canChangeEnabledGroups() else { return }
         savedEnabledGroups = enabled ? nil : []
         await saveEnabledGroups(userHidGroups: !enabled)
         applyGroupFilter()
@@ -1390,6 +1392,8 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func toggleGroupFavorite(_ group: String) async {
+        if unreadable[Constants.StorageKeys.favoriteGroups] != nil { favoriteGroupOrder = await loadFavoriteGroupOrder() }
+        guard canSave(Constants.StorageKeys.favoriteGroups, "favorite groups") else { return }
         if let index = favoriteGroupOrder.firstIndex(of: group) {
             favoriteGroupOrder.remove(at: index)
         } else {
@@ -1491,10 +1495,21 @@ public final class ProviderManager: ObservableObject {
     /// doesn't exist. The NUL keeps it apart from real group names.
     nonisolated static let allGroupsHiddenMarker = "\u{0}all-groups-hidden"
 
-    /// Set when the stored hidden-groups file exists but could not be read. The
-    /// file is then left alone until the user changes a group, so that a read
-    /// error (or a launch with the data not yet readable) cannot cost them their choices.
-    private var enabledGroupsFileUnreadable = false
+    /// Set when the stored hidden-groups file exists but could not be read. The file is
+    /// then left alone, so that a launch with the data not yet readable can't cost the
+    /// user their choices.
+    private var enabledGroupsFileUnreadable: Bool { unreadable[Constants.StorageKeys.enabledGroups] != nil }
+
+    /// Before the user changes a group. A file that will never be readable is set aside.
+    private func canChangeEnabledGroups() async -> Bool {
+        await retryUnreadableEnabledGroups()
+        let file = Constants.StorageKeys.enabledGroups
+        if unreadable[file] == .undecodable {
+            await persistence.setAside(file)
+            unreadable[file] = nil
+        }
+        return canSave(file, "hidden groups")
+    }
 
     /// Before a change is applied on top of the saved choice: if the file could not
     /// be read earlier, try once more. When it now reads, the change builds on its
@@ -1524,16 +1539,9 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadEnabledGroups() async -> Set<String>? {
-        enabledGroupsFileUnreadable = false
-        guard await persistence.fileExists(Constants.StorageKeys.enabledGroups) else { return nil }
-        let arr: [String]
-        do {
-            arr = try await persistence.load(from: Constants.StorageKeys.enabledGroups)
-        } catch {
-            // Keep the file; nil shows every group until the user changes one.
-            enabledGroupsFileUnreadable = true
-            return nil
-        }
+        // Nil shows every group until the file can be read or the user changes one.
+        let stored: [String]? = await read(Constants.StorageKeys.enabledGroups) { nil }
+        guard let arr = stored else { return nil }
         // Not a choice the user made (see allGroupsHiddenMarker): drop it (all enabled).
         guard !arr.isEmpty else {
             await persistence.delete(Constants.StorageKeys.enabledGroups)
@@ -1543,6 +1551,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func saveFavoriteGroupOrder() async {
+        guard canSave(Constants.StorageKeys.favoriteGroups, "favorite groups") else { return }
         do {
             try await persistence.save(favoriteGroupOrder, to: Constants.StorageKeys.favoriteGroups)
         } catch {
@@ -1551,6 +1560,6 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadFavoriteGroupOrder() async -> [String] {
-        await persistence.loadOrDefault(from: Constants.StorageKeys.favoriteGroups, default: [])
+        await read(Constants.StorageKeys.favoriteGroups) { favoriteGroupOrder } ?? []
     }
 }

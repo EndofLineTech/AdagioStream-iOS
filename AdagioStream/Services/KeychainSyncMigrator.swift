@@ -64,12 +64,25 @@ public enum KeychainSyncMigrator {
     ) {
         // Never on a test run: it would mark the user's own migration as done.
         guard !StorageLocation.isTestRun else { return }
+        migrate(diagnostics: diagnostics, copyMatching: SecItemCopyMatching)
+    }
+
+    typealias CopyMatching = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+
+    /// `copyMatching` is a test seam for the scan.
+    static func migrate(diagnostics: MigrationDiagnostics, copyMatching: CopyMatching) {
         guard !diagnostics.migrationCompleted else {
             os_log("Migration already completed — skipping", log: log, type: .info)
             return
         }
 
-        let candidates = scanLegacyItems()
+        guard let candidates = scanLegacyItems(copyMatching) else {
+            // Not the same as "nothing there": leave it for the next launch or unlock.
+            diagnostics.recordRunStart(itemsFound: 0)
+            diagnostics.recordFailed("stored items could not be read")
+            os_log("Keychain could not be read; trying again later", log: log, type: .error)
+            return
+        }
         diagnostics.recordRunStart(itemsFound: candidates.count)
 
         if candidates.isEmpty {
@@ -113,9 +126,11 @@ public enum KeychainSyncMigrator {
     }
 
     /// Returns the subset of `knownAccounts` that have a legacy
-    /// (non-synchronizable) Keychain entry.
-    private static func scanLegacyItems() -> [String] {
-        knownAccounts.filter { account in
+    /// (non-synchronizable) Keychain entry. Nil when that can't be told, for example
+    /// before the first unlock.
+    private static func scanLegacyItems(_ copyMatching: CopyMatching) -> [String]? {
+        var found: [String] = []
+        for account in knownAccounts {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -125,9 +140,14 @@ public enum KeychainSyncMigrator {
                 kSecReturnAttributes as String: true,
             ]
             var result: AnyObject?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            return status == errSecSuccess
+            let status = copyMatching(query as CFDictionary, &result)
+            switch status {
+            case errSecSuccess: found.append(account)
+            case errSecItemNotFound: break
+            default: return nil
+            }
         }
+        return found
     }
 
     /// Migrates one account from legacy to synchronizable attributes.

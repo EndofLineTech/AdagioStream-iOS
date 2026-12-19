@@ -9,9 +9,9 @@ struct SavedSongsView: View {
             Group {
                 if savedSongsManager.songs.isEmpty {
                     EmptyStateView(
-                        title: "No Loved Songs",
+                        title: savedSongsManager.problem == nil ? "No Loved Songs" : "Can't Read Loved Songs",
                         systemImage: "heart",
-                        description: "Tap the heart in Now Playing to love songs."
+                        description: savedSongsManager.refusedMessage ?? "Tap the heart in Now Playing to love songs."
                     )
                 } else {
                     List {

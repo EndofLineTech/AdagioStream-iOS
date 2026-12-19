@@ -13,7 +13,7 @@ struct DataDeletionService {
     ) async {
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
-        KeychainService.deleteAll()
+        AudiobookshelfAuth.deleteAllTokens()
 
         // 2. App Support files — all JSON data
         let persistence = PersistenceService.shared

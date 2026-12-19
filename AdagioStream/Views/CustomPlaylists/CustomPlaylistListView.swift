@@ -11,6 +11,7 @@ struct CustomPlaylistListView: View {
     @State private var m3uToEdit: Provider?
     @State private var m3uToDelete: Provider?
     @State private var changeError: String?
+    @State private var refused: String?
     @State private var playlistToDelete: CustomPlaylist?
 
     private var m3uProviders: [Provider] {
@@ -25,9 +26,10 @@ struct CustomPlaylistListView: View {
             Group {
                 if playlistManager.playlists.isEmpty && m3uProviders.isEmpty {
                     EmptyStateView(
-                        title: "No Playlists",
+                        title: playlistManager.problem == nil ? "No Playlists" : "Can't Read Playlists",
                         systemImage: "music.note.list",
-                        description: "Tap + to create a custom playlist or add an M3U."
+                        description: playlistManager.refusedMessage
+                            ?? "Tap + to create a custom playlist or add an M3U."
                     )
                 } else {
                     List {
@@ -56,6 +58,10 @@ struct CustomPlaylistListView: View {
                                     }
                                 }
                             }
+                        }
+
+                        if let message = playlistManager.refusedMessage {
+                            Section("Playlists") { Text(message).foregroundStyle(.secondary) }
                         }
 
                         if !playlistManager.playlists.isEmpty {
@@ -147,7 +153,8 @@ struct CustomPlaylistListView: View {
                     Text("Are you sure you want to delete \"\(provider.name)\"? Its channels will be removed.")
                 }
             }
-            .accountErrorAlert($changeError)
+            .messageAlert("Account Not Changed", $changeError)
+            .messageAlert("Playlist Not Created", $refused)
             // uxc.6: playlist deletion (context menu + swipe) had no
             // confirmation, unlike the M3U delete above — same pattern.
             .confirmationDialog(
@@ -175,8 +182,8 @@ struct CustomPlaylistListView: View {
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        _ = playlistManager.createPlaylist(name: name)
+                    if !name.isEmpty, playlistManager.createPlaylist(name: name) == nil {
+                        refused = playlistManager.refusedMessage
                     }
                 }
             }

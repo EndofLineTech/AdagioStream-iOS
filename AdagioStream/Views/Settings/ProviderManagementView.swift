@@ -17,7 +17,7 @@ struct ProviderManagementView: View {
                 EmptyStateView(
                     title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
                     systemImage: "server.rack",
-                    description: providerManager.accountsProblem?.message
+                    description: providerManager.accountsProblem?.message(for: "saved accounts")
                         ?? "Add a Navidrome, Audiobookshelf, or Xtream Codes account to get started.",
                     actionLabel: "Add Account"
                 ) {
@@ -108,7 +108,7 @@ struct ProviderManagementView: View {
                 Text(deleteConfirmationMessage(for: provider))
             }
         }
-        .accountErrorAlert($changeError)
+        .messageAlert("Account Not Changed", $changeError)
     }
 
     /// beads_mobilemusic-uxb.5: Subsonic/Audiobookshelf contribute zero
@@ -179,9 +179,9 @@ struct ProviderManagementView: View {
 }
 
 extension View {
-    /// Says why an account could not be deleted or switched on or off.
-    func accountErrorAlert(_ message: Binding<String?>) -> some View {
-        alert("Account Not Changed", isPresented: .init(
+    /// Says why something was not changed.
+    func messageAlert(_ title: String, _ message: Binding<String?>) -> some View {
+        alert(title, isPresented: .init(
             get: { message.wrappedValue != nil },
             set: { if !$0 { message.wrappedValue = nil } }
         )) {

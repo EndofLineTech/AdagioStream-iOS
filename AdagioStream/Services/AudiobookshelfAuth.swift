@@ -53,6 +53,34 @@ private extension CharacterSet {
     }()
 }
 
+/// Remembers when accounts were deleted, so that a refresh still running in another
+/// `AudiobookshelfAuth` doesn't store (or clear) tokens afterwards.
+private final class TokenDeletions: @unchecked Sendable {
+    static let shared = TokenDeletions()
+    private let lock = NSLock()
+    private var count = 0
+    private var lastByKey: [String: Int] = [:]
+    private var lastOfAll = 0
+
+    var now: Int { lock.withLock { count } }
+
+    /// Deletes the tokens under `key`; nil: all of them.
+    func delete(_ key: String?, _ clear: () -> Void) {
+        lock.withLock {
+            count += 1
+            if let key { lastByKey[key] = count } else { lastOfAll = count }
+            clear()
+        }
+    }
+
+    /// Runs `change` unless the tokens under `key` were deleted after `start`.
+    func unlessDeleted(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
+        try lock.withLock {
+            if max(lastByKey[key] ?? 0, lastOfAll) <= start { try change() }
+        }
+    }
+}
+
 /// Audiobookshelf JWT auth: login, refresh with token rotation, and a
 /// 401 → refresh → retry wrapper. JWT-only (min server 2.26.0); no legacy
 /// static-token fallback per PO decision.
@@ -123,6 +151,8 @@ public actor AudiobookshelfAuth {
     private let session: URLSession
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
+    /// Tokens deleted after this are not stored again by this instance.
+    private let createdAt = TokenDeletions.shared.now
 
     private var tokens: Tokens?
     /// True while an account is checked before it is saved: tokens stay in memory.
@@ -285,7 +315,7 @@ public actor AudiobookshelfAuth {
         guard isUnsaved, let tokens else { return }
         replacedTokens = loadTokens(tokenStoreKey)
         do {
-            try saveTokens(tokens, tokenStoreKey)
+            try storeUnlessDeleted(tokens)
         } catch {
             throw AuthError.tokensNotStored
         }
@@ -300,16 +330,31 @@ public actor AudiobookshelfAuth {
         didStoreTokens = false
         isUnsaved = true
         if let replacedTokens {
-            try? saveTokens(replacedTokens, tokenStoreKey)
+            try? storeUnlessDeleted(replacedTokens)
         } else {
-            clearTokens(tokenStoreKey)
+            clearUnlessDeleted()
         }
     }
 
     /// The account was deleted.
     func deleteTokens() {
         tokens = nil
-        clearTokens(tokenStoreKey)
+        TokenDeletions.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
+    }
+
+    /// Delete All My Data. `clear` is a test seam.
+    static func deleteAllTokens(_ clear: () -> Void = { KeychainService.deleteAll() }) {
+        TokenDeletions.shared.delete(nil, clear)
+    }
+
+    private func storeUnlessDeleted(_ pair: Tokens) throws {
+        try TokenDeletions.shared.unlessDeleted(tokenStoreKey, since: createdAt) {
+            try saveTokens(pair, tokenStoreKey)
+        }
+    }
+
+    private func clearUnlessDeleted() {
+        TokenDeletions.shared.unlessDeleted(tokenStoreKey, since: createdAt) { clearTokens(tokenStoreKey) }
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -375,12 +420,12 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        if !isUnsaved { try? saveTokens(pair, tokenStoreKey) }
+        if !isUnsaved { try? storeUnlessDeleted(pair) }
     }
 
     private func forgetTokens() {
         tokens = nil
-        if !isUnsaved { clearTokens(tokenStoreKey) }
+        if !isUnsaved { clearUnlessDeleted() }
     }
 
     // MARK: - Networking helper

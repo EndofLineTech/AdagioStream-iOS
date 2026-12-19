@@ -19,13 +19,13 @@ public actor ABSProgressSyncQueue {
     public static let shared = ABSProgressSyncQueue()
 
     private let fileURL: URL
-    private var pending: [ABSProgressUpdate]
+    private var pending: [ABSProgressUpdate] = []
+    /// The stored updates are in `pending`. Until then (a locked device) nothing is saved.
+    private var isLoaded = false
 
     /// - Parameter fileURL: override for tests; defaults to App Support.
     public init(fileURL: URL? = nil) {
-        let url = fileURL ?? Self.defaultFileURL()
-        self.fileURL = url
-        self.pending = Self.load(from: url)
+        self.fileURL = fileURL ?? Self.defaultFileURL()
     }
 
     // MARK: - Pure merge (unit-tested)
@@ -57,12 +57,16 @@ public actor ABSProgressSyncQueue {
 
     /// Adds (or supersedes) a book's progress in the queue and persists it.
     public func enqueue(_ update: ABSProgressUpdate) {
+        loadIfNeeded()
         pending = Self.merge(pending, with: update)
         persist()
     }
 
     /// Current pending updates (snapshot).
-    public func snapshot() -> [ABSProgressUpdate] { pending }
+    public func snapshot() -> [ABSProgressUpdate] {
+        loadIfNeeded()
+        return pending
+    }
 
     /// The queued offline `currentTime` for one book (or one episode of a show,
     /// when `episodeId` is given), or `nil` if nothing is pending for it. Used
@@ -75,17 +79,17 @@ public actor ABSProgressSyncQueue {
     /// not necessarily the one being resumed (beads_mobilemusic-uxc kickback).
     /// Defaulting to `nil` keeps existing book call sites unchanged.
     public func pendingPosition(forBook id: String, episodeId: String? = nil) -> Double? {
-        pending.first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
+        snapshot().first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
     }
 
-    public var isEmpty: Bool { pending.isEmpty }
+    public var isEmpty: Bool { snapshot().isEmpty }
 
     /// Flushes the queue via the batch endpoint. On a 2xx the queue is cleared;
     /// otherwise it is kept for the next attempt. A network error also keeps the
     /// queue. Returns true when the flush succeeded (or there was nothing to send).
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
-        guard !pending.isEmpty else { return true }
+        guard !isEmpty else { return true }
         let batch = pending
         do {
             let status = try await api.batchUpdateProgress(batch)
@@ -104,6 +108,7 @@ public actor ABSProgressSyncQueue {
     // MARK: - Persistence
 
     private func persist() {
+        guard isLoaded else { return }
         if pending.isEmpty {
             try? FileManager.default.removeItem(at: fileURL)
             return
@@ -116,11 +121,17 @@ public actor ABSProgressSyncQueue {
         try? data.write(to: fileURL)
     }
 
-    private static func load(from url: URL) -> [ABSProgressUpdate] {
-        guard let data = try? Data(contentsOf: url),
-              let items = try? JSONDecoder().decode([ABSProgressUpdate].self, from: data)
-        else { return [] }
-        return items
+    private func loadIfNeeded() {
+        guard !isLoaded else { return }
+        do {
+            let stored: [ABSProgressUpdate]? = try PersistenceService.stored(at: fileURL)
+            pending = pending.reduce(stored ?? []) { Self.merge($0, with: $1) }
+        } catch {
+            guard StoredDataProblem(error) == .undecodable else { return }
+            PersistenceService.setAside(fileURL)
+        }
+        isLoaded = true
+        if !pending.isEmpty { persist() }
     }
 
     private static func defaultFileURL() -> URL {
