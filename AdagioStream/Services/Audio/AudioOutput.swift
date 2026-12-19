@@ -27,6 +27,14 @@ public final class AudioOutput {
     public static let sampleRate: UInt32 = 48000
     public static let channelCount: UInt32 = 2
 
+    #if DEBUG
+    /// Starting the real engine can deadlock the simulator under XCTest, so
+    /// there it only pretends to run. Tests pull from the ring themselves.
+    private static let isSimulated = NSClassFromString("XCTestCase") != nil
+    #else
+    private static let isSimulated = false
+    #endif
+
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var configChangeObserver: NSObjectProtocol?
@@ -99,13 +107,14 @@ public final class AudioOutput {
     /// Whether the render engine is actually running.  Callers use this to
     /// distinguish a genuinely-live session from a wedged one (engine stopped
     /// under us by iOS) without relying on higher-level flags.
-    public var isRunning: Bool { engine.isRunning }
+    public var isRunning: Bool { Self.isSimulated ? intendedToRun : engine.isRunning }
 
     /// Consecutive start-failure count, surfaced for the wedge watchdog's
     /// diagnostic snapshot.
     public var startFailureStreak: Int { consecutiveStartFailures }
 
     private init() {
+        if Self.isSimulated { return }
         // NON-INTERLEAVED (planar) float32.  iOS's AU buses only accept
         // planar formats on input; trying to connect an AVAudioSourceNode
         // configured with interleaved=true crashes inside

@@ -1,5 +1,6 @@
 #import "VLCAudioCallbackBridge.h"
 #import <stdatomic.h>
+#import <stdbool.h>
 #import <string.h>
 
 #pragma clang diagnostic push
@@ -33,10 +34,11 @@
 #pragma mark - Lock-free SPSC ring buffer
 
 // Capacity is in stereo FRAMES (one frame = 2 floats = 8 bytes).
-// 131072 frames at 48kHz ≈ 2.73 seconds — plenty of headroom against
-// AVAudioEngine render bursts while staying small enough that flushes
-// are cheap.  Must be a power of two so the wrap mask works.
-#define ADG_RING_CAPACITY 131072u
+// 262144 frames at 48kHz ≈ 5.46 seconds.  VLC delivers about 2 s ahead, and
+// up to 0.3 s more after a pause is requested, while the gate below keeps
+// the render block from draining it; anything that doesn't fit is lost.
+// Must be a power of two so the wrap mask works.
+#define ADG_RING_CAPACITY 262144u
 #define ADG_RING_MASK (ADG_RING_CAPACITY - 1u)
 #define ADG_FRAME_FLOATS 2u  // stereo
 
@@ -46,6 +48,19 @@ static float adg_ring_buffer[ADG_RING_CAPACITY * ADG_FRAME_FLOATS];
 // ambiguity that plagues mod-capacity index designs.
 static _Atomic uint64_t adg_ring_head = 0;  // producer writes here
 static _Atomic uint64_t adg_ring_tail = 0;  // consumer reads from here
+
+// While true the render block gets silence and the ring keeps its contents,
+// so a pause is immediate and loses nothing.
+static _Atomic bool adg_output_held = false;
+
+// Whether a flush by the player is ignored.  libVLC also flushes when a
+// stream ends, which would cut off the seconds still queued here.
+static _Atomic bool adg_ignore_player_flush = false;
+
+// Which attached player may use the ring.  stop() is asynchronous in this
+// MobileVLCKit, so a replaced player can still deliver samples, or a flush,
+// after its successor has started.
+static _Atomic uintptr_t adg_current_player = 0;
 
 static _Atomic long adg_play_count = 0;
 static _Atomic long adg_format_count = 0;
@@ -118,7 +133,7 @@ static void adg_ring_write(const int16_t *samples, uint64_t frames) {
 /// reads from the ring, keeping the render block allocation-free.
 static uint64_t adg_ring_read_planar(float *left, float *right,
                                      uint64_t max_frames) {
-    if (max_frames == 0) { return 0; }
+    if (max_frames == 0 || atomic_load_explicit(&adg_output_held, memory_order_acquire)) { return 0; }
     uint64_t tail = atomic_load_explicit(&adg_ring_tail, memory_order_relaxed);
     uint64_t head = atomic_load_explicit(&adg_ring_head, memory_order_acquire);
     uint64_t available = head - tail;
@@ -144,8 +159,13 @@ static void adg_ring_flush(void) {
 
 #pragma mark - libvlc callbacks
 
+static bool adg_is_current(void *data) {
+    return (uintptr_t)data == atomic_load_explicit(&adg_current_player, memory_order_acquire);
+}
+
 static void adg_audio_play_cb(void *data, const void *samples,
                               unsigned count, int64_t pts) {
+    if (!adg_is_current(data)) { return; }
     atomic_fetch_add_explicit(&adg_play_count, 1, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_count, (long)count, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_pts, (int_least64_t)pts, memory_order_relaxed);
@@ -162,7 +182,7 @@ static void adg_audio_pause_cb(void *data, int64_t pts) {
 static void adg_audio_resume_cb(void *data, int64_t pts) { }
 
 static void adg_audio_flush_cb(void *data, int64_t pts) {
-    adg_ring_flush();
+    if (adg_is_current(data) && !atomic_load_explicit(&adg_ignore_player_flush, memory_order_acquire)) { adg_ring_flush(); }
 }
 
 static void adg_audio_drain_cb(void *data) {
@@ -241,13 +261,15 @@ static void adg_audio_drain_cb(void *data) {
     libvlc_audio_set_format(mp, "FL32", sampleRate, channels);
     atomic_fetch_add_explicit(&adg_format_count, 1, memory_order_relaxed);
 
+    atomic_store_explicit(&adg_ignore_player_flush, false, memory_order_release);
+    uintptr_t token = atomic_fetch_add_explicit(&adg_current_player, 1, memory_order_acq_rel) + 1;
     libvlc_audio_set_callbacks(mp,
                                adg_audio_play_cb,
                                adg_audio_pause_cb,
                                adg_audio_resume_cb,
                                adg_audio_flush_cb,
                                adg_audio_drain_cb,
-                               NULL);
+                               (void *)token);
     return YES;
 }
 
@@ -256,6 +278,19 @@ static void adg_audio_drain_cb(void *data) {
                       maxFrames:(NSInteger)maxFrames {
     if (!left || !right || maxFrames <= 0) { return 0; }
     return (NSInteger)adg_ring_read_planar(left, right, (uint64_t)maxFrames);
+}
+
++ (void)setOutputHeld:(BOOL)held {
+    atomic_store_explicit(&adg_output_held, held, memory_order_release);
+}
+
++ (void)detachPlayer {
+    atomic_fetch_add_explicit(&adg_current_player, 1, memory_order_acq_rel);
+    adg_ring_flush();
+}
+
++ (void)ignorePlayerFlush {
+    atomic_store_explicit(&adg_ignore_player_flush, true, memory_order_release);
 }
 
 + (void)flushBuffer {

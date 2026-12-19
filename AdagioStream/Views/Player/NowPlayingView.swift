@@ -173,7 +173,7 @@ struct NowPlayingView: View {
                 }
 
                 // Status info
-                if audioPlayer.timeShiftBuffer.isTimeShifted {
+                if audioPlayer.isTimeShifted {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(.orange)
@@ -181,6 +181,7 @@ struct NowPlayingView: View {
                         Text(audioPlayer.statusText)
                             .font(.caption)
                             .foregroundStyle(.orange)
+                            .accessibilityLabel(audioPlayer.spokenStatusText)
                         Button {
                             audioPlayer.skipToLive()
                         } label: {
@@ -190,11 +191,13 @@ struct NowPlayingView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(Capsule().fill(.red))
+                                // uxd.2: 44pt min hit area — the pill itself stays small.
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        // uxd.2: 44pt min hit area — the pill itself stays small.
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityLabel("Skip to live")
+                        .accessibilityLabel("Jump to live")
+                        .accessibilityHint("Skips ahead to the live broadcast")
                     }
                     .padding(.top, 8)
                 } else if !audioPlayer.statusText.isEmpty {
@@ -204,7 +207,7 @@ struct NowPlayingView: View {
                                 .controlSize(.small)
                         } else {
                             Circle()
-                                .fill(.green)
+                                .fill(audioPlayer.timeShiftStatus == nil ? Color.green : .secondary)
                                 .frame(width: 8, height: 8)
                         }
                         Text(audioPlayer.statusText)
@@ -280,6 +283,7 @@ struct NowPlayingView: View {
                 }
             }
         }
+        .backToLiveToast(isPresented: audioPlayer.showsBackToLive)
         // d6q.6: Up-next queue sheet
         .sheet(isPresented: $showUpNext) {
             UpNextView()

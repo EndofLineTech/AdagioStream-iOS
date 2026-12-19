@@ -16,7 +16,7 @@ public final class SettingsViewModel: ObservableObject {
     private let providerManager: ProviderManager
     private let settingsFilename: String
     var settingsSaver: SettingsSaver
-    private var hasLoadedSettings = false
+    private(set) var hasLoadedSettings = false
     private var cancellables = Set<AnyCancellable>()
     private var settingsPersistenceTail: Task<Void, Never>?
 
@@ -340,6 +340,11 @@ public final class SettingsViewModel: ObservableObject {
 
     /// Toggles offline mode (l31.3).  When on, the Music tab restricts to
     /// downloaded tracks only and suppresses network browse/search calls.
+    public func updateSaveAudioWhenPaused(_ enabled: Bool) async {
+        settings.saveAudioWhenPaused = enabled
+        await saveSettings()
+    }
+
     public func updateOfflineMode(_ enabled: Bool) async {
         settings.offlineMode = enabled
         await saveSettings()

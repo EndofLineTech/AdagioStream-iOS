@@ -29,10 +29,50 @@ public enum Constants {
         public static let navidromeCache = "navidrome.sqlite"
     }
 
-    /// Time-shift buffer tunables.
+    /// Time-shift buffer tunables (docs/design/time-shift-buffer.md). The
+    /// times are shared with Android.
     public enum TimeShift {
+        /// Delay never exceeds this; the buffer is a rolling window of it.
         public static let maxDuration: TimeInterval = 120
-        public static let minBytes: Int = 4096
+        /// A smaller delay counts as live, a smaller saved buffer as none.
+        public static let minDuration: TimeInterval = 2
+        /// Capture stops and the buffer is discarded after this long paused.
+        public static let idleLimit: TimeInterval = 15 * 60
+        /// Kept beyond the window and the player's cushion.
+        public static let slack: TimeInterval = 10
+
+        /// No data for this long counts as a drop (HLS: three target durations).
+        public static let stallLimit: TimeInterval = 10
+        /// Wait before the retry of a capture that dropped while paused or behind.
+        public static let retryDelay: TimeInterval = 2
+        /// A retry that received less than this didn't recover.
+        public static let minRetryBytes: Int64 = 4096
+        /// Longest wait for an answer when reconnecting.
+        public static let reconnectTimeout: TimeInterval = 10
+        /// A longer silence than a stall and this means the app was asleep.
+        /// HLS needs up to three answers: playlist, variant and segment.
+        public static let reconnectAllowance: TimeInterval = 35
+
+        /// A station that hasn't shown its format by then goes to the player as is.
+        public static let probeBytes = 65_536
+        public static let probeTime: TimeInterval = 5
+        /// So does one the player makes no sound of in its buffer time plus this.
+        public static let silentStartAllowance: TimeInterval = 5
+        /// A response with a length up to this is a file, not a live stream.
+        public static let maxFileBytes: Int64 = 1 << 30
+        public static let maxPlaylistBytes = 1 << 20
+        public static let maxRedirects = 20
+
+        /// Unread audio above this moves from memory to disk.
+        public static let maxMemoryBytes: Int64 = 4 << 20
+        /// Unread audio above this while live: the server sends faster than
+        /// real time, so it isn't a live stream.
+        public static let maxUnreadBytes: Int64 = 32 << 20
+        /// Hard cap on the window (two minutes at about 8 Mbps). A faster
+        /// stream keeps less time.
+        public static let maxBytes: Int64 = 128 << 20
+        /// Nothing is saved when the disk has less than this left.
+        public static let minFreeBytes = 64 << 20
     }
 
     /// Xtream Codes provider URL conventions.

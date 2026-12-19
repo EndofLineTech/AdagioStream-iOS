@@ -38,6 +38,12 @@ public actor PersistenceService {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// `load` without waiting for the actor, nil on any error. Safe next to a
+    /// save, which replaces the file atomically.
+    nonisolated func loadNow<T: Decodable>(from filename: String) -> T? {
+        (try? Data(contentsOf: baseDirectory.appendingPathComponent(filename))).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
     /// Loads `filename` returning `defaultValue` on any error (file missing,
     /// decode failure, etc.). Convenient for first-launch defaults.
     public func loadOrDefault<T: Codable>(from filename: String, default defaultValue: T) -> T {

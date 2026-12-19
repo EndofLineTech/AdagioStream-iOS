@@ -74,7 +74,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Register PCM callbacks on `player` and pin its decoder output to
 /// FL32 (float32 native endian, interleaved) at the given rate/channels.
-/// Must be called before `[player play]`.  Returns YES if the underlying
+/// Must be called before `[player play]`.  Callbacks of any player attached
+/// earlier are ignored from then on.  Returns YES if the underlying
 /// libvlc handle was reachable and callbacks were registered.
 + (BOOL)attachAudioCallbacksToPlayer:(VLCMediaPlayer *)player
                           sampleRate:(uint32_t)sampleRate
@@ -91,6 +92,17 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSInteger)pullFramesIntoLeft:(float *)left
                           right:(float *)right
                       maxFrames:(NSInteger)maxFrames;
+
+/// While held, the render block gets silence and nothing is consumed, so
+/// playback continues at the exact next sample when released.
++ (void)setOutputHeld:(BOOL)held;
+
+/// Ignores the attached player from now on and empties the ring.
++ (void)detachPlayer;
+
+/// Until the next attach, only `flushBuffer` empties the ring, not the
+/// player.  For live radio: it never seeks, and everything queued is wanted.
++ (void)ignorePlayerFlush;
 
 /// Drop everything currently buffered.  Call between streams (after
 /// mediaPlayer.stop, before the next mediaPlayer.play) so the tail of
