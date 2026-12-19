@@ -168,6 +168,12 @@ final class M3UParserTests: XCTestCase {
         XCTAssertEqual(ids, ["33e3be96-f039-3963-a10e-bd50ec74d245", "2fc5c77c-c623-3771-bc25-fab49968ec0d"])
     }
 
+    func testIDMatchesTheSharedTestVector() {
+        let content = "#EXTINF:-1 tvg-name=\" \",Radio One\nhttp://example.com/live/1.ts"
+        let ids = M3UParser.parse(content: content).map(\.id)
+        XCTAssertEqual(ids, ["e6bef2a8-a143-30bf-8fe3-626ff1d65062"])
+    }
+
     func testIDHoldsNoAddressOrLogin() {
         for id in M3UParser.parse(content: noIDs).map(\.id) {
             XCTAssertNotNil(UUID(uuidString: id))
