@@ -118,6 +118,7 @@ struct PodcastEpisodeListView: View {
                     }
                 }
                 .accessibilityLabel(episode.title ?? "Episode")
+                .accessibilityValue(PodcastEpisodeRowView.accessibilityValue(for: episode))
             }
             .listStyle(.plain)
             .refreshable { await viewModel.loadShowDetail(show) }
@@ -202,6 +203,7 @@ struct PodcastRecentEpisodesView: View {
                     PodcastEpisodeRowView(episode: entry.episode, showTitle: entry.showTitle)
                 }
                 .accessibilityLabel(entry.episode.title ?? "Episode")
+                .accessibilityValue(PodcastEpisodeRowView.accessibilityValue(for: entry.episode))
             }
             .listStyle(.plain)
             .refreshable { await viewModel.loadRecentEpisodes(order: order) }
@@ -275,6 +277,12 @@ struct PodcastEpisodeRowView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// VoiceOver counterpart of the unplayed dot, worded as on Android. Applied
+    /// by the lists, whose link label replaces this row's own accessibility.
+    static func accessibilityValue(for episode: ABSEpisodeDTO) -> String {
+        PodcastEpisodeEntry(episode: episode, showLibraryItemId: "", showTitle: nil).isUnplayed ? "Unplayed" : ""
     }
 
     /// Localized display date for an episode's `pubDate`. Parses via the shared
