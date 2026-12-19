@@ -25,7 +25,8 @@ struct ChannelsTabView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if providerManager.channels.isEmpty {
-                    Text("No channels available.")
+                    Text(providerManager.allGroupCounts.isEmpty
+                        ? "No channels available." : "All channel groups are hidden.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
