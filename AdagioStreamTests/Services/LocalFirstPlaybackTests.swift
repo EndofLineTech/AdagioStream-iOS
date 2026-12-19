@@ -178,8 +178,9 @@ final class MinimalTrackTests: XCTestCase {
         XCTAssertEqual(track.id, "track-abc")
     }
 
-    /// minimalTrack must use the track ID as a placeholder title.
-    func testMinimalTrack_titleIsTrackID() {
+    /// minimalTrack shows "Unknown Track" (never the internal ID) when no details
+    /// are stored; the id itself is unchanged (offline-library-cache.md, AC4).
+    func testMinimalTrack_titleIsUnknownTrack() {
         let record = DownloadRecord(
             id: "track-xyz",
             status: .completed,
@@ -187,7 +188,8 @@ final class MinimalTrackTests: XCTestCase {
             updatedAt: 1_700_000_000
         )
         let track = minimalTrack(from: record)
-        XCTAssertEqual(track.title, "track-xyz")
+        XCTAssertEqual(track.title, "Unknown Track")
+        XCTAssertEqual(track.id, "track-xyz")
     }
 
     /// minimalTrack's updatedAt must match the record's updatedAt.
