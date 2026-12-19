@@ -23,6 +23,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let isCutShort = OSAllocatedUnfairLock(initialState: false)
     /// The only access token it takes, nil for any.
     private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// It refuses every part of "/range" but the start, and to refresh a token.
+    private let refusesSeeks = OSAllocatedUnfairLock(initialState: false)
     private let defaultsName = "sleep-timer-tests"
 
     override func setUp() async throws {
@@ -38,15 +40,18 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, validToken] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks] connection in
             if noSignal.withLock({ $0 }) { return }
             let path = connection.request.path
             if let token = validToken.withLock({ $0 }) {
                 if path.hasSuffix("/auth/refresh") {
+                    usleep(300_000)
+                    if refusesSeeks.withLock({ $0 }) { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
                     let reply = "{\"accessToken\": \"\(token)\", \"refreshToken\": \"r\"}"
                     return connection.reply(Data(reply.utf8), type: "application/json")
                 }
                 let isAllowed = path.contains("token=\(token)") || connection.request.headers["authorization"] == "Bearer \(token)"
+                if !isAllowed, path.contains("late") { usleep(2_500_000) }
                 guard isAllowed else { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
             }
             if path.hasSuffix("/sync") {
@@ -60,6 +65,17 @@ final class SleepTimerPlayerTests: XCTestCase {
             if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
+            if path.hasPrefix("/range") {  // 421 s, and the player can seek in it
+                let isM4B = path.contains("m4b")
+                let long = isM4B ? Self.m4b : Data(Array(repeating: audio, count: 30).joined())
+                let from = connection.request.headers["range"].flatMap { Int($0.drop { !$0.isNumber }.prefix { $0.isNumber }) } ?? 0
+                if from > 0, refusesSeeks.withLock({ $0 }) { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
+                guard from < long.count else { return _ = connection.head("416 Range Not Satisfiable", ["Content-Length: 0"]) }
+                connection.head("206 Partial Content", ["Content-Type: audio/\(isM4B ? "mp4" : "mpeg")", "Accept-Ranges: bytes", "Content-Length: \(long.count - from)",
+                                                        "Content-Range: bytes \(from)-\(long.count - 1)/\(long.count)"])
+                connection.stream(long.dropFirst(from).withUnsafeBytes { Data($0) }, bytesPerSecond: 40_000, burst: 3)
+                return
+            }
             if path.hasPrefix("/long") {
                 let long = Data(Array(repeating: audio, count: path.hasPrefix("/longer") ? 30 : 3).joined())
                 connection.head("200 OK", ["Content-Type: audio/mpeg"] + (path.contains("unsized") ? [] : ["Content-Length: \(long.count)"]))
@@ -97,6 +113,21 @@ final class SleepTimerPlayerTests: XCTestCase {
         {"index": 1, "startOffset": 14.04, "duration": 14.04, "contentUrl": "/file"},
         {"index": 2, "startOffset": 28.08, "duration": 14.04, "contentUrl": "/file"}], "chapters": []}
         """
+
+    /// 421 s of a tone. What tells a player where everything is comes last.
+    nonisolated private static let m4b: Data = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sleep-timer-tests.m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        autoreleasepool {
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000]
+            guard let file = try? AVAudioFile(forWriting: url, settings: settings),
+                  let second = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44_100) else { return }
+            second.frameLength = 44_100
+            for i in 0..<44_100 { second.floatChannelData?[0][i] = 0.2 * sin(Float(i) * 2 * .pi * 440 / 44_100) }
+            for _ in 0..<421 { try? file.write(from: second) }
+        }
+        return (try? Data(contentsOf: url)) ?? Data()
+    }()
 
     private var fixture: URL { Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")! }
     private var host: URL { server.url("") }
@@ -1205,6 +1236,125 @@ final class SleepTimerPlayerTests: XCTestCase {
             if way != "next file" { XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 2, way) }
             service.stopFromUser()
         }
+    }
+
+    /// The token is checked before each opening.
+    private var opens: Int { server.requests.filter { $0.path.contains("/me/progress/") }.count }
+    private var opensWithNewToken: Int {
+        server.requests.filter { $0.path.contains("/me/progress/") && $0.headers["authorization"] == "Bearer new" }.count
+    }
+
+    /// libVLC seeks at the address the file was opened with.
+    func testSeekingAfterTheTokenHasExpired() async throws {
+        XCTAssertGreaterThan(Self.m4b.count, 1_000_000)
+        for (path, target) in [("/range", 300.0), ("/range", 415), ("/range", 419), ("/range", 420.4), ("/range-late", 300), ("/range-m4b", 300), ("/range-m4b", 415)] {
+            validToken.withLock { $0 = nil }
+            try await playBook([], at: 5, path: path, length: 421)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            validToken.withLock { $0 = "new" }
+            speaker.clear()
+            service.seekAudiobook(toGlobal: target)
+            if target < 420 {
+                try await wait(12, "for \(path) \(target)") { service.isPlaying && speaker.seconds > 0.5 }
+                XCTAssertEqual(service.audiobookGlobalTime, target + 1, accuracy: 1.5)
+                XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
+                XCTAssertEqual(opensWithNewToken, 1, "opened again once, \(path) \(target)")
+            } else {  // so close to the end it goes on to the next file
+                try await wait(12, "for the next file") { service.isPlaying && service.audiobookSession?.currentFile.index == 1 }
+                XCTAssertEqual(opensWithNewToken, 2)
+            }
+            XCTAssertNil(service.error)
+            service.stopFromUser()
+            server.forgetRequests()
+        }
+    }
+
+    /// Opening it again doesn't help either.
+    func testSeekingIsRefusedTwice() async throws {
+        for (way, target) in [("seeks", 300.0), ("seeks", 415), ("signed out", 415), ("no signal", 415)] {
+            let what = "\(way), \(target)"
+            service.error = nil
+            server.forgetRequests()
+            try await playBook([], at: 0, path: "/range", length: 421)
+            switch way {
+            case "no signal": noSignal.withLock { $0 = true }
+            case "signed out":
+                validToken.withLock { $0 = "new" }
+                fallthrough
+            default: refusesSeeks.withLock { $0 = true }
+            }
+            service.seekAudiobook(toGlobal: target)
+            try await wait(20, "for the error, \(what)") { service.error != nil && !service.isActiveSession }
+            let count = opens
+            if way == "seeks" { XCTAssertEqual(count, 2, what) }
+            XCTAssertFalse(service.isBuffering, what)
+            XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
+            XCTAssertEqual(service.audiobookGlobalTime, target, accuracy: 0.01, what)
+            XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, target, accuracy: 0.01, what)
+            XCTAssertFalse(service.error?.contains("127.0.0.1") ?? true, what)
+            try await assertSilent(for: 1, what)
+            XCTAssertEqual(opens, count, what)
+            refusesSeeks.withLock { $0 = false }
+            noSignal.withLock { $0 = false }
+            validToken.withLock { $0 = nil }
+            if way != "signed out" {
+                service.resume()
+                try await wait(12, "for \(what)") { service.isPlaying && service.audiobookGlobalTime > target + 0.3 }
+                XCTAssertNil(service.error, what)
+            }
+            service.stopFromUser()
+        }
+    }
+
+    func testAChoiceWinsOverOpeningAgainAfterASeek() async throws {
+        for way in ["pause", "stop", "station", "seek"] {
+            validToken.withLock { $0 = nil }
+            server.forgetRequests()
+            try await playBook([], at: 5, path: "/range", length: 421)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            validToken.withLock { $0 = "new" }
+            service.seekAudiobook(toGlobal: 300)
+            try await wait(8, "for the new address, \(way)") { opens == 2 }
+            XCTAssertTrue(service.isActiveSession && service.isBuffering, way)
+            switch way {
+            case "pause": service.togglePlayPause()
+            case "stop": service.stopFromUser()
+            case "station": service.play(channel: Channel(id: "live", name: "live", streamURL: server.url("/live?token=new")))
+            default: service.seekAudiobook(toGlobal: 200)
+            }
+            if way == "pause" || way == "stop" { try await assertSilent(for: 1.5, way) } else { try await waitForSound() }
+            XCTAssertNil(service.error, way)
+            switch way {
+            case "pause":
+                XCTAssertEqual(service.audiobookGlobalTime, 300, accuracy: 0.01)
+                service.resume()
+                try await wait(12, "for 300") { service.isPlaying && service.audiobookGlobalTime > 300.3 }
+            case "stop": XCTAssertNil(service.audiobookSession)
+            case "station":
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                XCTAssertNil(service.audiobookSession)
+                XCTAssertEqual(service.currentChannel?.id, "live")
+            default:
+                try await wait(12, "for 200") { service.audiobookTarget == nil && service.audiobookGlobalTime > 200.3 }
+                XCTAssertLessThan(service.audiobookGlobalTime, 206)
+            }
+            service.stopFromUser()
+            service.lastTeardownTime = .distantPast
+        }
+    }
+
+    /// With a token that works nothing is opened again, not even close to the end.
+    func testSeekingWithAValidToken() async throws {
+        try await playBook([], files: 1, at: 5, path: "/range", length: 421)
+        let session = try XCTUnwrap(service.audiobookSession)
+        for target in [300.0, 200, 418.5] {
+            service.seekAudiobook(toGlobal: target)
+            try await wait(8, "for \(target)") { service.audiobookTarget == nil && service.audiobookGlobalTime > target + 0.2 }
+        }
+        try await wait(12, "for the end") { service.audiobookSession == nil }
+        XCTAssertEqual(session.lastSyncedGlobalTime, 421, accuracy: 0.01)
+        XCTAssertEqual(opens, 1)
+        XCTAssertNil(service.error)
     }
 
     /// Two tunnels don't finish a book.

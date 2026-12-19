@@ -166,6 +166,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// the player reports the file's start or the old place, so until it has
     /// got there this is the position to show, save and sync.
     internal var audiobookTarget: AudiobookTarget?
+    /// The last seek in a streamed file, until sound from there has come.
+    internal var audiobookSeek: AudiobookSeek?
 
     /// Book-global playback position in seconds. Published for the UI (chapter
     /// display, scrubber). 0 when no audiobook is playing.
@@ -1418,6 +1420,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // Apply the armed initial audiobook seek once VLC reports it's seekable
         // (f0d). Cheap no-op when nothing is pending.
         if audiobookSession != nil { applyPendingAudiobookSeek() }
+        // The old player is done, and the new one isn't there yet.
+        if audiobookSession?.isReopening == true { return }
 
         // While riding out a short interruption, VLC's state may fluctuate
         // as iOS silences its audio output.  Don't react to state changes
@@ -1507,6 +1511,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isPlaying = false
             let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
             if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+        } else if vlcState == .ended || vlcState == .error, reopenAfterSeek() {
+            return
         } else {
             switch vlcState {
             case .buffering, .opening:
@@ -1576,7 +1582,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isBuffering = false
                 error = "Stream playback error"
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
-                if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() }
+                if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false

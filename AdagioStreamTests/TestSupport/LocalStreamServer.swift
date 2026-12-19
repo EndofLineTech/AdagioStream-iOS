@@ -72,6 +72,7 @@ final class LocalStreamServer: @unchecked Sendable {
     private var _maxOpen = 0
 
     var requests: [Request] { lock.withLock { _requests } }
+    func forgetRequests() { lock.withLock { _requests = [] } }
     /// Most connections the client ever had open at once.
     var maxOpen: Int { lock.withLock { _maxOpen } }
 

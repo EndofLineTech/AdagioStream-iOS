@@ -86,6 +86,8 @@ large jumps that delay ASC processing.
   you have listened further online.
 - An audiobook that has been open for long no longer signs you out of Audiobookshelf.
 - Losing the network, or a server that is busy, no longer signs you out of Audiobookshelf.
+- Moving to another spot in an audiobook or episode that has been open for long no longer
+  stops it.
 - Going on to the next episode no longer skips one that has minutes left.
 - Playing an audiobook or episode again after a long pause no longer fails with an error.
 - A finished download starts from the beginning when you play it again.

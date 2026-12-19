@@ -43,6 +43,8 @@ final class AudiobookSession {
     }
     /// What follows `currentFile` is being opened, so its end counts only once.
     var hasFileEnded = false
+    /// Set by `reopenAfterSeek()` until the new player is there.
+    var isReopening = false
     /// Where the current file was cut off last.
     var lostAt: Cut?
     struct Cut {
@@ -518,7 +520,7 @@ extension AudioPlayerService {
     /// follows, and so does the network when it comes back.
     private func openingFailed(_ message: String) {
         openingGeneration = nil
-        if audiobookSession?.hasFileEnded == true {
+        if audiobookSession?.hasFileEnded == true || audiobookSession?.isReopening == true {
             let since = movingOnSince
             pause(bufferingRadio: false)
             movingOnSince = since
@@ -534,6 +536,8 @@ extension AudioPlayerService {
         audiobookGlobalTime = file.startOffset + fileOffset
         audiobookTarget = .init(position: audiobookGlobalTime)
         pendingAudiobookSeekMs = nil  // the last file's
+        audiobookSeek = nil
+        session.isReopening = false
         // Offline: contentPath is an absolute local file path → play it directly.
         if session.isOffline {
             session.currentFile = file
@@ -585,6 +589,7 @@ extension AudioPlayerService {
             sleepTimer.retargetChapter(end: chapterEnd(after: file.startOffset + fileOffset))
         }
         audiobookSession?.hasFileEnded = false
+        audiobookSession?.isReopening = false
         streamStartTime = Date()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
@@ -832,7 +837,10 @@ extension AudioPlayerService {
     /// initial per-file seek once VLC is ready (or the fallback fires), then
     /// disarms it. No-op when nothing is pending.
     internal func applyPendingAudiobookSeek() {
-        defer { settleAudiobookTarget() }
+        defer {
+            settleAudiobookTarget()
+            if pendingAudiobookSeekMs == nil, soundSinceSeek ?? 0 >= 1 { audiobookSeek = nil }
+        }
         guard let ms = pendingAudiobookSeekMs, let deadline = pendingAudiobookSeekDeadline else { return }
         let hasLength = mediaPlayer.media?.length.intValue ?? 0 > 0
         guard AudioPlayerService.shouldApplyAudiobookSeek(
@@ -844,6 +852,7 @@ extension AudioPlayerService {
         ) else { return }
         mediaPlayer.time = VLCTime(int: ms)
         audiobookTarget?.armedAt = soundHeard
+        audiobookSeek?.received = VLCAudioCallbackBridge.totalReceivedFrames
         pendingAudiobookSeekMs = nil
         pendingAudiobookSeekDeadline = nil
         log.log("audiobook: applied initial seek to \(ms)ms (seekable=\(mediaPlayer.isSeekable))", category: .player)
@@ -874,6 +883,7 @@ extension AudioPlayerService {
                 pendingAudiobookSeekMs = ms  // still opening: go here instead
             } else {
                 mediaPlayer.time = VLCTime(int: ms)
+                audiobookSeek = session.isOffline ? nil : .init(place: audiobookGlobalTime)
             }
             updateNowPlayingInfoForAudiobook()
         } else {
@@ -882,6 +892,48 @@ extension AudioPlayerService {
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
         syncAudiobookProgress(force: true)
+    }
+
+    struct AudiobookSeek {
+        let place: Double  // book-global
+        /// Frames from the player by the time it was told to go there. libVLC
+        /// drops what it has before it asks the server, so more is from there.
+        var received = VLCAudioCallbackBridge.totalReceivedFrames
+        var isSecondTry = false
+    }
+
+    /// Seconds of the book the player has put out since the last seek, heard or not.
+    private var soundSinceSeek: Double? {
+        guard let seek = audiobookSeek else { return nil }
+        return Double(VLCAudioCallbackBridge.totalReceivedFrames - seek.received) / Double(AudioOutput.sampleRate) * Double(AudioPlayerService.playbackRate)
+    }
+
+    /// Whether a player that is done brought next to nothing after the last
+    /// seek, although the file goes on there.
+    internal var isSeekCutOff: Bool {
+        guard let sound = soundSinceSeek, let seek = audiobookSeek, let file = audiobookSession?.currentFile else { return false }
+        let left = file.endOffset - seek.place
+        // With an address that works, so close to the end it really was the
+        // end: files are often a little shorter than the server says.
+        return sound < min(1, left / 2) && !(seek.isSecondTry && left < 2)
+    }
+
+    /// libVLC seeks by asking the server again at the address the file was
+    /// opened with. Once the token in it has expired that is refused, and the
+    /// stream ends there. Opens the file at the target with a fresh address,
+    /// once for each seek. False when that isn't what happened.
+    internal func reopenAfterSeek() -> Bool {
+        guard let session = audiobookSession, let seek = audiobookSeek, !seek.isSecondTry, isSeekCutOff,
+              openingGeneration != playbackGeneration, let located = session.timeline.locate(global: seek.place) else { return false }
+        log.log("audiobook: nothing came after the seek, opening the file again", category: .player)
+        loadAudiobookFile(located.file, fileOffset: located.fileOffset)
+        audiobookSeek = .init(place: seek.place, isSecondTry: true)
+        session.isReopening = true
+        isPlaying = false
+        isBuffering = true
+        error = nil
+        updateNowPlayingInfoForAudiobook()
+        return true
     }
 
     /// Skips to the next chapter (global-timeline seek). No-op past the last.
