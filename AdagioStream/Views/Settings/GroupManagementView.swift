@@ -80,9 +80,7 @@ struct GroupManagementView: View {
                             .accessibilityLabel("Enable \(group.name)")
                         }
                     }
-                    .onMove { source, destination in
-                        providerManager.moveGroupFavorite(from: source, to: destination)
-                    }
+                    .onMove(perform: moveFavorites)
                 } header: {
                     Text("Favorite Groups")
                 } footer: {
@@ -126,6 +124,13 @@ struct GroupManagementView: View {
                 EditButton()
             }
         }
+    }
+
+    /// Nil while searching, as on Android: the positions are those of the filtered list.
+    /// Without it SwiftUI offers neither the drag handle nor its VoiceOver actions.
+    private var moveFavorites: ((IndexSet, Int) -> Void)? {
+        guard searchText.isEmpty else { return nil }
+        return { providerManager.moveGroupFavorite(from: $0, to: $1) }
     }
 
     private func groupLabel(_ group: GroupInfo) -> some View {

@@ -157,11 +157,47 @@ final class XtreamCodesAPITests: XCTestCase {
                        "Expected original request + 1 retry")
     }
 
+    /// Panels often answer `auth: 1` for these accounts, and then send no channels.
+    func testInactiveAccountsGetFixedMessages() async {
+        let expected: [(status: String, message: String)] = [
+            ("Expired", "This account has expired."),
+            ("BANNED", "This account is banned."),
+            ("disabled", "This account is disabled."),
+        ]
+        for auth in [0, 1] {
+            for item in expected {
+                let message = await authErrorMessage(status: item.status, auth: auth)
+                XCTAssertEqual(message, item.message)
+            }
+        }
+    }
+
+    func testUnknownStatusNeverShowsTheServersText() async {
+        let message = await authErrorMessage(status: "Call 555-0100", auth: 0)
+        XCTAssertEqual(message, "Authentication failed. Check your username and password.")
+        let accepted = await authErrorMessage(status: "Trial", auth: 1)
+        XCTAssertNil(accepted, "an account that works today still loads")
+    }
+
+    /// The error text of a login answered with `status`, or nil when it succeeds.
+    private func authErrorMessage(status: String, auth: Int) async -> String? {
+        MockURLProtocolHandler.reset()
+        let api = makeNetworkAPI(session: MockURLProtocolHandler.makeSession())
+        let json = "{\"user_info\":{\"username\":\"u\",\"status\":\"\(status)\",\"auth\":\(auth)}}"
+        MockURLProtocolHandler.responseQueue = [.init(json: json, statusCode: 200)]
+        do {
+            _ = try await api.authenticate()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func testAuthenticationFailedWhenNotActive() async {
         let session = MockURLProtocolHandler.makeSession()
         let api = makeNetworkAPI(session: session)
         let authFailed = """
-            {"user_info":{"username":"user1","status":"Disabled","auth":0}}
+            {"user_info":{"username":"user1","status":"Unknown","auth":0}}
             """
         MockURLProtocolHandler.responseQueue = [
             .init(json: authFailed, statusCode: 200),

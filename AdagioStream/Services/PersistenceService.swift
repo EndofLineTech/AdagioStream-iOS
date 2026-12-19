@@ -10,7 +10,7 @@ public actor PersistenceService {
     private let baseDirectory: URL
 
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = StorageLocation.applicationSupport
         baseDirectory = appSupport.appendingPathComponent(Constants.appName, isDirectory: true)
 
         // One-time migration from old "MobileMusic" directory.

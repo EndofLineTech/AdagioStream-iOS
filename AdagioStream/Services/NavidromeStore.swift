@@ -53,10 +53,7 @@ public final class NavidromeStore {
     /// pending migrations, and hardens file-protection attributes on the
     /// database file and its WAL sidecars.
     public convenience init() throws {
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first!
+        let appSupport = StorageLocation.applicationSupport
         let dbDir = appSupport.appendingPathComponent(Constants.appName, isDirectory: true)
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
 

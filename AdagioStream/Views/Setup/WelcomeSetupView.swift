@@ -34,6 +34,8 @@ struct WelcomeSetupView: View {
 
     @State private var error: String?
     @State private var isSaving = false
+    /// One ID for every try, so saving again after an error doesn't add a second account.
+    @State private var newProviderID = UUID()
 
     var onComplete: () -> Void
 
@@ -209,6 +211,7 @@ struct WelcomeSetupView: View {
 
             VStack(spacing: 16) {
                 Button {
+                    newProviderID = UUID()
                     withAnimation { step = .connectionType }
                 } label: {
                     Text(hasExistingProviders ? "Add New Account" : "Get Started")
@@ -713,9 +716,9 @@ struct WelcomeSetupView: View {
             type = .audiobookshelf(host: host, username: absUsername, password: absPassword)
         }
 
-        let provider = Provider(name: name, type: type)
+        let provider = Provider(id: newProviderID, name: name, type: type)
         Task {
-            await providerManager.addProvider(provider, enableAllGroups: true)
+            await providerManager.saveNewProvider(provider, enableAllGroups: true)
             if let loadError = providerManager.error {
                 error = loadError
                 isSaving = false

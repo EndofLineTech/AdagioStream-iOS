@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import AdagioStream
 
@@ -51,6 +52,24 @@ final class KeychainServiceTests: XCTestCase {
 
         // The second save replaces the first — load returns v2.
         XCTAssertEqual(KeychainService._load(for: testKey, service: testService), v2)
+    }
+
+    /// A test item must never reach the user's other devices.
+    func testSavedTestItemDoesNotSync() throws {
+        do {
+            try KeychainService.save(Data("x".utf8), for: testKey)
+        } catch {
+            throw XCTSkip("Keychain unavailable in host environment: \(error)")
+        }
+        defer { KeychainService.delete(for: testKey) }
+        XCTAssertNil(KeychainService._load(for: testKey, service: KeychainService.productionService))
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: testKey,
+            kSecAttrSynchronizable as String: true,
+        ]
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
     }
 
     func testDeleteOfMissingItemIsNoOp() {

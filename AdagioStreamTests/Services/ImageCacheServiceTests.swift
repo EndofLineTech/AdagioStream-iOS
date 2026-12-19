@@ -182,11 +182,11 @@ final class ImageCacheServiceTests: XCTestCase {
     // MARK: - clearAll
 
     func testClearAllLeavesUsableEmptyCacheDir() async {
-        // clearAll only touches the test host's own Application Support
-        // image-cache directory — safe to run against the real actor.
+        // StorageLocation gives a test run its own directory, so this is
+        // safe to run against the real actor.
         await ImageCacheService.shared.clearAll()
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = StorageLocation.applicationSupport
         let cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
         var isDir: ObjCBool = false
         XCTAssertTrue(FileManager.default.fileExists(atPath: cacheDir.path, isDirectory: &isDir),

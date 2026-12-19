@@ -32,7 +32,7 @@ struct DataDeletionService {
         try? deleteMusicDetails(in: .shared)
 
         // 3. Image cache
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = StorageLocation.applicationSupport
         let cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
         try? FileManager.default.removeItem(at: cacheDir)
 
