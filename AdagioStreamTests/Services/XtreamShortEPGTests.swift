@@ -26,6 +26,14 @@ final class XtreamShortEPGTests: XCTestCase {
         return d
     }
 
+    /// A listing `offset` seconds from the fixed decoding time. Typed `Int`s on
+    /// purpose: arithmetic passed straight to `Any?` is too slow for CI's compiler.
+    private func timed(_ title: String, at offset: Int, lasting length: Int) -> [String: Any] {
+        let start: Int = 1_800_000_000 + offset
+        let end: Int = start + length
+        return listing(title: b64(title), start: start, end: end)
+    }
+
     private func json(_ listings: [[String: Any]]) -> Data {
         try! JSONSerialization.data(withJSONObject: ["epg_listings": listings])
     }
@@ -33,6 +41,13 @@ final class XtreamShortEPGTests: XCTestCase {
     /// Decoding tests use fixed times around 1_800_000_000; anything that goes
     /// through the real clock uses offsets from `t0` so it can't expire.
     private let t0 = Date().timeIntervalSince1970.rounded()
+
+    /// On now by the real clock.
+    private func liveListing(_ title: String) -> [String: Any] {
+        let start: TimeInterval = t0 - 60
+        let end: TimeInterval = t0 + 3_600
+        return listing(title: b64(title), start: start, end: end)
+    }
 
     private func parse(_ data: Data, now: TimeInterval = 1_800_000_000) -> [EPGEntry] {
         XtreamCodesAPI.parseShortEPG(data, epgKey: "ch", now: Date(timeIntervalSince1970: now))
@@ -89,7 +104,7 @@ final class XtreamShortEPGTests: XCTestCase {
             listing(title: b64("negative"), start: -5, end: 100),
             listing(title: b64("millis"), start: 1_800_000_000_000, end: 1_800_003_600_000),
             listing(title: b64("text junk"), start: "soon", end: "later"),
-            listing(title: b64("three days"), start: 1_800_000_060, end: 1_800_000_060 + 3 * 86_400),
+            timed("three days", at: 60, lasting: 259_200),
             listing(title: b64("   ")),
             listing(title: b64("kept")),
         ]))
@@ -105,29 +120,33 @@ final class XtreamShortEPGTests: XCTestCase {
     }
 
     func testHugeListingIsCappedAndSorted() {
-        let many = (0..<500).reversed().map {
-            listing(title: b64("P\($0)"), start: 1_800_000_000 + $0 * 60, end: 1_800_000_000 + $0 * 60 + 60)
-        }
+        var many: [[String: Any]] = []
+        for i: Int in (0..<500).reversed() { many.append(timed("P\(i)", at: i * 60, lasting: 60)) }
         let entries = parse(json(many))
         XCTAssertEqual(entries.count, XtreamCodesAPI.maxShortEPGEntries)
         XCTAssertEqual(entries.map(\.start), entries.map(\.start).sorted())
     }
 
     func testEndedAndDuplicateProgrammesAreDroppedBeforeTheCap() {
-        let ended = (0..<150).map { listing(title: b64("old\($0)"), start: 1_800_000_000 - 60 * ($0 + 1), end: 1_800_000_000 - 60 * $0) }
-        let repeated = Array(repeating: listing(title: b64("now")), count: 150)
+        var listings: [[String: Any]] = []
+        for i: Int in 0..<150 { listings.append(timed("old\(i)", at: -60 * (i + 1), lasting: 60)) }
+        for _ in 0..<150 { listings.append(timed("now", at: 0, lasting: 3_600)) }
         // Newest first, so capping before sorting would lose the earliest ones.
-        let next = (1...150).reversed().map { listing(title: b64("P\($0)"), start: 1_800_000_000 + $0 * 3_600, end: 1_800_003_600 + $0 * 3_600) }
-        let entries = parse(json(ended + repeated + next))
-        XCTAssertEqual(entries.map(\.title), ["now"] + (1..<XtreamCodesAPI.maxShortEPGEntries).map { "P\($0)" })
+        for i: Int in (1...150).reversed() { listings.append(timed("P\(i)", at: i * 3_600, lasting: 3_600)) }
+
+        var expected: [String] = ["now"]
+        for i: Int in 1..<XtreamCodesAPI.maxShortEPGEntries { expected.append("P\(i)") }
+        let titles: [String] = parse(json(listings)).map(\.title)
+        XCTAssertEqual(titles, expected)
     }
 
     func testProgrammeOver48HoursIsKeptOnlyWhileOnNow() {
-        let day = 86_400
-        let entries = parse(json([
-            listing(title: b64("on now"), start: 1_800_000_000 - day, end: 1_800_000_000 + 3 * day),
-            listing(title: b64("later"), start: 1_800_000_000 + day, end: 1_800_000_000 + 5 * day),
-        ]))
+        let day: Int = 86_400
+        let listings: [[String: Any]] = [
+            timed("on now", at: -day, lasting: 4 * day),
+            timed("later", at: day, lasting: 4 * day),
+        ]
+        let entries = parse(json(listings))
         XCTAssertEqual(entries.map(\.title), ["on now"])
     }
 
@@ -146,7 +165,7 @@ final class XtreamShortEPGTests: XCTestCase {
     }
 
     func testRequestIsOneShortGuideCallWithNoLimit() async throws {
-        MockURLProtocolHandler.responseQueue = [.init(data: json([listing(title: b64("Now"), start: t0 - 60, end: t0 + 3_600)]))]
+        MockURLProtocolHandler.responseQueue = [.init(data: json([liveListing("Now")]))]
         let entries = try await api().getShortEPG(streamID: 42, epgKey: "ch")
         XCTAssertEqual(entries.map(\.title), ["Now"])
         XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1)
@@ -186,7 +205,9 @@ final class XtreamShortEPGTests: XCTestCase {
         do { _ = try await api().getShortEPG(streamID: 1, epgKey: "ch"); XCTFail("expected throw") } catch {
             var dumped = ""
             dump(error, to: &dumped)
-            let all = "\(error) \(error.localizedDescription) \(error as NSError) \((error as NSError).userInfo) \(dumped)"
+            let nsError = error as NSError
+            let forms: [String] = ["\(error)", error.localizedDescription, "\(nsError)", "\(nsError.userInfo)", dumped]
+            let all: String = forms.joined(separator: " ")
             for secret in ["s3cret", "example.com", "p&ss", "p%26ss", "us%20er"] { XCTAssertFalse(all.contains(secret), secret) }
         }
     }
@@ -442,7 +463,7 @@ final class XtreamShortEPGTests: XCTestCase {
         return (ShortEPGLoader(providerManager: m, session: MockURLProtocolHandler.makeSession()), m)
     }
 
-    private var oneListing: Data { json([listing(title: b64("Live now"), start: t0 - 60, end: t0 + 3_600)]) }
+    private var oneListing: Data { json([liveListing("Live now")]) }
 
     @MainActor
     func testLoaderFetchesOnceForOwningXtreamAccountAndStores() async {
@@ -499,13 +520,15 @@ final class XtreamShortEPGTests: XCTestCase {
     /// Answers every request with one programme titled with its stream id, and
     /// holds the answer for `held` until `gate` is signalled.
     private func respondWithStreamIDs(holding held: String? = nil, started: XCTestExpectation? = nil, gate: DispatchSemaphore? = nil) {
-        let start = t0 - 60, end = t0 + 3_600
+        let start: TimeInterval = t0 - 60
+        let end: TimeInterval = t0 + 3_600
         MockURLProtocolHandler.responder = { req in
             let id = Self.streamID(req)
             if id == held { started?.fulfill(); _ = gate?.wait(timeout: .now() + 10) }
-            return .init(data: try! JSONSerialization.data(withJSONObject: ["epg_listings": [
-                ["epg_id": "x", "title": Data("S\(id)".utf8).base64EncodedString(), "start_timestamp": start, "stop_timestamp": end],
-            ]]))
+            let title: String = Data("S\(id)".utf8).base64EncodedString()
+            let item: [String: Any] = ["epg_id": "x", "title": title, "start_timestamp": start, "stop_timestamp": end]
+            let body: [String: Any] = ["epg_listings": [item]]
+            return MockURLProtocolHandler.Response(data: try! JSONSerialization.data(withJSONObject: body))
         }
     }
 
