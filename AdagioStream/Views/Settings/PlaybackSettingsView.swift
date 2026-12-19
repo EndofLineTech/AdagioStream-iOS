@@ -8,6 +8,17 @@ struct PlaybackSettingsView: View {
     @AppStorage(SXMPollInterval.defaultsKey) private var sxmPollIntervalSeconds = SXMPollInterval.defaultSeconds
     @AppStorage(SXMSportsPriority.defaultsKey) private var preferLiveScores = true
     @State private var showingCarPlayResumeChannelPicker = false
+    /// The buffer slider while it moves; the setting changes on release.
+    @State private var bufferDraft: Double?
+    @State private var isDraggingBuffer = false
+
+    private func applyBufferDraft() {
+        guard let duration = bufferDraft else { return }
+        bufferDraft = nil
+        guard duration != viewModel.settings.bufferDuration else { return }
+        viewModel.settings.bufferDuration = duration
+        Task { await viewModel.updateBufferDuration(duration) }
+    }
 
     var body: some View {
         Form {
@@ -33,20 +44,25 @@ struct PlaybackSettingsView: View {
                     HStack {
                         Text("Buffer Duration")
                         Spacer()
-                        Text("\(Int(viewModel.settings.bufferDuration))s")
+                        Text("\(Int(bufferDraft ?? viewModel.settings.bufferDuration))s")
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
                     Slider(
-                        value: $viewModel.settings.bufferDuration,
+                        value: Binding(
+                            get: { bufferDraft ?? viewModel.settings.bufferDuration },
+                            set: { bufferDraft = $0 }
+                        ),
                         in: 2...15,
                         step: 1
                     ) {
                         Text("Buffer Duration")
+                    } onEditingChanged: { editing in
+                        isDraggingBuffer = editing
+                        if !editing { applyBufferDraft() }
                     }
-                    .onChange(of: viewModel.settings.bufferDuration) { _, newValue in
-                        Task { await viewModel.updateBufferDuration(newValue) }
-                    }
+                    // VoiceOver changes it without dragging.
+                    .onChange(of: bufferDraft) { if !isDraggingBuffer { applyBufferDraft() } }
                 }
                 HStack {
                     Text("Stream Quality")

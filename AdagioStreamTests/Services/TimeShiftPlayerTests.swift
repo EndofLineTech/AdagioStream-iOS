@@ -287,6 +287,24 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 1)
     }
 
+    /// Only a number for the next start: what is opening goes on as it was.
+    func testChangingTheBufferWhileBufferingChangesNothing() async throws {
+        for direct in [false, true] {
+            service.lastTeardownTime = .distantPast
+            service.directStations = direct ? [channel.streamURL] : []
+            service.updateBufferDuration(2)
+            service.play(channel: channel)
+            for seconds in [3.0, 9, 15, 4] {
+                service.updateBufferDuration(seconds)
+                try await pass(0.1)
+            }
+            let before = audioRequests
+            try await waitForSound()
+            XCTAssertEqual(audioRequests, before)
+            service.stopFromUser()
+        }
+    }
+
     // MARK: Interruptions
 
     /// A call that arrives before the station has been heard: silent during the
