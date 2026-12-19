@@ -61,7 +61,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
         let channels: [Channel] = [
             channel("1", "Rock A", group: "Rock"), channel("2", "Rock news", group: "News"), channel("3", "Hits", group: "Rock")
         ]
-        let group: [Channel] = CarPlayChannelSearch.ownGroup(of: channels[0], in: channels)
+        let group: [Channel] = CarPlayChannelSearch.ownGroup(of: channels[0], in: channels, searched: channels)
         XCTAssertEqual(group.map(\.id), ["1", "3"])
     }
 
@@ -72,8 +72,16 @@ final class CarPlayChannelSearchTests: XCTestCase {
             channel("3", "Other", group: "Rock", playlist: "Other"),
             channel("4", "Mine B", group: "Rock", playlist: "Mine")
         ]
-        let group: [Channel] = CarPlayChannelSearch.ownGroup(of: channels[1], in: channels)
+        let group: [Channel] = CarPlayChannelSearch.ownGroup(of: channels[1], in: channels, searched: channels)
         XCTAssertEqual(group.map(\.id), ["2", "4"])
+    }
+
+    /// Chosen after a reload dropped it: next and previous use the channels that were searched.
+    func testNextFromAChannelThatIsGoneUsesTheSearchedChannels() {
+        let searched: [Channel] = [channel("1", "A"), channel("2", "B"), channel("3", "C", group: "News")]
+        let now: [Channel] = [channel("2", "B"), channel("3", "C", group: "News")]
+        let group: [Channel] = CarPlayChannelSearch.ownGroup(of: searched[0], in: now, searched: searched)
+        XCTAssertEqual(group.map(\.id), ["1", "2"])
     }
 
     // MARK: - Answers while typing
@@ -88,7 +96,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
         done.assertForOverFulfill = true
         var answers: [String] = []
         for text in ["Rock 1", "Rock 19", "Rock 19999"] {
-            search.search(text, in: channels, limit: 5) { found in
+            search.search(text, in: channels, limit: 5, loadLogo: noLogo) { found, _ in
                 answers.append("\(text): \(found.count)")
                 done.fulfill()
             }
@@ -106,12 +114,12 @@ final class CarPlayChannelSearchTests: XCTestCase {
         done.expectedFulfillmentCount = 2
         done.assertForOverFulfill = true
         var answers: [String] = []
-        search.search("nothing", in: channels, limit: 5) { _ in
+        search.search("nothing", in: channels, limit: 5, loadLogo: noLogo) { _, _ in
             answers.append("old")
             done.fulfill()
         }
         await Task.yield()
-        search.search("Rock 7", in: channels, limit: 5) { found in
+        search.search("Rock 7", in: channels, limit: 5, loadLogo: noLogo) { found, _ in
             answers.append("new \(found.count)")
             done.fulfill()
         }
@@ -125,9 +133,123 @@ final class CarPlayChannelSearchTests: XCTestCase {
         let search = CarPlayChannelSearch()
         for text in ["ja", "jaz"] {
             let found: [Channel] = await withCheckedContinuation { continuation in
-                search.search(text, in: channels, limit: 5) { continuation.resume(returning: $0) }
+                search.search(text, in: channels, limit: 5, loadLogo: noLogo) { found, _ in continuation.resume(returning: found) }
             }
             XCTAssertEqual(found.map(\.name), ["Jazz"])
         }
+    }
+
+    /// CarPlay disconnects while a search runs: it is still answered, once.
+    @MainActor
+    func testReleasingTheSearchStillAnswersOnce() async {
+        let channels: [Channel] = [channel("1", "Jazz")]
+        var search: CarPlayChannelSearch? = CarPlayChannelSearch()
+        let done = expectation(description: "answered")
+        done.assertForOverFulfill = true
+        search?.search("jazz", in: channels, limit: 5, loadLogo: noLogo) { _, _ in done.fulfill() }
+        search = nil
+        await fulfillment(of: [done], timeout: 10)
+        // Time for a second answer to show up.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+    }
+
+    // MARK: - Logos
+
+    private let noLogo: @Sendable (URL) async -> String? = { _ in nil }
+
+    private func withLogo(_ index: Int) -> Channel {
+        Channel(id: "\(index)", name: "Rock \(index)", streamURL: url, logoURL: logoURL(index), group: "Music")
+    }
+
+    private func logoURL(_ index: Int) -> URL { URL(string: "http://example.com/logo/\(index)")! }
+
+    /// Up to 3 s.
+    @MainActor
+    private func waitUntil(_ condition: @Sendable () async -> Bool) async {
+        for _ in 0..<300 {
+            if await condition() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// The first logo is cached, the second arrives after the limit.
+    @MainActor
+    func testASlowLogoDoesNotHoldUpTheAnswerOrTheCachedOnes() async {
+        let channels: [Channel] = [withLogo(0), withLogo(1)]
+        let search = CarPlayChannelSearch()
+        let log = LogoLog()
+        let start = Date()
+        let logos: [URL: String] = await withCheckedContinuation { continuation in
+            search.search("rock", in: channels, limit: 5, loadLogo: { url in
+                if url.lastPathComponent == "1" { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                await log.finished(url, cancelled: Task.isCancelled)
+                return url.lastPathComponent
+            }, completion: { _, logos in continuation.resume(returning: logos) })
+        }
+        let waited: TimeInterval = Date().timeIntervalSince(start)
+        XCTAssertEqual(logos, [logoURL(0): "0"])
+        XCTAssertLessThan(waited, 0.9)
+        // The late one still finishes, so it is cached for the next keystroke.
+        await waitUntil { await log.completed.count == 2 }
+        let completed: [String] = await log.completed
+        XCTAssertEqual(completed, ["0", "1"])
+    }
+
+    @MainActor
+    func testOnlyTheFirstRowsLoadLogos() async {
+        let channels: [Channel] = (0..<50).map(withLogo)
+        let search = CarPlayChannelSearch()
+        let logos: [URL: String] = await withCheckedContinuation { continuation in
+            search.search(
+                "rock", in: channels, limit: 50, loadLogo: { $0.lastPathComponent },
+                completion: { _, logos in continuation.resume(returning: logos) }
+            )
+        }
+        let expected: Set<URL> = Set((0..<12).map(logoURL))
+        XCTAssertEqual(Set(logos.keys), expected)
+    }
+
+    /// Replaced while it waits for logos: answered at once, without results, and its loads stop.
+    @MainActor
+    func testReplacingASearchCancelsItsLogos() async {
+        let channels: [Channel] = [withLogo(0)]
+        let search = CarPlayChannelSearch()
+        let log = LogoLog()
+        let done = expectation(description: "both answered")
+        done.expectedFulfillmentCount = 2
+        done.assertForOverFulfill = true
+        var answers: [String] = []
+        let slow: @Sendable (URL) async -> String? = { url in
+            await log.started()
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await log.finished(url, cancelled: Task.isCancelled)
+            return nil
+        }
+        search.search("rock", in: channels, limit: 5, loadLogo: slow) { found, _ in
+            answers.append("old \(found.count)")
+            done.fulfill()
+        }
+        await waitUntil { await log.starts == 1 }
+        search.search("rock 0", in: channels, limit: 5, loadLogo: noLogo) { found, _ in
+            answers.append("new \(found.count)")
+            done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 3)
+        XCTAssertEqual(answers, ["old 0", "new 1"])
+        await waitUntil { await log.cancelled.count == 1 }
+        let cancelled: [String] = await log.cancelled
+        XCTAssertEqual(cancelled, ["0"])
+    }
+}
+
+private actor LogoLog {
+    private(set) var starts = 0
+    private(set) var completed: [String] = []
+    private(set) var cancelled: [String] = []
+
+    func started() { starts += 1 }
+
+    func finished(_ url: URL, cancelled wasCancelled: Bool) {
+        if wasCancelled { cancelled.append(url.lastPathComponent) } else { completed.append(url.lastPathComponent) }
     }
 }

@@ -134,6 +134,7 @@
 		5E2A02718BBDEFC7DC04DEA7 /* ScrobbleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8F08F1BAA1F85655407A272 /* ScrobbleTests.swift */; };
 		5F329D62B5898E974F0BC29A /* LastPlayedItemTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23AEA283029A7099F655BF13 /* LastPlayedItemTests.swift */; };
 		5FE9B30F9278ECEC73760044 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 4A8EA6B740258F38380CBFB8 /* GRDB */; };
+		5FE9F1E478C95B88B7BB8BA8 /* CarPlaySearchRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF5F6DC6104E653393E0C67 /* CarPlaySearchRowTests.swift */; };
 		61CE33A905A8833C68EFF09F /* NowPlayingInfoBuilderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B632288DF472949A8C596C7 /* NowPlayingInfoBuilderTests.swift */; };
 		6200C233F0035A6ACA687F46 /* TestConnectionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6A1B8BC7BDEFEA411534BF8 /* TestConnectionRow.swift */; };
 		6208B950E2CCF78ED6BE5AE9 /* AudioPlayerService+Interruption.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755BAE291B6E60141F01123A /* AudioPlayerService+Interruption.swift */; };
@@ -652,6 +653,7 @@
 		E74E1BC12E2BCD838B7CC68B /* AppearanceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettingsView.swift; sourceTree = "<group>"; };
 		EBA9C37814DF850D9943C848 /* VLCAudioCallbackBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VLCAudioCallbackBridge.h; sourceTree = "<group>"; };
 		EBEDEBD30F3138B52EF04EE8 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		ECF5F6DC6104E653393E0C67 /* CarPlaySearchRowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySearchRowTests.swift; sourceTree = "<group>"; };
 		ED0AFF16CFCF018CEE87BF70 /* AdvancedSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsView.swift; sourceTree = "<group>"; };
 		EDA04083FB9D453CCBEDF77A /* PodcastEpisodeSortingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastEpisodeSortingTests.swift; sourceTree = "<group>"; };
 		EDC5766CED4975C467FA137E /* HTTPStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPStream.swift; sourceTree = "<group>"; };
@@ -1015,6 +1017,7 @@
 				625B0047A466E4C6BA6ACCFA /* CarPlayMusicBrowseTests.swift */,
 				D745754F18FA2018BD379BFC /* CarPlayPlaybackErrorAlertTests.swift */,
 				0A71671036E90C90C379917B /* CarPlayReconnectResumeTests.swift */,
+				ECF5F6DC6104E653393E0C67 /* CarPlaySearchRowTests.swift */,
 				2F942349F00AAF310CADA2F8 /* ExtensionsTests.swift */,
 				85D7BA1D5F0EA085C843775B /* StorageLocationTests.swift */,
 			);
@@ -1497,6 +1500,7 @@
 				8432DCB7AEC1149AD0CE3B16 /* CarPlayMusicBrowseTests.swift in Sources */,
 				637CE1E01C7571BEC28DD80F /* CarPlayPlaybackErrorAlertTests.swift in Sources */,
 				36582D50EF221996C8213D11 /* CarPlayReconnectResumeTests.swift in Sources */,
+				5FE9F1E478C95B88B7BB8BA8 /* CarPlaySearchRowTests.swift in Sources */,
 				DE397536EE64988C60602A30 /* ChannelRowViewAccessibilityTests.swift in Sources */,
 				0B37CB5608AFF58B8BDEF056 /* ConnectionTesterTests.swift in Sources */,
 				D0E5D11E4DBCC08E4DF16281 /* DataExportServiceTests.swift in Sources */,
