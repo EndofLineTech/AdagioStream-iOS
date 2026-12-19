@@ -89,19 +89,35 @@ extension AudioPlayerService {
     internal var isAtEndOfItem: Bool {
         if audiobookSession?.hasFileEnded == true { return true }
         guard hasPlayerEnded else { return false }
-        if audiobookSession?.isOffline == true { return true }
-        guard let end = audiobookSession?.currentFile.endOffset ?? trackDuration else { return true }
+        if mediaPlayer.media?.url?.isFileURL == true { return true }
+        func known(_ length: Double?) -> Double? { length.flatMap { $0 > 0 ? $0 : nil } }
+        let place = placeOfEnd
+        return Self.hasEnded(at: place, serverLength: known(audiobookSession?.currentFile.duration ?? trackDuration),
+                             playerLength: known(Double(mediaPlayer.media?.length.intValue ?? 0) / 1000), isSecondEnd: isSecondEnd(at: place))
+    }
+
+    /// Whether a stream that stopped at `place` is over, or was cut off. Wrongly
+    /// over loses the listener's place; wrongly cut off only asks for Play.
+    nonisolated static func hasEnded(at place: Double, serverLength: Double?, playerLength: Double?, isSecondEnd: Bool) -> Bool {
+        let isPlayersEnd = playerLength.map { $0 - place < 10 }
+        guard let serverLength else { return isPlayersEnd ?? true }
+        if serverLength - place < 10 { return true }
+        // The server's length may be a little wrong.
+        return place >= serverLength * 0.95 && (isPlayersEnd ?? isSecondEnd)
+    }
+
+    /// Seconds into the loaded file.
+    private var placeOfEnd: Double {
         // The player's last time is a second or more early, and a seek may not be settled.
-        var reached = Double(mediaPlayer.time.intValue) / 1000
-        // The server's length may be wrong, so the player's own counts too.
-        let length = Double(mediaPlayer.media?.length.intValue ?? 0) / 1000
-        if length > 0, length - reached < 10 { return true }
-        if let session = audiobookSession {
-            reached = max(session.currentFile.startOffset + reached, audiobookTarget?.position ?? 0)
-            // Twice at the same place: there is no more of it.
-            if let lostAt = session.lostAt, abs(reached - lostAt) < 3 { return true }
-        }
-        return end - reached < 10
+        let time = Double(mediaPlayer.time.intValue) / 1000
+        guard let session = audiobookSession, let target = audiobookTarget else { return time }
+        return max(time, target.position - session.currentFile.startOffset)
+    }
+
+    /// It was cut off here before, and not because the network went or changed.
+    internal func isSecondEnd(at place: Double) -> Bool {
+        guard let lostAt = audiobookSession?.lostAt else { return false }
+        return abs(place - lostAt.place) <= 2 && lostAt.networkChanges == networkPathMonitor.changes
     }
 
     /// Whatever pauses at the end: the very end can't be reopened, so Play goes
@@ -121,9 +137,10 @@ extension AudioPlayerService {
     internal func audiobookConnectionLost() {
         // Something else is about to replace it.
         guard openingGeneration != playbackGeneration else { return isBuffering = true }
+        let lostAt = AudiobookSession.Cut(place: placeOfEnd, networkChanges: networkPathMonitor.changes)
         holdForSleep(at: audiobookCurrentGlobalTime, end: nil)
         pause(bufferingRadio: false)
-        audiobookSession?.lostAt = audiobookGlobalTime
+        audiobookSession?.lostAt = lostAt
         movingOnSince = Date()
         error = "The connection was lost. Press Play to go on from here."
     }

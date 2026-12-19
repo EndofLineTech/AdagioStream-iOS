@@ -85,6 +85,7 @@ large jumps that delay ASC processing.
 - Progress saved offline no longer sets an audiobook or episode back on the server after
   you have listened further online.
 - An audiobook that has been open for long no longer signs you out of Audiobookshelf.
+- Going on to the next episode no longer skips one that has minutes left.
 - A finished download starts from the beginning when you play it again.
 - What you choose in the last moments of an episode is no longer replaced by the next
   episode.

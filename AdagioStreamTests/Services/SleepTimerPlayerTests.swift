@@ -18,7 +18,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let length = 14.04
     /// The server drops every connection.
     private let noSignal = OSAllocatedUnfairLock(initialState: false)
-    /// It sends only the first half of "/long", 42 s.
+    /// It sends only the first half of "/long", 42 s, and "/longer", 421 s.
+    /// With "-unsized" it doesn't say how much there is.
     private let isCutShort = OSAllocatedUnfairLock(initialState: false)
     private let defaultsName = "sleep-timer-tests"
 
@@ -48,12 +49,10 @@ final class SleepTimerPlayerTests: XCTestCase {
             }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
-            if path.hasPrefix("/long"), isCutShort.withLock({ $0 }) {
-                let long = audio + audio + audio
-                connection.head("200 OK", ["Content-Type: audio/mpeg", "Content-Length: \(long.count)"])
-                connection.send(long.prefix(long.count / 2))
-            } else if path.hasPrefix("/long") {
-                connection.reply(audio + audio + audio, type: "audio/mpeg")
+            if path.hasPrefix("/long") {
+                let long = Data(Array(repeating: audio, count: path.hasPrefix("/longer") ? 30 : 3).joined())
+                connection.head("200 OK", ["Content-Type: audio/mpeg"] + (path.contains("unsized") ? [] : ["Content-Length: \(long.count)"]))
+                connection.send(isCutShort.withLock { $0 } ? long.prefix(long.count / 2) : long)
             } else if connection.request.path.contains("live") {
                 connection.head("200 OK", ["Content-Type: audio/mpeg"])
                 connection.stream(audio + audio + audio, bytesPerSecond: 8000, burst: 2)
@@ -1137,23 +1136,75 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertNil(service.movingOnSince)
     }
 
+    /// Two tunnels don't finish a book.
+    func testCutOffAtTheSamePlaceWithHoursLeft() async throws {
+        defer { isCutShort.withLock { $0 = false } }
+        // The last is sent whole, and the player takes its 42 s for the length.
+        for (path, isCut) in [("/long", true), ("/long-unsized", true), ("/long", false)] {
+            let what = "\(path), \(isCut)"
+            isCutShort.withLock { $0 = isCut }
+            service.error = nil
+            try openBook([], at: isCut ? 17 : 38, path: path, length: 36_000)
+            for end in 1...3 {
+                try await wait(20, "for end \(end), \(what)") { service.error != nil && !service.isActiveSession }
+                XCTAssertEqual(service.audiobookGlobalTime, isCut ? 20 : 41, accuracy: 2, what)
+                XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, service.audiobookGlobalTime, accuracy: 0.01, what)
+                XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
+                service.error = nil
+                if end < 3 { service.resume() }
+            }
+            service.stopFromUser()
+        }
+    }
+
     /// The server may say a file is longer than it is.
     func testAFileShorterThanTheServerSays() async throws {
-        // The player knows its length.
-        try openBook([], at: 11.5, path: "/file", length: 42.12)
-        try await wait(15, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
+        // 421 of 434 s, and the player knows.
+        try openBook([], at: 416, path: "/longer", length: 434)
+        try await wait(20, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
         XCTAssertNil(service.error)
         service.stopFromUser()
 
-        // It doesn't, but ends at the same place again.
-        isCutShort.withLock { $0 = true }
-        defer { isCutShort.withLock { $0 = false } }
-        try openBook([], at: 17, path: "/long", length: 42.12)
-        try await waitForSound()
-        try await wait(15, "for the error") { service.error != nil }
-        XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
-        service.resume()
-        try await wait(15, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
+        // Half is missing.
+        try openBook([], at: 38, path: "/long", length: 84)
+        for _ in 1...2 {
+            try await wait(20, "for the error") { service.error != nil && !service.isActiveSession }
+            XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
+            service.error = nil
+            service.resume()
+        }
+    }
+
+    func testWhatCountsAsTheEnd() {
+        func hasEnded(_ place: Double, _ server: Double?, _ player: Double?, again: Bool = false) -> Bool {
+            AudioPlayerService.hasEnded(at: place, serverLength: server, playerLength: player, isSecondEnd: again)
+        }
+        XCTAssertTrue(hasEnded(3591, 3600, nil))
+        XCTAssertFalse(hasEnded(3589, 3600, nil))
+        // Hours left.
+        XCTAssertFalse(hasEnded(18_000, 36_000, nil, again: true))
+        XCTAssertFalse(hasEnded(18_000, 36_000, 36_000, again: true))
+        XCTAssertFalse(hasEnded(18_000, 36_000, 18_001, again: true))
+        // 3% missing.
+        XCTAssertTrue(hasEnded(1790, 1850, 1791))
+        XCTAssertFalse(hasEnded(1790, 1850, 1850, again: true))
+        XCTAssertFalse(hasEnded(1790, 1850, nil))
+        XCTAssertTrue(hasEnded(1790, 1850, nil, again: true))
+        // The server doesn't know.
+        XCTAssertTrue(hasEnded(50, nil, 51))
+        XCTAssertFalse(hasEnded(50, nil, 100, again: true))
+        XCTAssertTrue(hasEnded(50, nil, nil))
+    }
+
+    func testASecondEndAtTheSamePlace() async throws {
+        try await playBook([], at: 5)
+        let session = try XCTUnwrap(service.audiobookSession)
+        XCTAssertFalse(service.isSecondEnd(at: 5))
+        session.lostAt = .init(place: 5, networkChanges: service.networkPathMonitor.changes)
+        XCTAssertTrue(service.isSecondEnd(at: 6.9))
+        XCTAssertFalse(service.isSecondEnd(at: 7.1))
+        service.networkPathMonitor.changes += 1
+        XCTAssertFalse(service.isSecondEnd(at: 5))
     }
 
     func testASyncRemovesOlderQueuedPlaces() async throws {

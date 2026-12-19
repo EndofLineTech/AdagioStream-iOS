@@ -38,11 +38,17 @@ final class AudiobookSession {
     let isOffline: Bool
 
     /// The file currently loaded into VLC.
-    var currentFile: AudiobookTimeline.File
+    var currentFile: AudiobookTimeline.File {
+        didSet { if currentFile.index != oldValue.index { lostAt = nil } }
+    }
     /// What follows `currentFile` is being opened, so its end counts only once.
     var hasFileEnded = false
-    /// Where the connection was lost last.
-    var lostAt: Double?
+    /// Where the current file was cut off last.
+    var lostAt: Cut?
+    struct Cut {
+        var place: Double  // seconds into the file
+        var networkChanges: Int
+    }
 
     /// Book-global offset at which the currently-loaded file started playing.
     /// `globalTime == currentFile.startOffset + (VLC per-file seconds)`.
