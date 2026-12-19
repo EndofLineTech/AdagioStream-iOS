@@ -47,6 +47,11 @@ struct SavedSongRowView: View {
                     Label("Search on Spotify", systemImage: "magnifyingglass")
                 }
                 Button {
+                    if let url = Self.youTubeMusicSearchURL(for: searchQuery) { openURL(url) }
+                } label: {
+                    Label("Search on YouTube Music", systemImage: "magnifyingglass")
+                }
+                Button {
                     Task { await searchAppleMusic() }
                 } label: {
                     Label("Search on Apple Music", systemImage: "magnifyingglass")
@@ -65,6 +70,11 @@ struct SavedSongRowView: View {
                 Label("Search on Spotify", systemImage: "magnifyingglass")
             }
             Button {
+                if let url = Self.youTubeMusicSearchURL(for: searchQuery) { openURL(url) }
+            } label: {
+                Label("Search on YouTube Music", systemImage: "magnifyingglass")
+            }
+            Button {
                 Task { await searchAppleMusic() }
             } label: {
                 Label("Search on Apple Music", systemImage: "magnifyingglass")
@@ -80,6 +90,15 @@ struct SavedSongRowView: View {
         } else {
             openURL(URL(string: "https://open.spotify.com/search/\(encoded)")!)
         }
+    }
+
+    /// Matches Android's `https://music.youtube.com/search?q=${Uri.encode(query)}`:
+    /// everything outside RFC 3986 unreserved is percent-encoded, so `&`/`+`/`=`
+    /// in a title can't split the query.
+    nonisolated static func youTubeMusicSearchURL(for query: String) -> URL? {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        return URL(string: "https://music.youtube.com/search?q=\(encoded)")
     }
 
     private func searchAppleMusic() async {
