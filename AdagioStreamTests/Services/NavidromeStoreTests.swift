@@ -16,6 +16,27 @@ final class NavidromeStoreTests: XCTestCase {
         try makeInMemoryNavidromeStore()
     }
 
+    // MARK: - Locked start (beads_mobilemusic-zzfn)
+
+    /// A file without read permission stands in for one that is still encrypted.
+    func testADatabaseThatCannotBeOpenedIsKeptAndOpenedLater() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("test.sqlite")
+        let record = DownloadRecord(id: "t1", status: .completed, localPath: "t1.mp3", resumeOffset: 0, error: nil, createdAt: 1, updatedAt: 1)
+        let pool = try NavidromeStore.openPool(at: url)
+        try NavidromeStore(writer: pool).upsert(download: record)
+        try pool.close()
+        let before = try Data(contentsOf: url)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        let store = NavidromeStore(open: { try NavidromeStore.openPool(at: url) })
+        XCTAssertThrowsError(try store.allDownloads())
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try store.allDownloads().map(\.id), ["t1"])
+    }
+
     // MARK: - Migration completeness
 
     /// All v1 + v2 + v4 + v5 tables exist after migration.
