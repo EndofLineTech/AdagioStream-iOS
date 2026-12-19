@@ -109,22 +109,19 @@ enum TimeShift {
     /// Screen-reader form. A growing buffer is rounded down to 5 s so the
     /// value changes at most every 5 s (spec §9).
     static func spokenStatus(_ status: Status) -> String {
-        switch status {
+        switch coarse(status) {
         case .held(_, saved: nil): return "Paused"
         case .held(let hold, let saved?):
-            return "\(hold == .paused ? "Paused" : "Interrupted"), \(spokenDuration(coarse(saved))) saved"
+            return "\(hold == .paused ? "Paused" : "Interrupted"), \(spokenDuration(saved)) saved"
         case .behind(let delay): return "\(spokenDuration(delay)) behind live"
         }
     }
 
-    /// The same status with a growing buffer rounded down to 5 s.
+    /// The same status with a growing buffer rounded down to 5 s. Plain
+    /// `Paused` before the first step: never zero.
     static func coarse(_ status: Status) -> Status {
         guard case .held(let hold, let saved?) = status else { return status }
-        return .held(hold, saved: coarse(saved))
-    }
-
-    private static func coarse(_ seconds: TimeInterval) -> TimeInterval {
-        (seconds / 5).rounded(.down) * 5
+        return .held(hold, saved: saved < 5 ? nil : (saved / 5).rounded(.down) * 5)
     }
 
     private static func clock(_ seconds: TimeInterval) -> String {

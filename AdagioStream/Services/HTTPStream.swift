@@ -80,6 +80,8 @@ final class HTTPStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         task = session.dataTask(with: request)
         task?.resume()
         try wait(timeout) { response != nil }
+        // A refused redirect still brings its 302, maybe before we woke up.
+        if let failure, case .unusable = failure { throw failure }
         guard let response else { throw Failure.unusable("no response") }
         return response
     }

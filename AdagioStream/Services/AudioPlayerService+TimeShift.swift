@@ -82,9 +82,16 @@ extension AudioPlayerService {
         // The tvOS player has no LIVE control, so radio there pauses plainly.
         return false
         #else
-        return settingsViewModel?.settings.saveAudioWhenPaused ?? true
-            && HTTPStream.isHTTP(url) && !directStations.contains(url)
+        return savesAudioWhenPaused && HTTPStream.isHTTP(url) && !directStations.contains(url)
         #endif
+    }
+
+    /// From disk while there is no view model (CarPlay can launch the app
+    /// without one) or it hasn't loaded yet.
+    private var savesAudioWhenPaused: Bool {
+        if let settingsViewModel, settingsViewModel.hasLoadedSettings { return settingsViewModel.settings.saveAudioWhenPaused }
+        let saved: AppSettings? = PersistenceService.shared.loadNow(from: Constants.StorageKeys.settings)
+        return (saved ?? .default).saveAudioWhenPaused
     }
 
     /// Opens the station through our capture. The player starts once the
@@ -103,7 +110,7 @@ extension AudioPlayerService {
         closingCapture = capture
     }
 
-    private func handleCapture(_ event: LiveCapture.Event, streamID: UUID) {
+    internal func handleCapture(_ event: LiveCapture.Event, streamID: UUID) {
         guard let stream = liveStream, streamID == liveStreamID else { return }
         switch event {
         case .playable:
@@ -488,7 +495,7 @@ extension AudioPlayerService {
     /// An interruption stops the render engine, so nothing keeps a backgrounded
     /// app running; this buys the capture the time iOS allows (about 30 s).
     /// A user pause doesn't need it: the engine keeps rendering silence.
-    private func beginHoldBackgroundTask() {
+    internal func beginHoldBackgroundTask() {
         #if os(iOS)
         guard holdBackgroundTaskID == .invalid else { return }
         holdBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TimeShiftCapture") { [weak self] in

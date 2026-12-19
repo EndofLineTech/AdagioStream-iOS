@@ -115,6 +115,7 @@ final class LosslessPauseTests: XCTestCase {
     func testAQuickPauseAndALongerOneLoseNothing() async throws {
         let name = "live-radio-fixture.mp3"
         let reference = try await reference(name, duration: 14, seconds: 9)
+        let dropped = VLCAudioCallbackBridge.droppedFrameCount  // counts for the whole process
         try play(name, duration: 14)
         try await waitForSound(1.5)
         XCTAssertNotNil(service.liveStream)
@@ -131,7 +132,7 @@ final class LosslessPauseTests: XCTestCase {
         speaker.clear()
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(speaker.seconds, 0, "nothing left over for the next station")
-        XCTAssertEqual(VLCAudioCallbackBridge.droppedFrameCount, 0)
+        XCTAssertEqual(VLCAudioCallbackBridge.droppedFrameCount, dropped)
         XCTAssertEqual(server.requests.count, 1, "one connection, one request")
     }
 

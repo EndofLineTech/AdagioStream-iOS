@@ -238,12 +238,16 @@ extension AudioPlayerService {
                 // route/format change fired by Siri does not leak audio.
                 AudioOutput.shared.noteInterruptionBegan()
 
-                // Radio: stop and record from the first moment, so nothing that
+                // Paused radio that is still recording: the engine that kept
+                // the app running in the background has just been stopped.
+                if self.radioHold != nil, self.liveStream != nil { self.beginHoldBackgroundTask() }
+
+                // Radio we record: stop from the first moment, so nothing that
                 // airs meanwhile is lost (time-shift spec §8). A .began while
                 // already interrupted (a Siri-initiated call posts several)
                 // keeps the same recording.
                 if let channel = self.currentChannel, self.audiobookSession == nil,
-                   self.isActiveSession || self.radioHold?.kind == .interrupted {
+                   (self.isActiveSession && self.liveStream != nil) || self.radioHold?.kind == .interrupted {
                     // Cancels a resume an earlier .ended scheduled.
                     self.playbackGeneration += 1
                     self.interruptedSource = .radio(channel)
@@ -253,7 +257,7 @@ extension AudioPlayerService {
                     return
                 }
 
-                // Library: keep VLC alive during short interruptions — its internal
+                // Library, and radio libVLC opened itself: keep VLC alive during short interruptions — its internal
                 // network-caching buffer (typically 8s) bridges the gap
                 // without needing a cold restart.  Only fall back to
                 // stopping if the interruption exceeds bufferDuration.
@@ -268,10 +272,14 @@ extension AudioPlayerService {
                     self.interruptedElapsedSeconds = snapshot.elapsedSeconds
                     self.interruptedQueueContext = snapshot.queueContext
 
-                    self.interruptedChannel = nil
+                    let radioChannel: Channel? = {
+                        if case .radio(let channel) = snapshot.source { return channel }
+                        return nil
+                    }()
+                    self.interruptedChannel = radioChannel
                     self.isRidingOutInterruption = true
 
-                    self.log.log("Riding out interruption for library source (VLC cache \(Int(self.bufferDuration))s)", category: .interruption)
+                    self.log.log("Riding out interruption for \(radioChannel.map { "radio \"\($0.name)\"" } ?? "library source") (VLC cache \(Int(self.bufferDuration))s)", category: .interruption)
 
                     // Safety net: if the interruption runs longer than VLC's
                     // cache, stop the player until .ended.
@@ -285,6 +293,7 @@ extension AudioPlayerService {
                         // Verify we are still in the same interruption context.
                         let sourceStillMatches: Bool = {
                             switch (capturedSource, self.interruptedSource) {
+                            case (.radio(let a), .radio(let b)): return a.id == b.id
                             case (.library(_, let ai), .library(_, let bi)): return ai == bi
                             default: return false
                             }
@@ -294,6 +303,13 @@ extension AudioPlayerService {
                         let elapsed = Date().timeIntervalSince(interruptionStarted)
                         self.log.log("Interruption exceeded VLC cache (\(Int(self.bufferDuration))s) — elapsed \(Int(elapsed))s, stopping until it ends", category: .interruption)
                         self.isRidingOutInterruption = false
+
+                        if radioChannel != nil {
+                            // Stays loaded as Paused; the next play is live.
+                            self.interruptionTime = interruptionStarted
+                            self.holdRadio(.interrupted, buffering: false)
+                            return
+                        }
 
                         // Stop the player; preserve the source snapshot
                         // (stop() clears playbackSource/queueAPI — we already
@@ -391,6 +407,36 @@ extension AudioPlayerService {
                     let (capturedAPI, savedElapsed, savedContext) = self.takeInterruptedLibraryState()
 
                     switch capturedSource {
+                    case .radio(let channel):
+                        self.log.log("Short interruption ended — reactivating audio session for radio \"\(channel.name)\"", category: .interruption)
+                        // The delay, the generation and the session cycle: see
+                        // the library branch below.
+                        let generation = self.playbackGeneration
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            guard self.playbackGeneration == generation else {
+                                self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
+                                return
+                            }
+                            let vlcAlive = self.isActiveSession && (self.mediaPlayer.isPlaying || self.mediaPlayer.state == .buffering || self.mediaPlayer.state == .opening)
+                            self.log.log("VLC post-interruption: alive=\(vlcAlive), state=\(self.vlcStateName(self.mediaPlayer.state)), isPlaying=\(self.mediaPlayer.isPlaying)", category: .interruption)
+                            if AudioPlayerService.shouldColdRestartAfterInterruption(vlcAlive: vlcAlive, shouldResume: shouldResume) {
+                                // Reactivates the session itself, unless another app has it.
+                                self.resumeAfterInterruption(channel)
+                                return
+                            }
+                            do {
+                                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                                self.log.log("Short interruption: session deactivated to clear stale route", category: .audioSession)
+                            } catch {
+                                self.log.log("Short interruption: session deactivate FAILED: \(error.localizedDescription)", category: .audioSession)
+                            }
+                            // Also restarts AVAudioEngine, which iOS will have stopped.
+                            self.assertSessionOwnership(context: "short interruption")
+                            // Diagnostic: an active phone call reclaims audio in
+                            // the next few seconds (beads_mobilemusic-lfn).
+                            self.probePostResumeAudio(context: "short-interruption", channel: channel)
+                        }
+
                     case .library(let queue, let index):
                         self.log.log("Short interruption ended — reactivating audio session for library track index=\(index)", category: .interruption)
                         // Reactivate the session after a delay that lets the audio route
@@ -435,16 +481,17 @@ extension AudioPlayerService {
                             }
                         }
 
-                    case .radio, .audiobook:
-                        // Unreachable: radio is held, never ridden out, and
-                        // captureInterruptionSnapshot() never captures an audiobook
-                        // (uxa.1). Exhaustive switch requires the cases; audiobooks resume via resume()/pauseAudiobook().
+                    case .audiobook:
+                        // uxa.1: unreachable — captureInterruptionSnapshot() never
+                        // captures an audiobook source, so isRidingOutInterruption
+                        // is never set true for one. Exhaustive switch requires
+                        // the case; audiobooks resume via resume()/pauseAudiobook().
                         break
                     }
 
                 } else {
-                    // Radio, or a long library interruption: VLC is already
-                    // stopped (and radio is recording).  Dispatch on source type.
+                    // Radio we record, or a long interruption: VLC is already
+                    // paused or stopped.  Dispatch on source type.
                     // beads_mobilemusic-lir: capture BEFORE clearing, or the
                     // library restart below always sees nil and no-ops.
                     let (savedAPI, savedElapsed, savedContext) = self.takeInterruptedLibraryState()

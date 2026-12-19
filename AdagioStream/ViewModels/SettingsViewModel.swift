@@ -16,7 +16,7 @@ public final class SettingsViewModel: ObservableObject {
     private let providerManager: ProviderManager
     private let settingsFilename: String
     var settingsSaver: SettingsSaver
-    private var hasLoadedSettings = false
+    private(set) var hasLoadedSettings = false
     private var cancellables = Set<AnyCancellable>()
     private var settingsPersistenceTail: Task<Void, Never>?
 

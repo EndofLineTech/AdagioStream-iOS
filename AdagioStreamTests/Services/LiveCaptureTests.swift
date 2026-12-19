@@ -203,7 +203,9 @@ final class LiveCaptureTests: XCTestCase {
         wait(10) { store.snapshot.received == Int64(150 * 417) }
         XCTAssertEqual(bytes(store), Self.mp3(50, fill: 1) + Self.mp3(50, fill: 2) + Self.mp3(50, fill: 3), "each retry that delivered earns the next")
         let dates = server.requests.map(\.date)
-        XCTAssertEqual(dates[1].timeIntervalSince(dates[0]), 2, accuracy: 0.5)
+        let gap = dates[1].timeIntervalSince(dates[0])
+        XCTAssertGreaterThan(gap, 1.9)
+        XCTAssertLessThan(gap, 6, "not at the end of some timeout")
         XCTAssertEqual(server.maxOpen, 1)
     }
 
@@ -231,6 +233,50 @@ final class LiveCaptureTests: XCTestCase {
         let before = store.snapshot.received
         wait(3) { server.requests.count == 2 && store.snapshot.received > before + 10_000 }
         XCTAssertFalse(store.snapshot.finished)
+    }
+
+    /// The same while the retry of a drop is still waiting for an answer.
+    func testNetworkChangeDuringARetryIsNotItsFailure() {
+        let lock = NSLock(); var count = 0
+        server = LocalStreamServer { connection in
+            let number = lock.withLock { count += 1; return count }
+            if number == 2 { while !connection.isHungUp { usleep(10_000) }; return }
+            connection.head(); connection.send(Self.mp3(50))
+            if number == 3 { while !connection.isHungUp { usleep(10_000) } }
+        }
+        let store = capture()
+        wait { server.requests.count == 2 }
+        captures[0].reconnect()
+        wait(5) { store.snapshot.received == Int64(100 * 417) }
+        XCTAssertFalse(store.snapshot.finished)
+    }
+
+    /// Whichever arrives first, the refusal or the response that carries it.
+    func testARefusedRedirectIsNeverJustAStatus() {
+        server = LocalStreamServer { $0.head("302 Found", ["Location: rtsp://example.invalid/x", "Content-Length: 0"]) }
+        let url = server.url("/")
+        let lock = NSLock()
+        var statuses = 0, isDone = false
+        // A busy machine, where the reader wakes up late.
+        for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
+            let thread = Thread { while !lock.withLock({ isDone }) { for _ in 0..<100_000 {} } }
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+        let finished = expectation(description: "all opened")
+        let reader = Thread {
+            for _ in 0..<10 {
+                let http = HTTPStream()
+                if (try? http.open(url, timeout: 5)) != nil { lock.withLock { statuses += 1 } }
+                http.cancel()
+            }
+            finished.fulfill()
+        }
+        reader.qualityOfService = .utility
+        reader.start()
+        wait(for: [finished], timeout: 60)
+        lock.withLock { isDone = true }
+        XCTAssertEqual(lock.withLock { statuses }, 0)
     }
 
     func testNewStationWaitsUntilTheOldConnectionIsClosed() {

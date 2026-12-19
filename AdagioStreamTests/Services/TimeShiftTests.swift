@@ -86,6 +86,12 @@ final class TimeShiftTests: XCTestCase {
         XCTAssertEqual(TimeShift.spokenStatus(.held(.paused, saved: 45)), TimeShift.spokenStatus(.held(.paused, saved: 49.9)))
         XCTAssertEqual(TimeShift.spokenStatus(.held(.paused, saved: 50)), "Paused, 50 seconds saved")
         XCTAssertEqual(TimeShift.coarse(.behind(83)), .behind(83), "a fixed delay stays exact")
+        for hold in [TimeShift.Hold.paused, .interrupted] {
+            let early = TimeShift.Status.held(hold, saved: 4.9)
+            XCTAssertEqual(TimeShift.spokenStatus(early), "Paused", "never 0 seconds")
+            XCTAssertEqual(TimeShift.statusLine(TimeShift.coarse(early)), "Paused", "never 0:00")
+        }
+        XCTAssertEqual(TimeShift.statusLine(TimeShift.coarse(.held(.interrupted, saved: 5))), "Interrupted · 0:05 saved")
     }
 
     // MARK: Store

@@ -122,8 +122,9 @@ extension AudioPlayerService {
             return
         }
 
-        // Only the connection is replaced; what is cached plays on.
-        if let liveStream, liveStream.pipe != nil {
+        // Only the connection is replaced; what is cached plays on. A capture
+        // that has given up can't go on, so then the station starts afresh.
+        if let liveStream, liveStream.pipe != nil, !liveStream.store.snapshot.finished {
             log.log("Path-driven capture reconnect for \"\(channel.name)\" — \(reason)", category: .player)
             lastPathReconnectTime = Date()
             liveStream.capture.reconnect()

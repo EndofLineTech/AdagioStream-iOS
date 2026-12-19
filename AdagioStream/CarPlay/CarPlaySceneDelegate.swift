@@ -53,13 +53,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     /// the very first `CarPlay CONNECTED` log line is captured. Safe
     /// because the actor writes atomically.
     private func applyDebugLoggingPreference() {
-        guard let appSupport = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let url = appSupport
-            .appendingPathComponent(Constants.appName, isDirectory: true)
-            .appendingPathComponent(Constants.StorageKeys.settings)
-        guard let data = try? Data(contentsOf: url),
-              let settings = try? JSONDecoder().decode(AppSettings.self, from: data) else { return }
+        guard let settings: AppSettings = PersistenceService.shared.loadNow(from: Constants.StorageKeys.settings) else { return }
         DebugLogger.shared.isEnabled = settings.debugLoggingEnabled
     }
 }

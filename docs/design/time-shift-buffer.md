@@ -102,7 +102,8 @@ holds at most 128 MB, two minutes at about 8 Mbps; a faster stream keeps less ti
 - **Played directly, as before this feature:** everything else, including **HLS
   with several quality levels**, so the player can keep switching quality. Also
   any station the app can't open or that stays silent this way. Pause shows
-  `Paused` and play is live.
+  `Paused` and play is live. A short interruption (Siri, a prompt) doesn't stop
+  these on iOS: the player rides it out on its cache, as before this feature.
 - **HLS position:** capture starts three segments from the end. A playlist that
   ends before the next segment by no more than its own number of segments comes
   from a server that lags behind: keep the place. Further behind, or still behind
@@ -264,7 +265,8 @@ Implementation can differ. The outcome in §3–§7 must not.
   - On `Back to live` toast: `Back to live`
   - When an interruption ends and auto-resumes from buffer: same as resume.
 - Don't announce buffer-growth ticks. The status line updates at most every 5 s
-  for assistive tech.
+  for assistive tech, the lock screen and the car. Until the first 5 s are saved
+  it reads `Paused` there, never zero.
 - Colour isn't the only signal. The pill reads `LIVE` and the status line
   says `behind live`.
 

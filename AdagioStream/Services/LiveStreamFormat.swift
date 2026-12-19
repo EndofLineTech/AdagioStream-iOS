@@ -67,16 +67,24 @@ enum StreamFormat: Equatable {
         let layer = 4 - (b(1) >> 1 & 3)
         let rateIndex = b(2) >> 2 & 3, bitrateIndex = b(2) >> 4
         guard version != 1, layer != 4, rateIndex != 3, (1...14).contains(bitrateIndex) else { return 0 }
-        let bitrate = bitrates[version == 3 ? layer - 1 : layer == 1 ? 3 : 4][bitrateIndex - 1]
-        let rate = [44_100, 48_000, 32_000][rateIndex] / (version == 3 ? 1 : version == 2 ? 2 : 4)
+        let isMPEG1 = version == 3
+        var table = layer - 1
+        if !isMPEG1 { table = layer == 1 ? 3 : 4 }
+        let bitrate: Int = bitrates[table][bitrateIndex - 1]
+        var rate: Int = sampleRates[rateIndex]
+        if version == 2 { rate /= 2 }
+        if version == 0 { rate /= 4 }
         let padding = b(2) >> 1 & 1
         if layer == 1 { return (12_000 * bitrate / rate + padding) * 4 }
-        return (layer == 3 && version != 3 ? 72_000 : 144_000) * bitrate / rate + padding
+        let factor: Int = layer == 3 && !isMPEG1 ? 72_000 : 144_000
+        return factor * bitrate / rate + padding
     }
+
+    private static let sampleRates = [44_100, 48_000, 32_000]
 
     /// kbps by header index 1...14: MPEG-1 layers I, II, III, then MPEG-2/2.5
     /// layer I and layers II/III.
-    private static let bitrates = [
+    private static let bitrates: [[Int]] = [
         [32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
         [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
         [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],

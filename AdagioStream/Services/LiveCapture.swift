@@ -101,6 +101,8 @@ final class LiveCapture: @unchecked Sendable {
             } catch Failure.dropped(let why) {
                 reason = why
             } catch let error as HTTPStream.Failure {
+                // `reconnect()`: nobody's failure, so the retry isn't used up.
+                if case .dropped = error { receivedAtRetry = nil }
                 if !isPlayable, case .unusable(let why) = error { return end(.direct(why)) }
                 reason = error.description
             } catch {

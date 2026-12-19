@@ -792,6 +792,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // per-media addOptions uses libvlc_media_add_option which silently
         // rejects network-caching and live-caching as "unsafe" options.
         closeLiveStream()
+        liveStreamID = UUID()  // a hand-over still waiting must not replace this station
         let cacheMs = Int(bufferSeconds * 1000)
         log.log("VLC instance options: network-caching=\(cacheMs)ms, live-caching=\(cacheMs)ms, http-reconnect", category: .player)
         retirePlayer(options: [
