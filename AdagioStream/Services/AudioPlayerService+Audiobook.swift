@@ -542,6 +542,9 @@ extension AudioPlayerService {
         }
         let generation = playbackGeneration
         Task { @MainActor in
+            // After a pause the access token may have expired. The player can't
+            // refresh it, so a small request of our own does.
+            await session.api.checkToken(for: session.progressKey)
             let url = await session.api.streamURL(contentPath: file.contentPath)
             // Something else was started meanwhile.
             guard self.audiobookSession === session else { return }

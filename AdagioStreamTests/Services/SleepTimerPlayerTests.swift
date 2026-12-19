@@ -21,6 +21,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// It sends only the first half of "/long", 42 s, and "/longer", 421 s.
     /// With "-unsized" it doesn't say how much there is.
     private let isCutShort = OSAllocatedUnfairLock(initialState: false)
+    /// The only access token it takes, nil for any.
+    private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
     private let defaultsName = "sleep-timer-tests"
 
     override func setUp() async throws {
@@ -36,9 +38,17 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken] connection in
             if noSignal.withLock({ $0 }) { return }
             let path = connection.request.path
+            if let token = validToken.withLock({ $0 }) {
+                if path.hasSuffix("/auth/refresh") {
+                    let reply = "{\"accessToken\": \"\(token)\", \"refreshToken\": \"r\"}"
+                    return connection.reply(Data(reply.utf8), type: "application/json")
+                }
+                let isAllowed = path.contains("token=\(token)") || connection.request.headers["authorization"] == "Bearer \(token)"
+                guard isAllowed else { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
+            }
             if path.hasSuffix("/sync") {
                 return _ = connection.head(path.contains("expired") ? "404 Not Found" : "200 OK", ["Content-Length: 0"])
             }
@@ -47,6 +57,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if path.contains("slow") { usleep(500_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
             if path.hasPrefix("/long") {
@@ -1134,6 +1145,19 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.lastTeardownTime = .distantPast
         service.play(channel: Channel(id: "live", name: "Live", streamURL: server.url("/live")))
         XCTAssertNil(service.movingOnSince)
+    }
+
+    /// After an hour's pause the access token in the file's URL has expired.
+    func testPlayAfterTheTokenHasExpired() async throws {
+        try await playBook([], files: 1, at: 5, path: "/file")
+        service.pause()
+        let place = service.audiobookGlobalTime
+        try await Task.sleep(nanoseconds: 500_000_000)  // its sync still had the old one
+        validToken.withLock { $0 = "new" }
+        service.resume()
+        try await waitForSound()
+        XCTAssertNil(service.error)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 2)
     }
 
     /// Two tunnels don't finish a book.
