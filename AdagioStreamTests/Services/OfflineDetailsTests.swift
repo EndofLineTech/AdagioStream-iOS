@@ -120,6 +120,22 @@ final class OfflineDetailsTests: XCTestCase {
         XCTAssertNil(try store.writer.read { try Track.fetchOne($0, key: "t2") })
     }
 
+    func testSecondBackfillWritesNothing() throws {
+        let store = try makeInMemoryNavidromeStore()
+        try markDownloaded(store, "t1")
+        try store.cacheDownloadDetails(for: [track("t1")], onlyDownloaded: true)
+        // Same details, newer updatedAt: a write would bump the stored updatedAt.
+        var again = track("t1")
+        again.updatedAt = 99
+        try store.cacheDownloadDetails(for: [again], onlyDownloaded: true)
+        XCTAssertEqual(try store.writer.read { try Track.fetchOne($0, key: "t1") }?.updatedAt, 1)
+        // A real change is still saved.
+        var renamed = track("t1", title: "Renamed")
+        renamed.updatedAt = 100
+        try store.cacheDownloadDetails(for: [renamed], onlyDownloaded: true)
+        XCTAssertEqual(try store.writer.read { try Track.fetchOne($0, key: "t1") }?.title, "Renamed")
+    }
+
     func testBackfillOneBadTrackDoesNotBlockOthers() throws {
         let store = try makeInMemoryNavidromeStore()
         try markDownloaded(store, "t1")

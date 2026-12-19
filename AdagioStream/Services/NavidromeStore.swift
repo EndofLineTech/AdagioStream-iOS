@@ -507,18 +507,39 @@ extension NavidromeStore {
 
     /// Saves details for any of `tracks` that already have a download row
     /// (`onlyDownloaded`), so downloads made before details were stored get
-    /// their titles once an album/playlist loads. One track failing does not
-    /// stop the others (each runs in its own savepoint).
+    /// their titles once an album/playlist loads. Tracks whose stored details
+    /// already match are skipped, so a repeat load writes nothing. Existing
+    /// rows are read in one query. One track failing does not stop the others
+    /// (each runs in its own savepoint).
     public func cacheDownloadDetails(for tracks: [Track], onlyDownloaded: Bool) throws {
+        let ids = tracks.map(\.id)
+        let todo: [Track] = try writer.read { db in
+            let downloaded = onlyDownloaded
+                ? try String.fetchSet(db, DownloadRecord.select(Column("id")).filter(keys: ids))
+                : Set(ids)
+            let stored = Dictionary(
+                try Track.fetchAll(db, keys: ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return tracks.filter { downloaded.contains($0.id) && !Self.detailsMatch($0, stored[$0.id]) }
+        }
+        if todo.isEmpty { return }
         try writer.write { db in
-            for track in tracks {
-                if onlyDownloaded, try DownloadRecord.fetchOne(db, key: track.id) == nil { continue }
+            for track in todo {
                 _ = try? db.inSavepoint {
                     try Self.cacheForDownload(track, in: db)
                     return .commit
                 }
             }
         }
+    }
+
+    /// True when `old` already holds everything `track` would save (a nil
+    /// `artist` never blanks a known one, matching `cacheForDownload`).
+    private static func detailsMatch(_ track: Track, _ old: Track?) -> Bool {
+        guard let old else { return false }
+        return old.albumId == track.albumId && old.artistId == track.artistId
+            && old.title == track.title && old.artist == (track.artist ?? old.artist)
+            && old.trackNumber == track.trackNumber && old.discNumber == track.discNumber
+            && old.duration == track.duration && old.coverArt == track.coverArt
     }
 
     private static func cacheForDownload(_ track: Track, in db: Database) throws {
