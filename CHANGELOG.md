@@ -68,8 +68,20 @@ large jumps that delay ASC processing.
 ### Fixed
 
 - The startup channel no longer replaces a song or audiobook that is already loaded,
-  playing or paused, when the app opens or CarPlay connects.
+  playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - Moving to another spot in a paused song is kept when you press play.
+- Songs, audiobooks and podcasts are heard to the very end. The last second or two
+  used to be cut off.
+- A station that was still connecting when a call came in no longer starts during the
+  call. It plays live afterwards.
+- Pressing Play or LIVE during a call no longer throws away the saved audio.
+- An audiobook or episode that takes long to open no longer replaces a station or song
+  started in the meantime.
+- "This stream couldn't be played" no longer shows for a station or song that has only
+  just started to load.
+- The stream quality is shown in real kbps. It was 8 times too low.
+- The lock screen and CarPlay show the program title as soon as its guide arrives.
+- The buffer setting changes when you let go of the slider.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).
