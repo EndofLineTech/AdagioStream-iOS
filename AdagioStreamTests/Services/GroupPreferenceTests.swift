@@ -78,6 +78,79 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(saved, ["A1"])
     }
 
+    // MARK: - Enabled / hidden groups
+
+    /// "B1" is hidden. Without account A every loaded group is on, which must not
+    /// turn into "all groups enabled".
+    func testHiddenGroupStaysHiddenAfterItsAccountWasOff() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        XCTAssertFalse(manager.isGroupEnabled("B1"))
+    }
+
+    func testEnabledGroupStaysEnabledAfterItsAccountWasOff() async throws {
+        try await persistence.save(["A1", "B1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"], "B": ["B1"]])
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertEqual(manager.enabledGroups, ["A1"], "Settings counts only groups that exist now")
+        await manager.toggleProviderEnabled(manager.providers[1])
+        XCTAssertTrue(manager.isGroupEnabled("B1"))
+        XCTAssertFalse(manager.isGroupEnabled("A2"))
+    }
+
+    /// Every enabled group is missing: that must not read as "all enabled" later.
+    func testHidingSurvivesWhenNoEnabledGroupIsLoaded() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["B": ["B1"]], failing: ["A"])
+        await manager.loadChannels()
+        await manager.loadChannels()
+        XCTAssertFalse(manager.isGroupEnabled("B1"))
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+    }
+
+    /// A panel that answers with an empty list counts as not loaded.
+    func testEmptyAccountKeepsHiddenGroups() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1"], "B": []])
+        await manager.loadChannels()
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+    }
+
+    func testTogglingWhileAnAccountIsOffKeepsItsEnabledGroups() async throws {
+        try await persistence.save(["A1", "B1"], to: enabledFile)
+        let manager = makeManager(["B": ["B1", "B2"]], failing: ["A"])
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("B2")
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1", "B1", "B2"])
+    }
+
+    /// With every account loaded, a full set still means "all", so groups the
+    /// provider adds later are shown.
+    func testEnablingTheLastHiddenGroupStillMeansAllEnabled() async throws {
+        try await persistence.save(["A1", "Gone"], to: enabledFile)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+        await manager.toggleGroupEnabled("A2")
+        XCTAssertNil(manager.enabledGroups)
+    }
+
+    func testAddingAnAccountHidesOnlyItsOwnGroups() async throws {
+        try await persistence.save(["A1"], to: enabledFile)
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        // Account A has not loaded in this session, so its groups look new.
+        await manager.addProvider(added)
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        XCTAssertFalse(manager.isGroupEnabled("B1"))
+        XCTAssertEqual(manager.newProviderInfo?.groupCount, 1)
+    }
+
     // MARK: - Helpers
 
     private struct Offline: Error {}
@@ -108,5 +181,10 @@ final class GroupPreferenceTests: XCTestCase {
 
     private func savedFavorites() async -> [String] {
         await persistence.loadOrDefault(from: favoritesFile, default: [])
+    }
+
+    private func savedEnabled() async -> Set<String> {
+        let names: [String] = await persistence.loadOrDefault(from: enabledFile, default: [])
+        return Set(names)
     }
 }

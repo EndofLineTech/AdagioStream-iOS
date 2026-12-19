@@ -58,7 +58,12 @@ public final class ProviderManager: ObservableObject {
     /// groups appearing later start collapsed too. Session-only, not persisted.
     @Published public var expandedGroups: Set<String> = []
     @Published public private(set) var favoriteOrder: [String] = []
+    /// The part of `savedEnabledGroups` that exists in the loaded channels.
+    /// Nil means every group is enabled.
     @Published public private(set) var enabledGroups: Set<String>? = nil
+    /// The persisted choice, including groups of accounts that are off, failing
+    /// or not loaded yet. Change this one; `applyGroupFilter` publishes it.
+    private var savedEnabledGroups: Set<String>?
     @Published public private(set) var favoriteGroupOrder: [String] = []
     @Published public private(set) var channelCountByProvider: [UUID: Int] = [:]
     @Published public private(set) var sortedVisibleGroups: [ChannelGroup] = []
@@ -167,6 +172,7 @@ public final class ProviderManager: ObservableObject {
         selectedSXMGroupNames = settings.selectedSXMGroupNames
         // Before any channel loads: a toggle made meanwhile must not save over the stored list.
         favoriteGroupOrder = await loadFavoriteGroupOrder()
+        savedEnabledGroups = await loadEnabledGroups()
     }
 
     func setSXMGroupSelection(_ groupNames: Set<String>) {
@@ -314,29 +320,28 @@ public final class ProviderManager: ObservableObject {
         // AddProviderView's Cancel/dismiss) must never see a half-added provider.
         guard !Task.isCancelled else { return }
 
-        let existingGroups = Set(rawChannels.map(\.group))
+        // Includes groups of accounts that aren't loaded, which must not count as new.
+        let knownGroups = Set(rawChannels.map(\.group))
+            .union(savedEnabledGroups ?? [])
+            .union(favoriteGroupOrder)
 
         providers.append(provider)
         await saveProviders()
         await loadChannels()
 
         // Disable groups that are new from this provider (unless enableAllGroups is set)
-        let allGroups = Set(rawChannels.map(\.group))
-        let newGroups = allGroups.subtracting(existingGroups)
+        let ownGroups = Set(rawChannels.filter { $0.providerID == provider.id }.map(\.group))
+        let newGroups = ownGroups.subtracting(knownGroups)
 
         if !newGroups.isEmpty {
             if enableAllGroups {
                 // First-time setup: keep all groups enabled
-                enabledGroups = nil
+                savedEnabledGroups = nil
                 await saveEnabledGroups()
                 applyGroupFilter()
             } else {
-                if enabledGroups == nil {
-                    // Was "all enabled" — switch to explicit set excluding new groups
-                    enabledGroups = allGroups.subtracting(newGroups)
-                } else {
-                    enabledGroups = enabledGroups?.subtracting(newGroups)
-                }
+                // Was "all enabled" (nil) — switch to explicit set excluding new groups
+                savedEnabledGroups = (savedEnabledGroups ?? allKnownGroups).subtracting(newGroups)
                 await saveEnabledGroups()
                 applyGroupFilter()
 
@@ -871,12 +876,7 @@ public final class ProviderManager: ObservableObject {
         allGroupCounts = grouped.mapValues(\.count)
 
         // Auto-enable new custom playlist groups
-        if let enabled = enabledGroups {
-            let newGroups = Set(customChannels.map(\.group)).subtracting(enabled)
-            if !newGroups.isEmpty {
-                enabledGroups = enabled.union(newGroups)
-            }
-        }
+        savedEnabledGroups?.formUnion(customChannels.map(\.group))
     }
 
     func rebuildWithCustomPlaylists(from playlists: [CustomPlaylist]) {
@@ -1036,6 +1036,8 @@ public final class ProviderManager: ObservableObject {
     public var visibleChannels: [Channel] { channels }
 
     private func applyGroupFilter() {
+        let present = savedEnabledGroups?.intersection(allGroupCounts.keys)
+        if enabledGroups != present { enabledGroups = present }
         if let enabled = enabledGroups {
             channels = rawChannels.filter { enabled.contains($0.group) }
         } else {
@@ -1109,30 +1111,21 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func toggleGroupEnabled(_ group: String) async {
-        let allGroups = Set(rawChannels.map(\.group))
-        if var enabled = enabledGroups {
-            if enabled.contains(group) {
-                enabled.remove(group)
-            } else {
-                enabled.insert(group)
+        if savedEnabledGroups != nil {
+            if savedEnabledGroups?.remove(group) == nil {
+                savedEnabledGroups?.insert(group)
             }
-            enabledGroups = enabled == allGroups ? nil : enabled
+            collapseEnabledGroupsIfAll()
         } else {
             // First disable: transition from nil (all enabled) to explicit set minus this group
-            var enabled = allGroups
-            enabled.remove(group)
-            enabledGroups = enabled
+            savedEnabledGroups = allKnownGroups.subtracting([group])
         }
         await saveEnabledGroups()
         applyGroupFilter()
     }
 
     public func setAllGroupsEnabled(_ enabled: Bool) async {
-        if enabled {
-            enabledGroups = nil
-        } else {
-            enabledGroups = []
-        }
+        savedEnabledGroups = enabled ? nil : []
         await saveEnabledGroups()
         applyGroupFilter()
     }
@@ -1163,32 +1156,46 @@ public final class ProviderManager: ObservableObject {
         Task { await saveFavoriteGroupOrder() }
     }
 
+    /// Reloads the stored group choices. Never prunes them: a group missing here
+    /// may belong to an account that is off, failing or not loaded yet, and only
+    /// the user removes a favorite.
     private func reconcileGroupPreferences() async {
-        // Never pruned: a group missing here may belong to an account that is
-        // off, failing or not loaded yet. Only the user removes a favorite.
         favoriteGroupOrder = await loadFavoriteGroupOrder()
+        savedEnabledGroups = await loadEnabledGroups()
+        if collapseEnabledGroupsIfAll() { await saveEnabledGroups() }
+    }
 
-        let allGroups = Set(rawChannels.map(\.group))
-        guard !allGroups.isEmpty else { return }
+    /// Groups in the loaded channels, plus favorites of accounts that aren't loaded.
+    /// ponytail: a missing account's other groups are unknown, so they come back
+    /// hidden when "all enabled" turns explicit. Persist the group inventory if that matters.
+    private var allKnownGroups: Set<String> {
+        Set(allGroupCounts.keys).union(favoriteGroupOrder)
+    }
 
-        // Load persisted state
-        var loaded: Set<String>? = await loadEnabledGroups()
+    /// Back to nil ("all enabled", which also covers groups added later) once
+    /// every group is on. Only when every account is loaded: otherwise a hidden
+    /// group may just be missing, and would come back visible.
+    @discardableResult
+    private func collapseEnabledGroupsIfAll() -> Bool {
+        let groups = Set(allGroupCounts.keys)
+        guard let saved = savedEnabledGroups, !groups.isEmpty, saved.isSuperset(of: groups),
+              areAllChannelAccountsLoaded else { return false }
+        savedEnabledGroups = nil
+        return true
+    }
 
-        // Reconcile enabled groups: only prune stale groups that no longer exist
-        if var enabled = loaded {
-            let stale = enabled.subtracting(allGroups)
-            enabled = enabled.subtracting(stale)
-            // If all groups are now enabled, reset to nil
-            loaded = enabled == allGroups ? nil : enabled
+    private var areAllChannelAccountsLoaded: Bool {
+        currentCompleteProviderRawGroupCounts != nil && providers.allSatisfy { provider in
+            switch provider.type {
+            case .subsonic, .audiobookshelf: return true
+            case .m3u, .xtreamCodes: return channelCountByProvider[provider.id, default: 0] > 0
+            }
         }
-
-        enabledGroups = loaded
-        await saveEnabledGroups()
     }
 
     private func saveEnabledGroups() async {
         do {
-            if let enabled = enabledGroups {
+            if let enabled = savedEnabledGroups {
                 try await persistence.save(Array(enabled), to: Constants.StorageKeys.enabledGroups)
             } else {
                 await persistence.delete(Constants.StorageKeys.enabledGroups)
