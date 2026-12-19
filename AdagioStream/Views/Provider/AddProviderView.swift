@@ -34,8 +34,11 @@ struct AddProviderView: View {
     @State private var absUsername = ""
     @State private var absPassword = ""
 
-    // Audiobookshelf discovery (URL-first flow, bug 1e4). `.task(id: absHost)`
-    // drives it; `absDiscoveryToken` is bumped by "Retry" to re-run without an
+    // Test Connection (parity-t68.11): one model per form; the row is shared.
+    @StateObject private var connectionTest = ConnectionTestModel()
+
+    // Audiobookshelf discovery (URL-first flow, bug 1e4). `.task(id:)`
+    // (keyed on provider type, host and retry token) drives it; `absDiscoveryToken` is bumped by "Retry" to re-run without an
     // edit. `absDiscoveryPhase` is the single source of truth for the UI.
     @State private var absDiscoveryPhase: ABSDiscoveryPhase = .idle
     @State private var absDiscoveryToken = 0
@@ -273,11 +276,16 @@ struct AddProviderView: View {
                         MaskedTextField(placeholder: "Password", text: $subsonicPassword, accessibilityLabel: "Navidrome password")
                             .onChange(of: subsonicPassword) { _, newValue in markTouched(.password, if: newValue) }
                         caption(fieldErrors.password, field: .password)
+                        TestConnectionRow(
+                            model: connectionTest, target: .navidrome,
+                            host: subsonicHost, username: subsonicUsername, password: subsonicPassword
+                        )
                     } header: {
                         Text("Navidrome / Subsonic Settings")
                     } footer: {
                         Text("Include http:// or https://, e.g. http://nas.local:4533")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     if isSubsonicHTTP {
                         Section {
@@ -293,7 +301,7 @@ struct AddProviderView: View {
                 case .audiobookshelf:
                     // URL-first: only the server URL shows until discovery reveals
                     // which auth methods the server offers. Discovery runs off the
-                    // committed URL via `.task(id:)` — SwiftUI cancels/restarts it
+                    // committed URL via the form's `.task(id:)` — SwiftUI cancels/restarts it
                     // on every edit, so there is no fragile self-referential
                     // "did the host change while I slept" re-check (bug 1e4).
                     Section {
@@ -303,7 +311,6 @@ struct AddProviderView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .accessibilityLabel("Audiobookshelf server URL")
-                            .task(id: AnyHashable([absHost, String(absDiscoveryToken)])) { await discoverABS() }
                             .onChange(of: absHost) { _, newValue in markTouched(.host, if: newValue) }
                         caption(fieldErrors.host, field: .host)
                     } header: {
@@ -311,6 +318,7 @@ struct AddProviderView: View {
                     } footer: {
                         Text("Include http:// or https://, e.g. https://abs.example.com. Requires server 2.26.0 or newer.")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     // Visible discovery state (replaces the old silent `try?`).
                     if case .checking = absDiscoveryPhase {
@@ -350,9 +358,17 @@ struct AddProviderView: View {
                             MaskedTextField(placeholder: "Password", text: $absPassword, accessibilityLabel: "Audiobookshelf password")
                                 .onChange(of: absPassword) { _, newValue in markTouched(.password, if: newValue) }
                             caption(fieldErrors.password, field: .password)
+                            // An SSO account has no password to test; its sign-in is the test.
+                            if editing?.type.isAudiobookshelfOIDC != true {
+                                TestConnectionRow(
+                                    model: connectionTest, target: .audiobookshelf,
+                                    host: absHost, username: absUsername, password: absPassword
+                                )
+                            }
                         } header: {
                             Text("Sign in with username & password")
                         }
+                        .disabled(connectionTest.isTesting)
                     }
 
                     if !isEditing, let discovery = absDiscovery, discovery.supportsOpenID {
@@ -420,6 +436,10 @@ struct AddProviderView: View {
                     }
                 }
             }
+            .connectionTestLifecycle(model: connectionTest, inputs: connectionTestInputs)
+            // On the form, not the URL row: rows are built lazily, so scrolling the
+            // row away and back would restart discovery for the same URL.
+            .task(id: [String(describing: formProviderType), absHost, String(absDiscoveryToken)]) { await discoverABS() }
             .onAppear { populateFromEditing() }
             .onChange(of: formProviderType) { _, _ in
                 // beads_mobilemusic-uxb kickback finding 4: switching provider
@@ -519,7 +539,7 @@ struct AddProviderView: View {
 
     // MARK: - Audiobookshelf OpenID / SSO (wv4.3)
 
-    /// URL-first `GET /status` discovery, driven by `.task(id: absHost)`.
+    /// URL-first `GET /status` discovery, driven by `.task(id:)`, keyed on provider type, `absHost` and the retry token.
     ///
     /// Runs on the main actor; SwiftUI cancels and restarts it whenever `absHost`
     /// (or the Retry token) changes, so there is no manual "did the host change
@@ -684,6 +704,19 @@ struct AddProviderView: View {
             username: currentUsernameText,
             password: currentPasswordText
         )
+    }
+
+    /// What the Test Connection row currently depends on; nil when no row shows.
+    private var connectionTestInputs: ConnectionTestInputs? {
+        switch formProviderType {
+        case .subsonic:
+            return ConnectionTestInputs(target: .navidrome, host: subsonicHost, username: subsonicUsername, password: subsonicPassword)
+        case .audiobookshelf:
+            guard absShowsPasswordFields, editing?.type.isAudiobookshelfOIDC != true else { return nil }
+            return ConnectionTestInputs(target: .audiobookshelf, host: absHost, username: absUsername, password: absPassword)
+        case .m3u, .xtreamCodes:
+            return nil
+        }
     }
 
     private var isValid: Bool {
