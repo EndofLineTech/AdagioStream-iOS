@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct EPGView: View {
-    let channelID: String
+    let channel: Channel
     @EnvironmentObject var providerManager: ProviderManager
 
     var body: some View {
@@ -64,7 +64,7 @@ struct EPGView: View {
     }
 
     private var entries: [EPGEntry] {
-        (providerManager.epgData[channelID] ?? []).sorted { $0.start < $1.start }
+        (providerManager.epgData.entries(for: channel) ?? []).sorted { $0.start < $1.start }
     }
 
     /// EPG data is fetched inline as part of `ProviderManager.loadChannels()`
