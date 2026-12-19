@@ -10,7 +10,10 @@ extension AudioPlayerService {
     // MARK: - VLCMediaPlayerDelegate
 
     public nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
-        Task { @MainActor in
+        // VLCKit stores the state and calls this in one main-queue block per
+        // event. Read it here, not in a later task: "ended" is followed by
+        // "stopped" at once, and behind a busy main thread the end was lost.
+        MainActor.assumeIsolated {
             let newState = self.mediaPlayer.state
             let oldState = self.lastLoggedVLCState
 
@@ -26,9 +29,10 @@ extension AudioPlayerService {
             // restore it for audio-only streams, since no drawable is ever
             // attached here — audio routes through an amem callback into
             // AVAudioEngine. This app is audio-only, so re-assert on every
-            // VLC state change that the idle timer stays enabled.
+            // VLC state change that the idle timer stays enabled. In a task:
+            // VLCKit's own change is already queued, and must come first.
             #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = false
+            Task { @MainActor in UIApplication.shared.isIdleTimerDisabled = false }
             #endif
         }
     }

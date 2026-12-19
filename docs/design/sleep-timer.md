@@ -255,3 +255,32 @@ Run each on iOS **and** Android, for every source listed.
 | Q2 | Expose set/cancel in CarPlay/Android Auto or the lock screen/notification? | **No.** Phone Now Playing only. It isn't a driving task, and iOS can't add custom lock-screen buttons. |
 | Q3 | Should a countdown survive a content switch? (Android today cancels.) | **Yes, survives.** "One timer for all content" means it's about the listener, not the item. End-of-item timers cancel on switch. |
 | Q4 | Custom duration or "+5 min / shake to extend"? | **No for v1.** Re-pick a duration to extend. |
+
+## 12. Settled while building
+
+Where the sections above were silent. The same on both platforms, unless a
+point names one.
+
+- A countdown counts sound that has come out. Time spent paused, interrupted,
+  buffering or asleep never counts, however late the next check is. A playback
+  error freezes it as well.
+- Pausing during the fade and playing again goes on with the fade. Choosing
+  another **station** during the fade ends it: the new one plays at full volume
+  and still pauses at 0. If a track or episode follows by itself, the fade goes on.
+- After an end-of-item fire, play does what would have followed: the next item,
+  or the same track again with repeat-one. If nothing is left, it closes the
+  player, as the end of the last item does without a timer. A finished episode is
+  auto-deleted at that play, not at the fire.
+- Seeking into a gap between chapters turns End of chapter off, with
+  `Sleep timer turned off`. Reordering the queue keeps End of track.
+- From one hour, the pill shows `1:00:00`. Speech uses the singular `1 minute
+  remaining`.
+- Only the listener's own play starts sound after a fire. The startup station
+  starts only when nothing is loaded, playing or paused.
+- iOS: a fire in the last second of a file counts as its end, so that the saved
+  position can be opened again.
+- iOS: End of chapter follows the player's position, which can be up to 0.4 s
+  behind what is heard (1× speed).
+- Until a book or episode plays from its place (it is opening, or a seek is under
+  way), that place is its position, for the menu and the timer as for what is
+  shown and saved.

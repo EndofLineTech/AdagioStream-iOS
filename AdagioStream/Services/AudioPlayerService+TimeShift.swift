@@ -1,3 +1,4 @@
+import Accessibility
 import AVFoundation
 #if os(iOS)
 import UIKit
@@ -424,9 +425,17 @@ extension AudioPlayerService {
     internal func finishRejoiningLive() {
         guard rejoiningLive else { return }
         rejoiningLive = false
-        showsBackToLive = true
-        announce("Back to live")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.showsBackToLive = false }
+        showToast("Back to live")
+    }
+
+    /// Shows `message` for 3 s in place of any other toast, and speaks it.
+    internal func showToast(_ message: String) {
+        toastWorkItem?.cancel()
+        toast = message
+        announce(message)
+        let work = DispatchWorkItem { [weak self] in self?.toast = nil }
+        toastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     // MARK: - Teardown and status
@@ -488,7 +497,10 @@ extension AudioPlayerService {
 
     private func announce(_ message: String) {
         #if os(iOS)
-        UIAccessibility.post(notification: .announcement, argument: message)
+        // High priority: a closing menu makes VoiceOver talk over anything less.
+        var announcement = AttributedString(message)
+        announcement.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(announcement).post()
         #endif
     }
 

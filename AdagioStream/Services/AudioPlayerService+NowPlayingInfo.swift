@@ -40,7 +40,7 @@ extension AudioPlayerService {
         // NowPlayingInfoBuilder.playbackState) so we stay the now-playing app.
         let rate: Double = isPlaying ? 1.0 : 0.0
         let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
-        let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
+        let elapsed = sleepHoldPosition ?? NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
         let duration = NowPlayingInfoBuilder.trackDuration(
             vlcLengthMs: mediaPlayer.media?.length.intValue ?? 0,
             fallbackSeconds: track.duration

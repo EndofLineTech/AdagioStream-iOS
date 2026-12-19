@@ -35,7 +35,7 @@ struct ContentView: View {
                 }
             }
             .glassContainer()
-            .backToLiveToast(isPresented: audioPlayer.showsBackToLive)
+            .toast(audioPlayer.toast)
             .onChange(of: selectedTab) { _, newValue in
                 // SXM feed polling is only needed on the Live tab.
                 let channelsVisible = newValue == Tab.live
@@ -212,13 +212,11 @@ struct ContentView: View {
 
         await settingsViewModel.loadSettings()
         guard let startupID = settingsViewModel.settings.startupStreamID else { return }
-        guard audioPlayer.currentChannel == nil else { return }
 
         // If channels are already loaded, play immediately
         let visible = providerManager.visibleChannels
         if let channel = visible.first(where: { $0.id == startupID }) {
-            audioPlayer.channels = visible
-            audioPlayer.play(channel: channel)
+            audioPlayer.playStartupStation(channel, in: visible)
             return
         }
 
@@ -227,8 +225,7 @@ struct ContentView: View {
             let vis = providerManager.visibleChannels
             guard !vis.isEmpty else { continue }
             if let channel = vis.first(where: { $0.id == startupID }) {
-                audioPlayer.channels = vis
-                audioPlayer.play(channel: channel)
+                audioPlayer.playStartupStation(channel, in: vis)
             }
             return
         }
