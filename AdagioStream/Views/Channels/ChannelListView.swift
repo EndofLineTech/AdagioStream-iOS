@@ -128,7 +128,7 @@ struct ChannelListView: View {
             }
             .sheet(item: $epgChannel) { channel in
                 NavigationStack {
-                    EPGView(channelID: channel.epgChannelID ?? channel.id)
+                    EPGView(channel: channel)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("Done") { epgChannel = nil }
@@ -290,8 +290,8 @@ struct ChannelListView: View {
     }
 
     private func currentEPG(for channel: Channel) -> EPGEntry? {
-        guard let epgID = channel.epgChannelID else { return nil }
-        return providerManager.epgData[epgID]?.first(where: \.isCurrentlyAiring)
+        guard channel.epgChannelID != nil else { return nil }
+        return providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring)
     }
 
     private var groups: [ChannelGroup] {

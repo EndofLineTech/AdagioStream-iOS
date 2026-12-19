@@ -1219,8 +1219,8 @@ class CarPlayTemplateManager: NSObject {
             return game.displayText
         }
         if let channel = providerManager.channels.first(where: { $0.id == channelID }),
-           let epgID = channel.epgChannelID,
-           let program = providerManager.epgData[epgID]?.first(where: \.isCurrentlyAiring) {
+           channel.epgChannelID != nil,
+           let program = providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring) {
             return program.title
         }
         return nil

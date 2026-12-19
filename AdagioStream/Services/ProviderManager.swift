@@ -22,7 +22,11 @@ public final class ProviderManager: ObservableObject {
     @Published public var providers: [Provider] = []
     @Published public var newProviderInfo: NewProviderInfo?
     @Published public var channels: [Channel] = []
-    @Published public var epgData: [String: [EPGEntry]] = [:]
+    /// Derived from `epgByProvider`: each provider's entries under
+    /// `"<providerID>:<epgID>"`, plus shared entries under the bare id.
+    /// Read through `[String: [EPGEntry]].entries(for:)`.
+    @Published public private(set) var epgData: [String: [EPGEntry]] = [:]
+    private var epgByProvider: [UUID: [String: [EPGEntry]]] = [:]
     @Published public var isLoading = false
     @Published public var error: String?
     /// Channel-load-only error signal (beads_mobilemusic-uxf). `error` above is
@@ -337,12 +341,12 @@ public final class ProviderManager: ObservableObject {
 
     public func deleteProvider(_ provider: Provider) async {
         providers.removeAll { $0.id == provider.id }
+        removeEPG(for: provider.id)
         await saveProviders()
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
             channels = []
-            epgData = [:]
             allGroupCounts = [:]
             error = nil
             await loadChannelsWithoutProviders()
@@ -366,6 +370,8 @@ public final class ProviderManager: ObservableObject {
         // beads_mobilemusic-uxb.1: same cancellation re-check as addProvider.
         guard !Task.isCancelled else { return }
 
+        // Changed details mean a different guide: drop the old one, keep it otherwise.
+        if providers[index].type != provider.type { removeEPG(for: provider.id) }
         providers[index] = provider
         await saveProviders()
         await loadChannels()
@@ -443,6 +449,56 @@ public final class ProviderManager: ObservableObject {
         return String(name[swiftRange.upperBound...])
     }
 
+    // MARK: - EPG (beads_mobilemusic-88vt)
+
+    /// Shared bare-id entries: the first provider in `order` with non-empty
+    /// entries wins, so the result never depends on download order.
+    nonisolated static func mergedEPG(
+        _ byProvider: [UUID: [String: [EPGEntry]]],
+        order: [UUID]
+    ) -> [String: [EPGEntry]] {
+        var merged: [String: [EPGEntry]] = [:]
+        for id in order {
+            let prefix = id.uuidString + ":"
+            for (epgID, entries) in byProvider[id] ?? [:] where !entries.isEmpty {
+                merged[prefix + epgID] = entries
+                if merged[epgID] == nil { merged[epgID] = entries }
+            }
+        }
+        return merged
+    }
+
+    /// Replaces (never merges into) one provider's entries. `provider` is the
+    /// account as it was when the download started: the result is dropped
+    /// unless that account is still in the list, enabled and unedited, so late
+    /// downloads (deleted, disabled, edited, or a rejected validation probe)
+    /// never land. An empty guide keeps the last good one.
+    func setEPG(_ epg: [String: [EPGEntry]], for provider: Provider) {
+        guard let current = providers.first(where: { $0.id == provider.id }),
+              current.isEnabled, current.type == provider.type else { return }
+        if epg.values.allSatisfy(\.isEmpty), epgByProvider[provider.id] != nil { return }
+        epgByProvider[provider.id] = epg
+        rebuildEPG()
+    }
+
+    func removeEPG(for providerID: UUID) {
+        epgByProvider[providerID] = nil
+        rebuildEPG()
+    }
+
+    /// Drops entries of deleted or disabled providers.
+    func pruneEPG() {
+        let enabled = Set(providers.filter(\.isEnabled).map(\.id))
+        let kept = epgByProvider.filter { enabled.contains($0.key) }
+        guard kept.count != epgByProvider.count else { return }
+        epgByProvider = kept
+        rebuildEPG()
+    }
+
+    private func rebuildEPG() {
+        epgData = Self.mergedEPG(epgByProvider, order: providers.map(\.id))
+    }
+
     // MARK: - Channel Loading
 
     public func loadChannels() async {
@@ -457,6 +513,7 @@ public final class ProviderManager: ObservableObject {
         channelLoadError = nil
 
         let enabled = providers.filter(\.isEnabled)
+        pruneEPG()
         let m3uCount = enabled.filter { if case .m3u = $0.type { return true } else { return false } }.count
         let xcCount = enabled.filter { if case .xtreamCodes = $0.type { return true } else { return false } }.count
         let subsonicCount = enabled.filter { if case .subsonic = $0.type { return true } else { return false } }.count
@@ -498,6 +555,7 @@ public final class ProviderManager: ObservableObject {
                         )
                     }
                     loaded[i].providerName = provider.name
+                    loaded[i].providerID = provider.id
                 }
                 counts[provider.id] = loaded.count
                 allChannels.append(contentsOf: loaded)
@@ -654,7 +712,7 @@ public final class ProviderManager: ObservableObject {
             if let epgURL {
                 do {
                     let epg = try await EPGParser.parse(from: epgURL)
-                    await MainActor.run { self.epgData.merge(epg) { _, new in new } }
+                    await MainActor.run { self.setEPG(epg, for: provider) }
                 } catch {
                     // EPG failure is non-fatal — channels still load
                     await MainActor.run { self.error = "EPG data unavailable: \(error.localizedDescription)" }
@@ -681,7 +739,7 @@ public final class ProviderManager: ObservableObject {
                 Task {
                     do {
                         let epg = try await EPGParser.parse(from: xmltvURL)
-                        await MainActor.run { self.epgData.merge(epg) { _, new in new } }
+                        await MainActor.run { self.setEPG(epg, for: provider) }
                     } catch {
                         // EPG failure is non-fatal
                     }

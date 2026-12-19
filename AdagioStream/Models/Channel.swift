@@ -14,6 +14,9 @@ public struct Channel: Codable, Identifiable, Hashable {
     public var isFavorite: Bool
     public var providerName: String?
     public var isCustomPlaylist: Bool
+    /// Owning `Provider.id`; nil for custom-playlist channels and old stored data.
+    /// Scopes EPG lookups (beads_mobilemusic-88vt).
+    public var providerID: UUID?
 
     /// Memberwise initializer. All defaults match pre-extraction iOS values
     /// to preserve existing Codable shape.
@@ -26,7 +29,8 @@ public struct Channel: Codable, Identifiable, Hashable {
         epgChannelID: String? = nil,
         isFavorite: Bool = false,
         providerName: String? = nil,
-        isCustomPlaylist: Bool = false
+        isCustomPlaylist: Bool = false,
+        providerID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,6 +41,7 @@ public struct Channel: Codable, Identifiable, Hashable {
         self.isFavorite = isFavorite
         self.providerName = providerName
         self.isCustomPlaylist = isCustomPlaylist
+        self.providerID = providerID
     }
 
     /// Tolerant decoder — every recently-added field is `decodeIfPresent`
@@ -52,6 +57,7 @@ public struct Channel: Codable, Identifiable, Hashable {
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         providerName = try container.decodeIfPresent(String.self, forKey: .providerName)
         isCustomPlaylist = try container.decodeIfPresent(Bool.self, forKey: .isCustomPlaylist) ?? false
+        providerID = try container.decodeIfPresent(UUID.self, forKey: .providerID)
     }
 
     /// Group key used when grouping channels by provider.
@@ -63,6 +69,22 @@ public struct Channel: Codable, Identifiable, Hashable {
     public var sourceGroupKey: String {
         let provider = providerName ?? "Unknown"
         return "\(provider) — \(group)"
+    }
+}
+
+extension Channel {
+    /// Key of this channel's own provider's entries in `ProviderManager.epgData`.
+    var scopedEPGKey: String? {
+        providerID.map { "\($0.uuidString):\(epgChannelID ?? id)" }
+    }
+}
+
+extension Dictionary where Key == String, Value == [EPGEntry] {
+    /// The channel's own provider's programmes if it has any, otherwise the
+    /// shared entries under the bare id (mirrors Android's `epgFor`).
+    func entries(for channel: Channel) -> [EPGEntry]? {
+        if let key = channel.scopedEPGKey, let own = self[key], !own.isEmpty { return own }
+        return self[channel.epgChannelID ?? channel.id]
     }
 }
 
