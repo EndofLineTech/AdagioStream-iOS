@@ -19,10 +19,10 @@ public final class SavedSongsManager: ObservableObject {
     private let saver: @MainActor ([SavedSong]) async throws -> Void
     private var lastSave: Task<Void, Never>?
 
-    init(saver: @escaping @MainActor ([SavedSong]) async throws -> Void = {
-        try await PersistenceService.shared.save($0, to: Constants.StorageKeys.savedSongs)
-    }) {
-        self.saver = saver
+    init(saver: (@MainActor ([SavedSong]) async throws -> Void)? = nil) {
+        self.saver = saver ?? { songs in
+            try await PersistenceService.shared.save(songs, to: Constants.StorageKeys.savedSongs)
+        }
         firstLoad = Task { [weak self] in await self?.loadSongs() }
         NotificationCenter.storedDataMayBeReadable
             .sink { [weak self] _ in Task { @MainActor in await self?.waitUntilLoaded() } }
