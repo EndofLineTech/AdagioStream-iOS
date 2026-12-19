@@ -51,16 +51,19 @@ Code references are to iOS `origin/dev` and Android `origin/main` (Android
 
 - **Delay**: how far playback is behind the live edge. **Delay never exceeds
   120 s.** It is the single invariant of this feature.
-- **Buffer**: the live stream captured to local storage from the moment of
-  pause or interruption. It is a **rolling 120 s window**. Once full, the
-  oldest audio is dropped so the buffer always holds the most recent ≤ 120 s.
+  It is the sum of the pauses since the listener was last live, so ordinary
+  live listening is 0 and a 30 s pause reads `0:30`. The audio itself is always
+  a little older than that by the player's normal buffering.
+- **Buffer**: the station's audio, kept from the moment of pause or
+  interruption. It is a **rolling 120 s window** (plus the player's normal
+  buffering). Once full, the oldest audio is dropped so the buffer always holds
+  the most recent ≤ 120 s.
 - **Resume** starts at the **oldest buffered point**:
   - paused or interrupted ≤ 120 s: resumes exactly where it stopped (no audio lost);
   - longer than 120 s: resumes 120 s behind live. The audio between the pause
     point and (now − 120 s) is lost. That is acceptable and matches DVR
     convention.
-- **After resume, playback stays continuously behind live** (continuation
-  capture, as iOS does today). It never silently jumps forward when a buffer
+- **After resume, playback stays continuously behind live.** It never silently jumps forward when a buffer
   segment ends. Only **LIVE**, a channel change, or a stream failure (§6)
   returns the listener to live.
 - **Pausing again while behind live** keeps the rolling window going. Delay grows
@@ -73,6 +76,50 @@ Code references are to iOS `origin/dev` and Android `origin/main` (Android
 - **Capture idle limit**: if paused for more than **15 minutes** (see Q2),
   capture stops and the buffer is discarded. Resume then joins live. This bounds
   data and battery use.
+
+### How pausing works
+
+The app opens the station itself and feeds the player. Pausing pauses the
+player, which keeps the audio it has already fetched, while the app goes on
+receiving. **No audio is lost or repeated, however short the pause**, and there
+is only ever one connection to the station.
+
+| Situation | Behavior |
+|---|---|
+| Play, delay ≤ 120 s | The player continues at the next sample |
+| Play, delay would exceed 120 s | Continues 120 s behind live |
+| Pause before anything was heard | Plain `Paused`; play is live |
+| LIVE | Discard the buffer and reconnect |
+
+While live, only unplayed audio and a few seconds before it are held, in memory.
+Storage is used once the delay reaches 2 s, until the listener is live again. It
+holds at most 128 MB, two minutes at about 8 Mbps; a faster stream keeps less time.
+
+### Which stations
+
+- **Buffered:** MP3, MP2, AAC and MPEG-TS streams, and unencrypted HLS of those
+  with one quality level.
+- **Played directly, as before this feature:** everything else, including **HLS
+  with several quality levels**, so the player can keep switching quality. Also
+  any station the app can't open or that stays silent this way. Pause shows
+  `Paused` and play is live. A short interruption (Siri, a prompt) doesn't stop
+  these on iOS: the player rides it out on its cache, as before this feature.
+- **HLS position:** capture starts three segments from the end. A playlist that
+  ends before the next segment by no more than its own number of segments comes
+  from a server that lags behind: keep the place. Further behind, or still behind
+  after three target durations without new audio, rejoin three segments from its
+  end. Not behind but nothing new for that long is a drop. Empty playlists are
+  ignored.
+
+### Off switch
+
+A toggle in Advanced settings, on by default. Off plays every station directly.
+A change applies the next time a station starts.
+
+- Title: `Save audio when paused`
+- Description: `Keeps up to 2 minutes of live radio when you pause, so you can pick up where you left off. Turn this off if a station won't play.`
+
+---
 
 ## 4. Entry points
 
@@ -132,9 +179,9 @@ Notes:
 | E1 | **Buffer full at 120 s** while paused or interrupted | Capture continues as a rolling window. Status shows `2:00` and stops growing. No alert. |
 | E2 | **Paused longer than 120 s** | Resume at 120 s behind live (oldest buffered point). Announce delay (§9). |
 | E3 | **Idle limit (15 min paused)** | Stop capture, delete buffer, drop the LIVE pill. Status: `Paused`. Play joins live. |
-| E4 | **Stream drops during capture** (network loss, server closes) | Keep what was captured. Retry capture once after 2 s. If it still fails, freeze the buffer. On resume, play the frozen buffer, then reconnect live and show the `Back to live` toast. A buffer under the minimum (~2 s / 4 KB) is treated as no buffer: Play goes live. |
+| E4 | **Stream drops during capture** (network loss, server closes) | Keep what was captured. Retry capture once after 2 s. If it still fails, freeze the buffer. On resume, play the frozen buffer, then reconnect live and show the `Back to live` toast. Pausing again while it plays shows what is left of it. A buffer under the minimum (~2 s / 4 KB) is treated as no buffer: Play goes live. |
 | E5 | **Live stream drops while Behind** (continuation capture dies) | Finish playing what is buffered, then reconnect at live with the `Back to live` toast. Never play silence while waiting. |
-| E6 | **Network change** (Wi-Fi ↔ cellular) during capture | Same as E4. |
+| E6 | **Network change** (Wi-Fi ↔ cellular) during capture | Same as E4. While live: reconnect at once, no toast. |
 | E7 | **Switching channel while buffered or behind** | No confirmation. Discard buffer, play new channel live. Switching back to the old channel is live too, because the buffer is per-session, not per-channel. |
 | E8 | **Switching to library/audiobook/podcast while buffered** | Discard the radio buffer. |
 | E9 | **App backgrounded while paused** | Capture continues (the 15 min idle limit applies). If the OS suspends the app anyway, the buffer stops growing. On resume, behave as E4 (play what exists, then rejoin live). See §8 for platform mechanics. |
@@ -145,13 +192,17 @@ Notes:
 | E14 | **CarPlay / Android Auto disconnect** while buffered or behind | Existing behavior is stop on disconnect, so discard the buffer. On reconnect, play is live. |
 | E15 | **AirPlay** (iOS) | Unchanged. Audio is decoded locally and routed, so the buffer works. |
 | E16 | **Chromecast** (Android) | The receiver pulls the stream URL itself, so there is **no local buffer while casting**. Pause or resume on a cast session goes live. LIVE pill hidden. Starting a cast while behind discards the buffer and casts live. Ending a cast resumes locally at live. |
-| E17 | **Storage full** when capture starts | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
+| E17 | **Storage full** (less than 64 MB free) when pausing | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
 | E18 | **Rapid pause/play** (< 1 s) | Resume in place. A sub-minimum buffer is treated as live with zero delay, so no LIVE pill flashes. |
 | E19 | **SXM / metadata** while behind | Track metadata shown is "now airing", not "now hearing". Acceptable for v1, see Q3. |
 
 ## 7. UI copy
 
 Times use `m:ss` (`0:45`, `2:00`). Copy is identical on both platforms.
+
+Paused radio shows the saved time, not the listening time. The status line
+replaces song and artist in the mini player, in the car and on the lock screen
+or notification. Full Now Playing shows both.
 
 | Context | Status line (Now Playing / mini / car subtitle / lock screen) |
 |---|---|
@@ -180,19 +231,10 @@ automatically, and it never does.
 Implementation can differ. The outcome in §3–§7 must not.
 
 **iOS**
-- Hook user pause into the existing capture path. `pause()` on `.radio`
-  currently calls `timeShiftBuffer.cancelAndCleanup()`; it must instead start
-  capture (same as the interruption fallback) and keep `isTimeShifted` true.
-- Start capture at interruption **began** (drop the "> VLC cache && ≤ 30 s" gate).
-  The ride-out-in-cache optimization may stay. If VLC's cache covers the
-  interruption, resume in place, then delay = interruption length.
-- `TimeShiftBufferService.updateEstimatedDuration` stops capture at
-  `maxDuration`. Change it to rolling (drop the head), or rotate between two
-  segment files. Engineer's choice.
-- Background: iOS suspends apps not producing audio. `pause()` already keeps
-  the session and engine alive (renders silence). Verify that the capture's
-  `URLSession` keeps running while paused in background. If it doesn't, E9
-  fallback applies.
+- iOS suspends apps that produce no audio. A user pause keeps the audio engine
+  running, so capture goes on. During a long interruption iOS may suspend the
+  app; then E9 applies.
+- tvOS has no LIVE control and plays every station directly.
 - **Lock screen has no LIVE button.** `MPRemoteCommandCenter` has no custom
   buttons. Accepted platform limitation: the delay still shows in the subtitle,
   and LIVE is one tap away in app, mini player, and CarPlay. Do **not** repurpose
@@ -200,13 +242,6 @@ Implementation can differ. The outcome in §3–§7 must not.
 - VoiceOver announcements: `UIAccessibility.post(notification: .announcement, …)`.
 
 **Android**
-- Replace VLC native pause on radio with: stop VLC and start `TimeShiftBuffer`
-  capture, so both triggers use one code path. Native pause has no cap and
-  depends on the server.
-- `TimeShiftBuffer.maxDurationMs` changes from 30 min to **120 s** rolling.
-- Add continuation capture while playing a buffer (iOS-style chaining), and
-  remove the jump-to-live in `handleEndReached` (~481) unless the live stream is
-  actually gone (E5).
 - Permanent `AUDIOFOCUS_LOSS`: keep the buffer and go to `PausedBuffering`
   instead of `stop()` (E11).
 - Background: the paused service may drop foreground status. Capture must run
@@ -230,7 +265,8 @@ Implementation can differ. The outcome in §3–§7 must not.
   - On `Back to live` toast: `Back to live`
   - When an interruption ends and auto-resumes from buffer: same as resume.
 - Don't announce buffer-growth ticks. The status line updates at most every 5 s
-  for assistive tech.
+  for assistive tech, the lock screen and the car. Until the first 5 s are saved
+  it reads `Paused` there, never zero.
 - Colour isn't the only signal. The pill reads `LIVE` and the status line
   says `behind live`.
 
@@ -262,6 +298,8 @@ Run each on iOS **and** Android.
 - [ ] AC22: VoiceOver/TalkBack: pill reads `Jump to live, button`. Resume announces the delay. No per-second chatter.
 - [ ] AC23: Library/audiobook/podcast pause/resume unchanged (regression).
 - [ ] AC24: Copy matches §7 exactly. No `Catching up` strings remain.
+- [ ] AC25: `Save audio when paused` off: pause shows `Paused`, play is live. On again: buffers from the next station start.
+- [ ] AC26: HLS station with several quality levels: plays as before, pause shows `Paused`, play is live.
 
 ## 11. Open questions for PO
 

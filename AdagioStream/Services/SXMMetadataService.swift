@@ -46,9 +46,6 @@ public final class SXMMetadataService: ObservableObject {
     private var trackHistory: [SXMTrack] = []
     private let maxHistoryAge: TimeInterval = 600  // 10 minutes
 
-    /// When true, polls continue but currentTrack is driven by showTrack(at:) instead of live data.
-    private var isDisplaySuspended = false
-
     /// STL channel ids classified non-music (talk/comedy/sports/news) from the
     /// last catalog fetch. Their last segment is held through ad cuts instead of
     /// clearing (beads_mobilemusic-qz8). Empty for xmplaylist (no such fields).
@@ -637,8 +634,6 @@ public final class SXMMetadataService: ObservableObject {
     // MARK: - Polling
 
     public func channelChanged(to channel: Channel) {
-        // Coming back to live — clear suspension and reset
-        isDisplaySuspended = false
         stopPolling()
         // Remember the channel even when no mapping exists yet (stopPolling
         // nils this) — a late station-list success resumes metadata for it.
@@ -688,37 +683,7 @@ public final class SXMMetadataService: ObservableObject {
         currentChannel = retainedChannel
         currentTrack = nil
         isSXMChannel = false
-        isDisplaySuspended = false
         trackHistory = []
-    }
-
-    /// Suspend display updates but keep polling and history.
-    /// Used during audio interruptions so track data stays current.
-    public func suspendForTimeShift() {
-        isDisplaySuspended = true
-        log.log("Display suspended for time-shift, polling continues (history: \(trackHistory.count) tracks)", category: .sxm)
-    }
-
-    /// Look up and display the track that was playing at the given date.
-    /// Call from syncState() during buffer playback.
-    public func showTrack(at date: Date) {
-        guard isDisplaySuspended else { return }
-        let track = self.track(at: date)
-        if currentTrack?.id != track?.id {
-            if let track {
-                log.log("Time-shift track: \"\(track.title)\" by \(track.artistDisplay) (started \(track.startedAt?.description ?? "?"))", category: .sxm)
-            } else {
-                log.log("Time-shift: no track for \(date)", category: .sxm)
-            }
-            currentTrack = track
-        }
-    }
-
-    /// Find the track that was playing at the given date.
-    /// Returns the most recent track whose startedAt <= date.
-    public func track(at date: Date) -> SXMTrack? {
-        // trackHistory is sorted newest-first
-        trackHistory.first(where: { ($0.startedAt ?? .distantPast) <= date })
     }
 
     /// Internal for tests (beads_mobilemusic-qz8).
@@ -754,7 +719,6 @@ public final class SXMMetadataService: ObservableObject {
             mergeIntoHistory(tracks)
             let now = clock()
             if !tracks.isEmpty { lastRealSeen[deeplink] = now }
-            guard !isDisplaySuspended else { return }
             if let latest = tracks.first {
                 if currentTrack?.id != latest.id {
                     log.log("Now playing: \"\(latest.title)\" by \(latest.artistDisplay)", category: .sxm)

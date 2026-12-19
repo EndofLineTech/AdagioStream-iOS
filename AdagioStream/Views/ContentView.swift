@@ -35,6 +35,7 @@ struct ContentView: View {
                 }
             }
             .glassContainer()
+            .backToLiveToast(isPresented: audioPlayer.showsBackToLive)
             .onChange(of: selectedTab) { _, newValue in
                 // SXM feed polling is only needed on the Live tab.
                 let channelsVisible = newValue == Tab.live

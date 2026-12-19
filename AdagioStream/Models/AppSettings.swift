@@ -267,6 +267,9 @@ public struct AppSettings: Codable {
     /// downloaded tracks only and no network browse/search calls are made.
     /// Default false (tolerant decodeIfPresent so old on-disk data loads safely).
     public var offlineMode: Bool
+    /// Off: libVLC opens stations itself and Play after a pause is live.
+    /// Applies the next time a station starts.
+    public var saveAudioWhenPaused: Bool
     /// CarPlay root ordering of Navidrome music vs streaming channel groups
     /// (fnv.8). Default streamingFirst preserves the historical layout.
     public var carPlaySourceOrder: CarPlaySourceOrder
@@ -312,6 +315,7 @@ public struct AppSettings: Codable {
         repeatMode: RepeatMode = .off,
         shuffleEnabled: Bool = false,
         offlineMode: Bool = false,
+        saveAudioWhenPaused: Bool = true,
         carPlaySourceOrder: CarPlaySourceOrder = .streamingFirst,
         podcastEpisodeSortOrder: PodcastEpisodeSortOrder = .newestFirst,
         podcastEpisodeEndBehavior: PodcastEpisodeEndBehavior = .nextUnplayed,
@@ -337,6 +341,7 @@ public struct AppSettings: Codable {
         self.repeatMode = repeatMode
         self.shuffleEnabled = shuffleEnabled
         self.offlineMode = offlineMode
+        self.saveAudioWhenPaused = saveAudioWhenPaused
         self.carPlaySourceOrder = carPlaySourceOrder
         self.podcastEpisodeSortOrder = podcastEpisodeSortOrder
         self.podcastEpisodeEndBehavior = podcastEpisodeEndBehavior
@@ -368,6 +373,7 @@ public struct AppSettings: Codable {
         repeatMode = try container.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .off
         shuffleEnabled = try container.decodeIfPresent(Bool.self, forKey: .shuffleEnabled) ?? false
         offlineMode = try container.decodeIfPresent(Bool.self, forKey: .offlineMode) ?? false
+        saveAudioWhenPaused = try container.decodeIfPresent(Bool.self, forKey: .saveAudioWhenPaused) ?? true
         carPlaySourceOrder = try container.decodeIfPresent(CarPlaySourceOrder.self, forKey: .carPlaySourceOrder) ?? .streamingFirst
         podcastEpisodeSortOrder = try container.decodeIfPresent(PodcastEpisodeSortOrder.self, forKey: .podcastEpisodeSortOrder) ?? .newestFirst
         podcastEpisodeEndBehavior = try container.decodeIfPresent(PodcastEpisodeEndBehavior.self, forKey: .podcastEpisodeEndBehavior) ?? .nextUnplayed

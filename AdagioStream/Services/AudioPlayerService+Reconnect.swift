@@ -109,10 +109,25 @@ extension AudioPlayerService {
             log.log("Path-driven reconnect suppressed — interruption in progress owns the resume decision", category: .player)
             return
         }
+        // Paused: nothing to reconnect. Behind live: the capture retries on its
+        // own and the buffer keeps playing meanwhile (spec E6).
+        if radioHold != nil || radioDelay > 0 {
+            log.log("Path-driven reconnect suppressed — radio is paused or playing from its buffer", category: .player)
+            return
+        }
 
         let elapsed = Date().timeIntervalSince(lastPathReconnectTime)
         if elapsed < pathReconnectCooldown {
             log.log("Path-driven reconnect suppressed — \(String(format: "%.1f", elapsed))s since last (cooldown \(Int(pathReconnectCooldown))s)", category: .player)
+            return
+        }
+
+        // Only the connection is replaced; what is cached plays on. A capture
+        // that has given up can't go on, so then the station starts afresh.
+        if let liveStream, liveStream.pipe != nil, !liveStream.store.snapshot.finished {
+            log.log("Path-driven capture reconnect for \"\(channel.name)\" — \(reason)", category: .player)
+            lastPathReconnectTime = Date()
+            liveStream.capture.reconnect()
             return
         }
 
@@ -151,16 +166,24 @@ extension AudioPlayerService {
                 self.releaseReconnectGuard()
                 return
             }
-            if AVAudioSession.sharedInstance().isOtherAudioPlaying {
+            if self.isOtherAudioPlaying {
                 if attempt >= self.deferredReconnectMaxAttempts {
                     self.log.log("Deferred reconnect gave up for \"\(channel.name)\" — other audio still active after \(self.deferredReconnectMaxAttempts)s", category: .audioSession)
                     self.releaseReconnectGuard()
+                    // Keep the saved audio for the user's Play.
+                    if self.radioHold != nil { self.holdRadio(.paused, buffering: true) }
                     return
                 }
                 self.scheduleDeferredReconnect(for: channel, attempt: attempt + 1)
                 return
             }
             self.log.log("Deferred reconnect firing for \"\(channel.name)\" — other audio released", category: .audioSession)
+            if self.radioHold != nil {
+                self.deferredReconnectWorkItem = nil
+                self.releaseReconnectGuard()
+                self.resumeAfterInterruption(channel)
+                return
+            }
             // Ownership transfers into play(): it carries the claim through
             // its debounce and releases when startStream() runs (or the
             // debounce is cancelled/superseded) — do not release here, that
@@ -175,12 +198,15 @@ extension AudioPlayerService {
     /// (probeTimeout) elapses.  Only starts VLC once the server is reachable,
     /// avoiding wasted player tear-down/create cycles on a dead network.
     internal func probeAndRetryStream(for channel: Channel) {
-        guard currentChannel?.id == channel.id else {
+        guard currentChannel?.id == channel.id, radioHold == nil else {
             releaseReconnectGuard()
             return
         }
 
-        let elapsed = Date().timeIntervalSince(probeStartTime ?? Date())
+        // A pause, stop or new play() ends the chain: it clears this and
+        // releases the guard, so whatever is still scheduled must do nothing.
+        let chain = probeStartTime
+        let elapsed = Date().timeIntervalSince(chain ?? Date())
         if elapsed > probeTimeout {
             log.log("Connection timeout (\(Int(probeTimeout))s) — unable to reach stream server, channel=\"\(channel.name)\"", category: .player)
             probeStartTime = nil
@@ -217,14 +243,16 @@ extension AudioPlayerService {
 
         streamProbeTask = URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
             Task { @MainActor in
-                guard let self, self.currentChannel?.id == channel.id else {
-                    self?.releaseReconnectGuard()
+                guard let self, self.probeStartTime == chain else { return }
+                guard self.currentChannel?.id == channel.id else {
+                    self.releaseReconnectGuard()
                     return
                 }
                 if let error {
                     // Server unreachable — wait and probe again
                     self.log.log("Stream probe failed: \(error.localizedDescription)", category: .player)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        guard self.probeStartTime == chain else { return }
                         self.probeAndRetryStream(for: channel)
                     }
                 } else {
@@ -252,8 +280,9 @@ extension AudioPlayerService {
                     let totalElapsed = Date().timeIntervalSince(self.probeStartTime ?? Date())
                     self.log.log("Stream server reachable\(statusTag) after \(String(format: "%.0f", totalElapsed))s, retrying VLC in \(String(format: "%.0f", backoff))s (attempt \(self.vlcZeroByteRetryCount)/\(self.maxVLCZeroByteRetries)), channel=\"\(channel.name)\"", category: .player)
                     DispatchQueue.main.asyncAfter(deadline: .now() + backoff) { [weak self] in
-                        guard let self, self.currentChannel?.id == channel.id else {
-                            self?.releaseReconnectGuard()
+                        guard let self, self.probeStartTime == chain else { return }
+                        guard self.currentChannel?.id == channel.id else {
+                            self.releaseReconnectGuard()
                             return
                         }
                         self.probeStartTime = nil

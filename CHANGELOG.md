@@ -23,6 +23,10 @@ large jumps that delay ASC processing.
 
 ### Added
 
+- **Pause live radio** — Pausing a station, or a call or Siri interrupting it, now
+  saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
+  LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
+  Advanced settings. Stations with several quality levels play as before.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)

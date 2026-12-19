@@ -110,7 +110,7 @@ extension AudioPlayerService {
         guard let channel = currentChannel else { return }
 
         let title: String
-        let artist: String
+        var artist: String
         let artwork: MPMediaItemArtwork?
         let source: String
 
@@ -151,7 +151,13 @@ extension AudioPlayerService {
             source = stillLoading ? "fallback-loading" : "fallback-channel"
         }
 
-        let isLive = !isPlayingBufferedFile
+        // Paused, interrupted or behind live: the subtitle is the status line.
+        // Coarse, so a growing buffer re-publishes every 5 s and not every 1 s.
+        if !channelNameOverlayActive, let timeShiftStatus {
+            artist = TimeShift.statusLine(TimeShift.coarse(timeShiftStatus))
+        }
+
+        let isLive = radioDelay == 0
         let rate: Double = (isPlaying || isBuffering) ? 1.0 : 0.0
         let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
 

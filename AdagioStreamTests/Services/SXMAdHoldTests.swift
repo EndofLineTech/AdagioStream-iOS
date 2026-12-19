@@ -172,14 +172,6 @@ final class SXMAdHoldTests: XCTestCase {
         XCTAssertEqual(service.feedTracks["c1"], segment("show"))
     }
 
-    func testPollUpdatesLastRealSeenWhileDisplaySuspended() async {
-        let service = await tuned(nonMusic: true, responses: [[segment("a")], [segment("b")]])
-        service.suspendForTimeShift()
-        now += 600
-        await poll(service)
-        XCTAssertEqual(service.lastRealSeen["andy-id"], now)
-    }
-
     // MARK: - Feed staleness (beads_mobilemusic-e2k)
 
     func testFeedRestartDropsRowsStaleAfterLongStop() async {

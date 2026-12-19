@@ -16,6 +16,15 @@ struct AdvancedSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle(TimeShift.SettingCopy.title, isOn: Binding(
+                    get: { viewModel.settings.saveAudioWhenPaused },
+                    set: { enabled in Task { await viewModel.updateSaveAudioWhenPaused(enabled) } }
+                ))
+            } footer: {
+                Text(TimeShift.SettingCopy.description)
+            }
+
             // MARK: - Debug Logs
             Section {
                 Toggle("Enable Debug Logging", isOn: debugLoggingBinding)

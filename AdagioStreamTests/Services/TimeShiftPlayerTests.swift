@@ -1,0 +1,696 @@
+#if os(iOS)
+import AVFoundation
+import XCTest
+@testable import AdagioStream
+
+/// Time-shift state transitions on the real AudioPlayerService (spec §5), with
+/// a local station, the real capture and libVLC. The audio engine is simulated
+/// under XCTest (`AudioOutput`), `TestSpeaker` takes its place.
+@MainActor
+final class TimeShiftPlayerTests: XCTestCase {
+    private let service = AudioPlayerService.shared
+    private var speaker: TestSpeaker!
+    private var server: LocalStreamServer!
+    private var previousBuffer: TimeInterval = 8
+    /// What the station does with each request, by number from 1.
+    private var answer: (LocalStreamServer.Connection, Int) -> Void = { _, _ in }
+
+    override func setUp() async throws {
+        service.stopFromUser()
+        service.audiobookSession = nil
+        service.lastTeardownTime = .distantPast  // no debounce
+        service.lastPathReconnectTime = .distantPast
+        service.otherAudioPlayingOverride = false
+        previousBuffer = service.bufferDuration
+        service.updateBufferDuration(1)
+        speaker = TestSpeaker()
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, _ in
+            connection.head("200 OK", ["Content-Type: audio/mpeg"])
+            connection.stream(audio + audio + audio + audio, bytesPerSecond: 8000, burst: 2)
+        }
+        let lock = NSLock()
+        var count = 0
+        server = LocalStreamServer { [unowned self] connection in
+            guard connection.request.method == "GET" else { return _ = connection.head() }
+            let number = lock.withLock { count += 1; return count }
+            answer(connection, number)
+        }
+    }
+
+    override func tearDown() async throws {
+        service.stopFromUser()
+        service.releaseReconnectGuard()
+        service.error = nil
+        service.otherAudioPlayingOverride = nil
+        service.directStations = []
+        service.updateBufferDuration(previousBuffer)
+        speaker?.close()
+        server?.stop()
+    }
+
+    // MARK: Helpers
+
+    private var channel: Channel { Channel(id: "ts", name: "TS", streamURL: server.url("/live")) }
+    private var audioRequests: Int { server.requests.filter { $0.method == "GET" }.count }
+
+    private func wait(_ timeout: TimeInterval = 8, _ what: String = "", line: UInt = #line, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(done(), "timed out \(what); status=\(service.statusText) error=\(service.error ?? "none")", line: line)
+    }
+
+    private func pass(_ seconds: Double) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    /// New sound after now.
+    private func waitForSound(_ timeout: TimeInterval = 8, line: UInt = #line) async throws {
+        speaker.clear()
+        try await wait(timeout, "for sound", line: line) { speaker.seconds > 0.3 }
+    }
+
+    private func playLive(line: UInt = #line) async throws {
+        service.play(channel: channel)
+        try await waitForSound(line: line)
+        try await wait(line: line) { service.isPlaying }
+    }
+
+    /// Makes the current pause look `seconds` old.
+    private func age(_ seconds: Double) {
+        service.radioHold = .init(kind: service.radioHold!.kind, since: Date().addingTimeInterval(-seconds))
+        service.refreshTimeShiftStatus()
+    }
+
+    private func audiobookSession() -> AudiobookSession {
+        let host = URL(string: "http://127.0.0.1:1")!
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in nil }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        let api = AudiobookshelfAPI(host: host, auth: auth)
+        let file = AudiobookTimeline.File(index: 0, startOffset: 0, duration: 100, contentPath: "/nothing.mp3")
+        return AudiobookSession(book: Audiobook(id: "b", libraryItemId: "b", libraryId: "L", title: "Book", updatedAt: 0),
+                                sessionID: "", timeline: AudiobookTimeline(files: [file]),
+                                api: api, startFile: file, startGlobalTime: 0, isOffline: true)
+    }
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool = false) async throws {
+        let before = service.interruptionBeganCount + service.interruptionEndedCount
+        var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+        if shouldResume { info[AVAudioSessionInterruptionOptionKey] = AVAudioSession.InterruptionOptions.shouldResume.rawValue }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification,
+                                        object: AVAudioSession.sharedInstance(), userInfo: info)
+        try await wait(2, "for the interruption handler") { service.interruptionBeganCount + service.interruptionEndedCount != before }
+    }
+
+    // MARK: Pause and play
+
+    func testPauseAndPlayKeepTheStationAndAddUp() async throws {
+        try await playLive()
+        let player = service.mediaPlayer
+        service.pause()
+        XCTAssertEqual(service.statusText, "Paused")
+        XCTAssertFalse(service.isTimeShifted, "no LIVE until there is something to leave (E18)")
+        XCTAssertNil(service.listeningStartDate, "paused time doesn't count as listening")
+        age(45)
+        XCTAssertEqual(service.statusText, "Paused · 0:45 saved")
+        XCTAssertTrue(service.isTimeShifted)
+
+        service.resume()
+        XCTAssertEqual(service.statusText, "0:45 behind live")
+        XCTAssertTrue(service.mediaPlayer === player, "un-paused, not reopened")
+        XCTAssertNotNil(service.listeningStartDate)
+        try await waitForSound()
+
+        // Finding 8: pausing again while behind adds to the delay.
+        service.pause()
+        XCTAssertEqual(service.statusText, "Paused · 0:45 saved")
+        age(30)
+        XCTAssertEqual(service.statusText, "Paused · 1:15 saved")
+        service.resume()
+        XCTAssertEqual(service.statusText, "1:15 behind live")
+        try await waitForSound()
+        XCTAssertEqual(audioRequests, 1)
+
+        service.skipToLive()
+        XCTAssertNil(service.liveStream)
+        XCTAssertFalse(service.isTimeShifted)
+        XCTAssertEqual(service.currentChannel?.id, channel.id)
+        try await waitForSound()
+        XCTAssertEqual(service.radioDelay, 0)
+        XCTAssertEqual(audioRequests, 2)
+        XCTAssertEqual(server.maxOpen, 1)
+    }
+
+    func testPausingTwiceKeepsTheBuffer() async throws {
+        try await playLive()
+        service.pause()
+        age(45)
+        let stream = service.liveStream
+        service.pause()
+        XCTAssertTrue(service.liveStream === stream)
+        XCTAssertEqual(service.statusText, "Paused · 0:45 saved")
+    }
+
+    /// AC21: the sleep timer's way in, and it drops what an earlier pause kept.
+    func testPauseWithoutBuffering() async throws {
+        try await playLive()
+        service.pause()
+        age(45)
+        service.pause(bufferingRadio: false)
+        XCTAssertNil(service.liveStream)
+        XCTAssertEqual(service.statusText, "Paused")
+        XCTAssertFalse(service.isTimeShifted)
+        service.resume()
+        try await waitForSound()
+        XCTAssertEqual(service.radioDelay, 0)
+    }
+
+    func testPauseBeforeAnySoundIsAPlainPause() async throws {
+        service.play(channel: channel)
+        service.pause()
+        XCTAssertNil(service.liveStream)
+        XCTAssertEqual(service.statusText, "Paused")
+        try await pass(1)
+        XCTAssertFalse(service.isPlaying)
+        XCTAssertEqual(service.radioHold?.kind, .paused, "a late start doesn't bring it back")
+        service.resume()
+        try await waitForSound()
+    }
+
+    /// Finding 6: the space is freed, not only forgotten.
+    func testIdleLimitDropsTheBuffer() async throws {
+        try await playLive()
+        service.pause()
+        age(45)
+        let store = try XCTUnwrap(service.liveStream?.store)
+        service.tickHold(now: Date().addingTimeInterval(15 * 60))
+        XCTAssertNil(service.liveStream)
+        XCTAssertEqual(store.allocatedBytes, 0)
+        XCTAssertEqual(service.statusText, "Paused")
+        XCTAssertFalse(service.isTimeShifted)
+        XCTAssertFalse(service.resumeFromBuffer(), "next play is live")
+        try await wait { !server.requests.isEmpty && server.maxOpen == 1 }
+    }
+
+    /// E7, E14, AC13, AC18.
+    func testSwitchingAndStoppingDiscardTheBuffer() async throws {
+        try await playLive()
+        service.pause()
+        age(30)
+        service.play(channel: Channel(id: "ts2", name: "TS2", streamURL: server.url("/other")))
+        XCTAssertNil(service.radioHold)
+        XCTAssertFalse(service.isTimeShifted)
+        try await waitForSound()
+        service.pause()
+        age(30)
+        service.stopAndClearInterruption()
+        XCTAssertNil(service.liveStream)
+        XCTAssertNil(service.radioHold)
+        XCTAssertFalse(service.isTimeShifted)
+        XCTAssertEqual(server.maxOpen, 1)
+    }
+
+    // MARK: Direct path
+
+    func testSettingOffPlaysDirectly() async throws {
+        // syncState takes libVLC's initial .stopped for a failure when data is
+        // already there; a real server never answers that fast.
+        let live = answer
+        answer = { usleep(300_000); live($0, $1) }
+        let previous = service.settingsViewModel
+        let settings = SettingsViewModel(audioPlayer: service, providerManager: .shared, settingsFilename: "unused.json", automaticallyLoad: false)
+        await settings.loadSettings()
+        service.updateBufferDuration(1)
+        settings.settings.saveAudioWhenPaused = false
+        defer { service.settingsViewModel = previous }
+        try await playLive()
+        XCTAssertNil(service.liveStream)
+        XCTAssertEqual(server.requests.last?.headers["user-agent"]?.hasPrefix("AdagioStream/1.0"), true)
+        service.pause()
+        age(45)
+        XCTAssertEqual(service.statusText, "Paused")
+        XCTAssertFalse(service.isTimeShifted)
+        service.resume()
+        try await waitForSound()
+        XCTAssertEqual(service.radioDelay, 0)
+    }
+
+    /// CarPlay can launch the app without its settings view model, and a station
+    /// can start before that has loaded: the saved setting counts.
+    func testOffSwitchCountsWithoutLoadedSettings() async throws {
+        let previous = service.settingsViewModel
+        let file = Constants.StorageKeys.settings
+        let saved = try? await PersistenceService.shared.load(from: file) as AppSettings
+        var off = saved ?? AppSettings.default
+        off.saveAudioWhenPaused = false
+        try await PersistenceService.shared.save(off, to: file)
+        service.settingsViewModel = nil
+        let withoutModel = service.usesBufferedPath(channel.streamURL)
+        let loading = SettingsViewModel(audioPlayer: service, providerManager: .shared, settingsFilename: file, automaticallyLoad: false)
+        let whileLoading = service.usesBufferedPath(channel.streamURL)
+        withExtendedLifetime(loading) {}
+        service.settingsViewModel = previous
+        if let saved { try await PersistenceService.shared.save(saved, to: file) } else { await PersistenceService.shared.delete(file) }
+        XCTAssertFalse(withoutModel)
+        XCTAssertFalse(whileLoading)
+    }
+
+    /// The late end of one station's hand-over must not open it under the next.
+    func testLateHandOverDoesNotReplaceTheNextStation() async throws {
+        try await playLive()
+        let next = server.url("/next")
+        service.handleCapture(.direct("test"), streamID: service.liveStreamID)
+        service.openDirect(next, bufferSeconds: 1)
+        try await pass(1)
+        XCTAssertEqual(service.mediaPlayer.media?.url, next)
+    }
+
+    /// A station we can't buffer plays as before, and is remembered.
+    func testUnsupportedStationIsHandedToThePlayer() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { $0.reply(audio, type: $1 == 1 ? "audio/ogg" : "audio/mpeg") }
+        service.play(channel: channel)
+        try await waitForSound(12)
+        XCTAssertNil(service.liveStream)
+        XCTAssertTrue(service.directStations.contains(channel.streamURL))
+        XCTAssertNil(service.error)
+        XCTAssertEqual(server.maxOpen, 1)
+    }
+
+    /// A fresh player still reports .stopped. Not a station that ended.
+    func testAStateUpdateRightAfterAPlayerStartsChangesNothing() async throws {
+        service.play(channel: channel)
+        try await wait { service.liveStream?.pipe != nil }
+        service.syncState()
+        service.syncState()
+        XCTAssertNotNil(service.liveStream)
+        XCTAssertNil(service.probeStartTime)
+        try await waitForSound()
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
+    // MARK: Interruptions
+
+    /// AC10: no auto-resume keeps the buffer for the user's Play.
+    func testInterruptionWithoutResumeBecomesPaused() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        XCTAssertEqual(service.radioHold?.kind, .interrupted)
+        let stream = try XCTUnwrap(service.liveStream)
+        try await postInterruption(.began)  // a Siri-initiated call posts a second one
+        XCTAssertTrue(service.liveStream === stream)
+        try await postInterruption(.ended)
+        XCTAssertEqual(service.radioHold?.kind, .paused)
+        XCTAssertTrue(service.liveStream === stream)
+        XCTAssertNil(service.interruptedSource)
+    }
+
+    func testInterruptionWithResumeContinuesFromTheBuffer() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        age(20)
+        XCTAssertEqual(service.statusText, "Interrupted · 0:20 saved")
+        try await postInterruption(.ended, shouldResume: true)
+        try await waitForSound()
+        XCTAssertNil(service.radioHold)
+        XCTAssertEqual(service.radioDelay, 20, accuracy: 2)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    /// A station libVLC opens itself. The delay: see testSettingOffPlaysDirectly.
+    private func playDirect() async throws {
+        let live = answer
+        answer = { usleep(300_000); live($0, $1) }
+        service.directStations = [channel.streamURL]
+        try await playLive()
+        XCTAssertNil(service.liveStream)
+    }
+
+    /// Siri for a moment: the player rides it out on its cache, also when iOS
+    /// doesn't say to resume.
+    func testShortInterruptionDoesNotStopADirectStation() async throws {
+        service.updateBufferDuration(3)
+        try await playDirect()
+        let player = service.mediaPlayer
+        let requests = audioRequests
+        try await postInterruption(.began)
+        XCTAssertNil(service.radioHold)
+        try await pass(1)
+        try await postInterruption(.ended)
+        try await pass(0.8)
+        try await waitForSound()
+        XCTAssertTrue(service.mediaPlayer === player)
+        XCTAssertEqual(audioRequests, requests)
+        XCTAssertTrue(service.isActiveSession)
+        XCTAssertNil(service.interruptedSource)
+    }
+
+    /// Longer than the cache: stopped, and live again when iOS says so.
+    func testLongInterruptionOfADirectStation() async throws {
+        for shouldResume in [true, false] {
+            service.lastTeardownTime = .distantPast
+            try await playDirect()
+            try await postInterruption(.began)
+            XCTAssertTrue(service.isRidingOutInterruption)
+            try await wait { service.radioHold?.kind == .interrupted }
+            XCTAssertEqual(service.statusText, "Paused")
+            XCTAssertFalse(service.isPlaying)
+            try await postInterruption(.ended, shouldResume: shouldResume)
+            if shouldResume {
+                try await waitForSound()
+                XCTAssertEqual(service.radioDelay, 0)
+            } else {
+                XCTAssertEqual(service.radioHold?.kind, .paused)
+            }
+            service.stopFromUser()
+        }
+    }
+
+    /// The player died during a short interruption: a restart may not take the
+    /// session from another app either.
+    func testRestartOfADirectStationWaitsForOtherAudio() async throws {
+        service.updateBufferDuration(5)
+        try await playDirect()
+        try await postInterruption(.began)
+        XCTAssertTrue(service.isRidingOutInterruption)
+        service.mediaPlayer.stop()
+        service.otherAudioPlayingOverride = true
+        try await postInterruption(.ended, shouldResume: true)
+        try await pass(1.5)
+        speaker.clear()
+        try await pass(1)
+        XCTAssertEqual(speaker.seconds, 0)
+        service.otherAudioPlayingOverride = false
+        try await waitForSound()
+    }
+
+    /// A call stops the engine that kept a paused station recording in the
+    /// background.
+    func testCallWhilePausedKeepsRecording() async throws {
+        try await playLive()
+        service.pause()
+        XCTAssertEqual(service.holdBackgroundTaskID, .invalid)
+        try await postInterruption(.began)
+        XCTAssertNotEqual(service.holdBackgroundTaskID, .invalid)
+        XCTAssertEqual(service.radioHold?.kind, .paused)
+        XCTAssertNotNil(service.liveStream)
+        try await postInterruption(.ended)
+        service.resume()
+        XCTAssertEqual(service.holdBackgroundTaskID, .invalid)
+    }
+
+    /// Finding 4 (beads_mobilemusic-lfn): never over a call or another app.
+    func testAutomaticResumeWaitsForOtherAudio() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        age(20)
+        service.otherAudioPlayingOverride = true
+        try await postInterruption(.ended, shouldResume: true)
+        speaker.clear()
+        try await pass(2.5)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertNotNil(service.radioHold)
+        service.otherAudioPlayingOverride = false
+        try await waitForSound()
+        XCTAssertGreaterThan(service.radioDelay, 20)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    func testPauseWhileWaitingForOtherAudioCancelsTheResume() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        service.otherAudioPlayingOverride = true
+        try await postInterruption(.ended, shouldResume: true)
+        try await pass(0.7)
+        service.pause()
+        service.otherAudioPlayingOverride = false
+        try await pass(1.8)
+        XCTAssertEqual(service.radioHold?.kind, .paused)
+    }
+
+    /// E12.
+    func testPauseDuringInterruptionStaysPaused() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        service.pause()
+        XCTAssertNotNil(service.liveStream)
+        try await postInterruption(.ended, shouldResume: true)
+        try await pass(0.8)  // past the 0.5 s resume delay
+        XCTAssertEqual(service.radioHold?.kind, .paused)
+    }
+
+    /// Finding 2: a session left over from a book sent interruptions, pause and
+    /// play of the station to the book.
+    func testRadioAfterAnAudiobookIsRadio() async throws {
+        service.audiobookSession = audiobookSession()
+        try await playLive()
+        XCTAssertNil(service.audiobookSession)
+        try await postInterruption(.began)
+        XCTAssertEqual(service.radioHold?.kind, .interrupted)
+        try await postInterruption(.ended, shouldResume: true)
+        try await waitForSound()
+        service.pause()
+        XCTAssertNotNil(service.liveStream)
+        service.resume()
+        try await waitForSound()
+        XCTAssertEqual(service.currentChannel?.id, channel.id)
+    }
+
+    func testLibraryTrackAfterAnAudiobookClosesTheBook() {
+        service.audiobookSession = audiobookSession()
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "t", title: "T")
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        XCTAssertNil(service.audiobookSession)
+        guard case .library = service.playbackSource else { return XCTFail("\(String(describing: service.playbackSource))") }
+    }
+
+    // MARK: Drops and network
+
+    /// Finding 8: the buffer and the connection stay.
+    func testNetworkChangeWhilePausedOrBehindChangesNothing() async throws {
+        try await playLive()
+        service.pause()
+        age(30)
+        service.networkPathMonitor.onTransition?("test")
+        XCTAssertEqual(service.statusText, "Paused · 0:30 saved")
+        service.resume()
+        try await waitForSound()
+        service.networkPathMonitor.onTransition?("test")
+        try await waitForSound()
+        XCTAssertEqual(service.radioDelay, 30, accuracy: 1)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    func testNetworkChangeWhileLiveReplacesOnlyTheConnection() async throws {
+        try await playLive()
+        let player = service.mediaPlayer
+        service.networkPathMonitor.onTransition?("test")
+        try await wait { audioRequests == 2 }
+        try await waitForSound()
+        XCTAssertTrue(service.mediaPlayer === player)
+        XCTAssertEqual(service.radioDelay, 0)
+    }
+
+    /// libVLC is never opened while our own connection fails, so nothing may
+    /// wait for it to report something.
+    func testNetworkBackAfterAnErrorConnectsAgain() async throws {
+        let live = answer
+        let lock = NSLock()
+        var isDown = true
+        server.stop()
+        server = LocalStreamServer { connection in
+            if lock.withLock({ isDown }) { connection.head("403 Forbidden") } else { live(connection, 1) }
+        }
+        service.play(channel: channel)
+        try await wait { service.error != nil }
+        XCTAssertNil(service.liveStream, "the error state holds no connection")
+        XCTAssertFalse(service.isBuffering)
+        let before = audioRequests
+        lock.withLock { isDown = false }
+        service.networkPathMonitor.onTransition?("test")
+        try await waitForSound()
+        XCTAssertEqual(audioRequests, before + 1)
+        XCTAssertNil(service.error)
+    }
+
+    /// Live, one drop, the retry failed as well: the network coming back counts,
+    /// not the end of what is cached.
+    func testNetworkBackAfterAFailedRetryWhileLiveConnectsAtOnce() async throws {
+        let live = answer
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, number in
+            switch number {
+            case 1:
+                connection.head("200 OK", ["Content-Type: audio/mpeg"])
+                connection.stream(audio, bytesPerSecond: 8000, burst: 11, stopAt: 13)
+            case 2: connection.head("503 Busy")
+            default: live(connection, number)
+            }
+        }
+        service.updateBufferDuration(8)
+        try await playLive()
+        let store = try XCTUnwrap(service.liveStream?.store)
+        try await wait { store.snapshot.finished }
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(4, "for a new connection") { audioRequests == 3 }
+        service.updateBufferDuration(1)
+    }
+
+    func testNetworkBackAfterStopConnectsToNothing() async throws {
+        server.stop()
+        server = LocalStreamServer { $0.head("403 Forbidden") }
+        service.play(channel: channel)
+        try await wait { service.error != nil }
+        service.stopFromUser()
+        let before = server.requests.count
+        service.networkPathMonitor.onTransition?("test")
+        try await pass(1)
+        XCTAssertEqual(server.requests.count, before)
+        XCTAssertNil(service.currentChannel)
+    }
+
+    /// libVLC can end although our connection is fine. Nothing saved is lost,
+    /// live or behind.
+    func testPlayerThatEndsByItselfIsReopened() async throws {
+        try await playLive()
+        for pause in [0.0, 30] {
+            if pause > 0 {
+                service.pause()
+                age(pause)
+                service.resume()
+                try await waitForSound()
+            }
+            let player = service.mediaPlayer
+            service.liveStream?.playerStarted = Date().addingTimeInterval(-11)
+            player.stop()
+            try await wait { service.mediaPlayer !== player }
+            try await waitForSound()
+            XCTAssertEqual(service.radioDelay, pause, accuracy: 1)
+            XCTAssertNil(service.probeStartTime)
+        }
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
+    /// The server never hangs up by itself here.
+    func testStopAndSleepTimerAreSilentAtOnce() async throws {
+        let stops: [() -> Void] = [{ self.service.stopFromUser() }, { self.service.pause(bufferingRadio: false) }]
+        for stop in stops {
+            service.lastTeardownTime = .distantPast
+            try await playLive()
+            let start = Date()
+            stop()
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "waiting for the connection would take 2 to 3 s")
+            speaker.clear()
+            try await pass(0.5)
+            XCTAssertEqual(speaker.seconds, 0)
+        }
+    }
+
+    /// The same when the station drops in the middle of listening.
+    func testNetworkBackAfterADropMidListeningConnectsAgain() async throws {
+        let live = answer
+        let lock = NSLock()
+        var isDown = false
+        server.stop()
+        server = LocalStreamServer { connection in
+            if lock.withLock({ isDown }) { return _ = connection.head("403 Forbidden") }
+            live(connection, 1)
+        }
+        try await playLive()
+        lock.withLock { isDown = true }
+        service.networkPathMonitor.onTransition?("test")  // the socket is dead
+        try await wait(15) { service.error != nil }
+        XCTAssertNil(service.liveStream)
+        lock.withLock { isDown = false }
+        service.lastPathReconnectTime = .distantPast
+        service.lastTeardownTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await waitForSound()
+        XCTAssertNil(service.error)
+        XCTAssertFalse(service.rejoiningLive)
+    }
+
+    /// A retry that was waiting when the listener paused stays cancelled after
+    /// Play, instead of starting the station a second time.
+    func testPauseCancelsAPendingRetry() async throws {
+        let live = answer
+        answer = { connection, number in number == 1 ? _ = connection.head("503 Busy") : live(connection, number) }
+        service.play(channel: channel)
+        try await wait { service.probeStartTime != nil && server.requests.count >= 2 }
+        service.pause()
+        XCTAssertNil(service.reconnectInFlightSince)
+        service.resume()
+        try await waitForSound()
+        try await pass(2)
+        XCTAssertEqual(audioRequests, 2)
+    }
+
+    /// A second pause on a buffer that stopped growing offers what is left.
+    func testSecondPauseAfterTheCaptureDied() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, number in
+            if number > 1 { return _ = connection.head("503 Busy") }
+            connection.head("200 OK", ["Content-Type: audio/mpeg"])
+            connection.stream(audio, bytesPerSecond: 8000, burst: 2, stopAt: 9)
+        }
+        try await playLive()
+        let store = try XCTUnwrap(service.liveStream?.store)
+        service.pause()
+        try await wait(15) { store.snapshot.finished }
+        try await pass(1)
+        service.resume()
+        speaker.clear()
+        try await wait { speaker.seconds > 1.5 }
+        service.pause()
+        let hold = try XCTUnwrap(service.radioHold), pauses = try XCTUnwrap(service.liveStream?.pauses)
+        let left = pauses - hold.since.timeIntervalSince(store.snapshot.lastArrival)
+        XCTAssertLessThan(left, pauses - 4)
+        XCTAssertEqual(service.statusText, TimeShift.statusLine(.held(.paused, saved: left)))
+    }
+
+    /// E4, E5: the saved audio plays out, then live with the toast.
+    func testCaptureLostWhileBehindPlaysOutAndRejoins() async throws {
+        let live = answer
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, number in
+            switch number {
+            case 1:
+                connection.head("200 OK", ["Content-Type: audio/mpeg"])
+                connection.stream(audio, bytesPerSecond: 8000, burst: 2, stopAt: 9)
+            case 2: connection.head("503 Busy")
+            default: live(connection, number)
+            }
+        }
+        try await playLive()
+        service.pause()
+        let start = Date()
+        try await pass(3)
+        service.resume()
+        XCTAssertEqual(service.radioDelay, Date().timeIntervalSince(start), accuracy: 0.3)
+        try await wait(25, "for Back to live") { service.showsBackToLive }
+        XCTAssertGreaterThan(speaker.seconds, 5, "played out first")
+        XCTAssertEqual(service.radioDelay, 0)
+        XCTAssertNil(service.error)
+        XCTAssertEqual(audioRequests, 3)
+    }
+
+    /// Finding 1, end to end: a 7 s gap behind live doesn't end playback.
+    func testGapInArrivalWhileBehindIsCovered() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))
+        answer = { connection, _ in
+            connection.head("200 OK", ["Content-Type: audio/mpeg"])
+            connection.stream(audio, bytesPerSecond: 8000, burst: 2, stopAt: 6)
+            sleep(7)
+            connection.stream(audio, bytesPerSecond: 8000, burst: 7)
+        }
+        try await playLive()
+        service.pause()
+        try await pass(5)
+        service.resume()
+        speaker.clear()
+        try await wait(16) { speaker.seconds > 10 }
+        XCTAssertGreaterThan(service.radioDelay, 4)
+        XCTAssertEqual(audioRequests, 1)
+        XCTAssertFalse(service.rejoiningLive)
+    }
+}
+#endif

@@ -480,6 +480,8 @@ extension AudioPlayerService {
                 self.error = "Could not build audiobook stream URL."
                 return
             }
+            // Something else was started meanwhile.
+            guard self.audiobookSession === session else { return }
             session.currentFile = file
             self.startAudiobookStream(url: url, seekTo: fileOffset)
         }
@@ -487,6 +489,7 @@ extension AudioPlayerService {
 
     private func startAudiobookStream(url: URL, seekTo fileOffset: Double) {
         // Radio/library-shared VLC teardown + fresh player.
+        discardTimeShift()
         currentChannel = nil
         currentTrack = nil
         // uxa kickback (finding 2): trackDuration/trackElapsed are the library

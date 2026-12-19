@@ -484,20 +484,15 @@ extension AudioPlayerService {
         pendingPlayWorkItem = nil
         streamProbeTask?.cancel()
         streamProbeTask = nil
+        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
         probeStartTime = nil
         clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        if let oldURL = currentBufferFileURL {
-            timeShiftBuffer.deleteBufferFile(at: oldURL)
-            currentBufferFileURL = nil
-        }
-        isPlayingBufferedFile = false
-        bufferedChannel = nil
+        discardTimeShift()
+        stopAudiobook()
         interruptionTime = nil
-        bufferPlaybackStartedAt = nil
-        timeShiftBuffer.cancelAndCleanup()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
         endBufferingBackgroundTask()
