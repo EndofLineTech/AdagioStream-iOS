@@ -34,6 +34,9 @@ struct AddProviderView: View {
     @State private var absUsername = ""
     @State private var absPassword = ""
 
+    // Test Connection (parity-t68.11): one model per form; the row is shared.
+    @StateObject private var connectionTest = ConnectionTestModel()
+
     // Audiobookshelf discovery (URL-first flow, bug 1e4). `.task(id: absHost)`
     // drives it; `absDiscoveryToken` is bumped by "Retry" to re-run without an
     // edit. `absDiscoveryPhase` is the single source of truth for the UI.
@@ -273,11 +276,16 @@ struct AddProviderView: View {
                         MaskedTextField(placeholder: "Password", text: $subsonicPassword, accessibilityLabel: "Navidrome password")
                             .onChange(of: subsonicPassword) { _, newValue in markTouched(.password, if: newValue) }
                         caption(fieldErrors.password, field: .password)
+                        TestConnectionRow(
+                            model: connectionTest, target: .navidrome,
+                            host: subsonicHost, username: subsonicUsername, password: subsonicPassword
+                        )
                     } header: {
                         Text("Navidrome / Subsonic Settings")
                     } footer: {
                         Text("Include http:// or https://, e.g. http://nas.local:4533")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     if isSubsonicHTTP {
                         Section {
@@ -311,6 +319,7 @@ struct AddProviderView: View {
                     } footer: {
                         Text("Include http:// or https://, e.g. https://abs.example.com. Requires server 2.26.0 or newer.")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     // Visible discovery state (replaces the old silent `try?`).
                     if case .checking = absDiscoveryPhase {
@@ -350,9 +359,17 @@ struct AddProviderView: View {
                             MaskedTextField(placeholder: "Password", text: $absPassword, accessibilityLabel: "Audiobookshelf password")
                                 .onChange(of: absPassword) { _, newValue in markTouched(.password, if: newValue) }
                             caption(fieldErrors.password, field: .password)
+                            // An SSO account has no password to test; its sign-in is the test.
+                            if editing?.type.isAudiobookshelfOIDC != true {
+                                TestConnectionRow(
+                                    model: connectionTest, target: .audiobookshelf,
+                                    host: absHost, username: absUsername, password: absPassword
+                                )
+                            }
                         } header: {
                             Text("Sign in with username & password")
                         }
+                        .disabled(connectionTest.isTesting)
                     }
 
                     if !isEditing, let discovery = absDiscovery, discovery.supportsOpenID {

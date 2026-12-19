@@ -29,6 +29,9 @@ struct WelcomeSetupView: View {
     @State private var absUsername = ""
     @State private var absPassword = ""
 
+    // Test Connection (parity-t68.11): one model per form; the row is shared.
+    @StateObject private var connectionTest = ConnectionTestModel()
+
     @State private var error: String?
     @State private var isSaving = false
 
@@ -418,11 +421,16 @@ struct WelcomeSetupView: View {
                         MaskedTextField(placeholder: "Password", text: $subsonicPassword, accessibilityLabel: "Navidrome password")
                             .onChange(of: subsonicPassword) { _, newValue in markTouched(.password, if: newValue) }
                         caption(fieldErrors.password, field: .password)
+                        TestConnectionRow(
+                            model: connectionTest, target: .navidrome,
+                            host: subsonicHost, username: subsonicUsername, password: subsonicPassword
+                        )
                     } header: {
                         Text("Server Settings")
                     } footer: {
                         Text("Include http:// or https://, e.g. http://nas.local:4533")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     if isSubsonicHTTP {
                         Section {
@@ -455,11 +463,16 @@ struct WelcomeSetupView: View {
                         MaskedTextField(placeholder: "Password", text: $absPassword, accessibilityLabel: "Audiobookshelf password")
                             .onChange(of: absPassword) { _, newValue in markTouched(.password, if: newValue) }
                         caption(fieldErrors.password, field: .password)
+                        TestConnectionRow(
+                            model: connectionTest, target: .audiobookshelf,
+                            host: absHost, username: absUsername, password: absPassword
+                        )
                     } header: {
                         Text("Server Settings")
                     } footer: {
                         Text("Include http:// or https://, e.g. https://abs.example.com. Requires server 2.26.0 or newer.")
                     }
+                    .disabled(connectionTest.isTesting)
 
                     if isAudiobookshelfHTTP {
                         Section {
