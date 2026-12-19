@@ -70,11 +70,25 @@ public struct XtreamCodesAPI {
                 case username, status, auth
                 case allowedOutputFormats = "allowed_output_formats"
             }
+
+            public init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                username = values.textOrNumber(.username)
+                status = values.textOrNumber(.status)
+                auth = values.textOrNumber(.auth).flatMap { Int($0) }
+                allowedOutputFormats = try values.decodeIfPresent([String].self, forKey: .allowedOutputFormats)
+            }
         }
 
         public struct ServerInfo: Codable {
             let url: String?
             let port: String?
+
+            public init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                url = values.textOrNumber(.url)
+                port = values.textOrNumber(.port)
+            }
         }
     }
 
@@ -87,6 +101,12 @@ public struct XtreamCodesAPI {
         public init(categoryID: String, categoryName: String) {
             self.categoryID = categoryID
             self.categoryName = categoryName
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            categoryID = try values.textOrNumber(.categoryID) ?? values.decode(String.self, forKey: .categoryID)
+            categoryName = try values.decode(String.self, forKey: .categoryName)
         }
 
         enum CodingKeys: String, CodingKey {
@@ -114,6 +134,15 @@ public struct XtreamCodesAPI {
             self.streamIcon = streamIcon
             self.epgChannelID = epgChannelID
             self.categoryID = categoryID
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            streamID = try values.textOrNumber(.streamID).flatMap { Int($0) } ?? values.decode(Int.self, forKey: .streamID)
+            name = try values.decodeIfPresent(String.self, forKey: .name)
+            streamIcon = try values.decodeIfPresent(String.self, forKey: .streamIcon)
+            epgChannelID = try values.decodeIfPresent(String.self, forKey: .epgChannelID)
+            categoryID = values.textOrNumber(.categoryID)
         }
 
         enum CodingKeys: String, CodingKey {
@@ -291,7 +320,8 @@ public struct XtreamCodesAPI {
     // MARK: - Conversion
 
     public func convertToChannels(streams: [LiveStream], categories: [Category]) -> [Channel] {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.categoryID, $0.categoryName) })
+        // 7 and "7" are the same category; a repeated ID must not crash. The last one wins, as on Android.
+        let categoryMap = Dictionary(categories.map { ($0.categoryID, $0.categoryName) }) { _, last in last }
 
         return streams.compactMap { stream in
             guard let url = streamURL(for: stream.streamID) else { return nil }
@@ -336,5 +366,13 @@ public struct XtreamCodesAPI {
         } catch {
             throw APIError.networkError(error)
         }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// Panels send the same field as text ("1") or as a number (1). Nil when it is missing or neither.
+    func textOrNumber(_ key: Key) -> String? {
+        if let text = try? decode(String.self, forKey: key) { return text }
+        return (try? decode(Int.self, forKey: key)).map { String($0) }
     }
 }

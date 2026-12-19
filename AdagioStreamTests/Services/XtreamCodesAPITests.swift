@@ -193,6 +193,66 @@ final class XtreamCodesAPITests: XCTestCase {
         }
     }
 
+    // MARK: - Text or number (parity-t68.47)
+
+    private func authResponse(_ json: String) async throws -> XtreamCodesAPI.AuthResponse {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responseQueue = [.init(json: json)]
+        return try await makeNetworkAPI(session: MockURLProtocolHandler.makeSession()).authenticate()
+    }
+
+    func testLoginAcceptsAuthAsTextOrNumber() async throws {
+        for auth in ["1", "\"1\""] {
+            let json = "{\"user_info\":{\"auth\":\(auth)}}"
+            let response = try await authResponse(json)
+            XCTAssertEqual(response.userInfo?.auth, 1, "auth: \(auth)")
+        }
+    }
+
+    func testLoginStillFailsWhenAuthIsZeroAsText() async {
+        do {
+            _ = try await authResponse("{\"user_info\":{\"auth\":\"0\"}}")
+            XCTFail("auth 0 must be rejected")
+        } catch XtreamCodesAPI.APIError.authenticationFailed {
+            // Expected
+        } catch {
+            XCTFail("Expected .authenticationFailed but got: \(error)")
+        }
+    }
+
+    func testLoginAcceptsEveryOtherFieldAsTextOrNumber() async throws {
+        for value in ["1", "\"1\""] {
+            let user = "\"auth\":1,\"username\":\(value),\"status\":\(value),\"exp_date\":\(value),\"max_connections\":\(value)"
+            let server = "\"url\":\"panel.example\",\"port\":\(value)"
+            let response = try await authResponse("{\"user_info\":{\(user)},\"server_info\":{\(server)}}")
+            XCTAssertEqual(response.userInfo?.status, "1")
+            XCTAssertEqual(response.serverInfo?.port, "1")
+        }
+    }
+
+    func testStreamAndCategoryIDsAsTextOrNumber() async throws {
+        let api = makeNetworkAPI(session: MockURLProtocolHandler.makeSession())
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: "[{\"category_id\":7,\"category_name\":\"News\"},{\"category_id\":\"8\",\"category_name\":\"Music\"},{\"category_id\":\"7\",\"category_name\":\"World\"}]"),
+            .init(json: """
+                [{"stream_id":"41","name":"A","category_id":"7"},
+                 {"stream_id":42,"name":"B","category_id":8},
+                 {"stream_id":43,"name":"C","category_id":null}]
+                """),
+        ]
+        let categories = try await api.getLiveCategories()
+        let streams = try await api.getLiveStreams()
+        let channels = api.convertToChannels(streams: streams, categories: categories)
+        XCTAssertEqual(channels.map(\.id), ["41", "42", "43"])
+        XCTAssertEqual(channels.map(\.group), ["World", "Music", "Uncategorized"])
+    }
+
+    /// A stream without a usable ID can't be played, so it is still an error.
+    func testUnreadableStreamIDStillFails() {
+        let json = Data("{\"stream_id\":\"abc\",\"name\":\"A\"}".utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(XtreamCodesAPI.LiveStream.self, from: json))
+    }
+
     func testAuthenticationFailedWhenNotActive() async {
         let session = MockURLProtocolHandler.makeSession()
         let api = makeNetworkAPI(session: session)
