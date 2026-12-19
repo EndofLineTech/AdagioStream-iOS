@@ -127,6 +127,14 @@ final class LocalStreamServer: @unchecked Sendable {
             let headers = Dictionary(lines.dropFirst().compactMap { line -> (String, String)? in
                 line.firstIndex(of: ":").map { (line[..<$0].lowercased(), line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces)) }
             }, uniquingKeysWith: { $1 })
+            // A body left unread would reset the connection on close.
+            let headLength = head.range(of: Data("\r\n\r\n".utf8))!.upperBound
+            var bodyLeft = (headers["content-length"].flatMap(Int.init) ?? 0) - (head.count - headLength)
+            while bodyLeft > 0 {
+                let count = recv(client, &buffer, min(bodyLeft, buffer.count), 0)
+                guard count > 0 else { return }
+                bodyLeft -= count
+            }
             let request = Request(path: first[1], method: first[0], headers: headers, date: Date())
             let connection = Connection(fd: client, request: request)
             lock.withLock {

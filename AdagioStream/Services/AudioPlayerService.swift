@@ -532,6 +532,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public func play(channel: Channel, userInitiated: Bool = true) {
         if userInitiated {
             if isPlayRefusedDuringCall { return }
+            playbackGeneration += 1
         }
         // A fresh play() supersedes any deferred automatic reconnect. That
         // reconnect holds the shared guard across its poll chain (claimed

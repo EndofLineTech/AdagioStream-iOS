@@ -129,6 +129,7 @@ extension AudioPlayerService {
     internal func resumeAfterEndOfItem() -> Bool {
         guard sleepHoldPosition != nil, sleepHold?.atEnd == true else { return false }
         if let session = audiobookSession {
+            session.hasFileEnded = false  // opening what follows may have failed before
             audiobookFileEnded()
         } else {
             advance()

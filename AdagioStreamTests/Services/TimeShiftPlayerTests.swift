@@ -306,6 +306,73 @@ final class TimeShiftPlayerTests: XCTestCase {
         }
     }
 
+    /// An audiobook opens over the network. Whatever is chosen meanwhile wins.
+    func testABookThatOpensLateDoesNotReplaceRadio() async throws {
+        let live = answer
+        let json = #"{"id":"s","playMethod":0,"currentTime":0,"audioTracks":[{"index":0,"startOffset":0,"duration":14,"contentUrl":"/book.mp3"}]}"#
+        server.stop()
+        server = LocalStreamServer { connection in
+            if connection.request.path.hasSuffix("/play") || connection.request.path.contains("/play/") {
+                usleep(800_000)
+                connection.reply(Data(json.utf8), type: "application/json")
+            } else if connection.request.method == "GET", !connection.request.path.contains("/api/") {
+                live(connection, 1)
+            } else {
+                connection.head()
+            }
+        }
+        let auth = AudiobookshelfAuth(host: server.url(""), username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        let api = AudiobookshelfAPI(host: server.url(""), auth: auth)
+        let book = Audiobook(id: "late", libraryItemId: "late", libraryId: "L", title: "Late", updatedAt: 0)
+        let episode = ABSEpisodeDTO(id: "e", title: "E", duration: nil, pubDate: "Mon, 01 Jun 2026 08:00:00 GMT")
+        let following = ABSEpisodeDTO(id: "f", title: "F", duration: nil, pubDate: "Tue, 02 Jun 2026 08:00:00 GMT")
+        let context = PodcastPlaybackContext(libraryItemId: "late", showTitle: "S", episodes: [episode, following])
+        let savedDefaults = LastPlayedItem.defaults
+        LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: "late-book"))
+        defer { LastPlayedItem.defaults = savedDefaults }
+        let opens: [() -> Void] = [{ self.service.playAudiobook(book, via: api) }, { self.service.playPodcastEpisode(episode, via: api, context: context) }]
+        for open in opens {
+            let closed = { self.server.requests.filter { $0.path.hasSuffix("/close") }.count }
+            let before = closed()
+            open()
+            try await pass(0.2)
+            service.lastTeardownTime = .distantPast
+            service.play(channel: channel)
+            try await pass(1.5)
+            XCTAssertNil(service.audiobookSession)
+            XCTAssertEqual(service.currentChannel?.id, channel.id)
+            try await waitForSound()
+            try await wait(3, "for the unused session to close") { closed() == before + 1 }
+            service.stopFromUser()
+
+            // Stopped meanwhile: nothing starts. Then it opens as usual.
+            open()
+            try await pass(0.2)
+            service.stopFromUser()
+            try await pass(1.5)
+            XCTAssertNil(service.audiobookSession)
+            XCTAssertFalse(service.hasActivePlayback)
+            try await wait(3) { closed() == before + 2 }
+            open()
+            try await wait { service.audiobookSession != nil && service.isPlaying }
+            service.stopFromUser()
+            try await wait(3) { closed() == before + 3 }
+        }
+
+        // However often its end is noticed, the next episode opens once.
+        opens[1]()
+        try await wait { service.audiobookSession != nil && service.isPlaying }
+        let plays = { self.server.requests.filter { $0.path.contains("/play") }.count }
+        let before = plays()
+        for _ in 0..<30 where service.audiobookSession?.book.id == "e" {
+            service.audiobookFileEnded()
+            try await pass(0.1)
+        }
+        XCTAssertEqual(service.audiobookSession?.book.id, "f")
+        XCTAssertEqual(plays(), before + 1)
+    }
+
     // MARK: Interruptions
 
     /// A call that arrives before the station has been heard: silent during the

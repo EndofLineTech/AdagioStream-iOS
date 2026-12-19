@@ -38,6 +38,8 @@ final class AudiobookSession {
 
     /// The file currently loaded into VLC.
     var currentFile: AudiobookTimeline.File
+    /// What follows `currentFile` is being opened, so its end counts only once.
+    var hasFileEnded = false
 
     /// Book-global offset at which the currently-loaded file started playing.
     /// `globalTime == currentFile.startOffset + (VLC per-file seconds)`.
@@ -191,6 +193,10 @@ extension AudioPlayerService {
             return
         }
 
+        // Opening takes a while. Whatever is chosen meanwhile, or a pause or
+        // stop, changes the generation, and this one must not start any more.
+        playbackGeneration += 1
+        let generation = playbackGeneration
         Task { @MainActor in
             do {
                 // ymf.6: flush any offline progress for THIS book before opening a
@@ -202,6 +208,11 @@ extension AudioPlayerService {
                 let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id)
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
+                let cover = await api.coverURL(itemID: book.id)
+                guard self.playbackGeneration == generation else {
+                    await api.closeSession(sessionID: session.id)
+                    return
+                }
                 let timeline = AudiobookTimeline(session: session, bookId: book.id)
                 guard !timeline.files.isEmpty else {
                     self.error = "This audiobook has no playable files."
@@ -232,10 +243,11 @@ extension AudioPlayerService {
                 self.currentChapter = timeline.chapter(at: resume)
                 // Resolve cover art for the in-app player + lock screen.
                 self.currentTrackArtwork = nil
-                self.nowPlayingArtworkURL = await api.coverURL(itemID: book.id)
+                self.nowPlayingArtworkURL = cover
                 self.loadAudiobookArtwork(itemID: book.id, api: api)
                 self.loadAudiobookFile(located.file, fileOffset: located.fileOffset)
             } catch {
+                guard self.playbackGeneration == generation else { return }
                 // Server unreachable but we have a local copy → play offline.
                 if let downloaded {
                     self.log.log("playAudiobook: server failed, falling back to offline", category: .player)
@@ -268,8 +280,11 @@ extension AudioPlayerService {
             self.error = "This download is incomplete."
             return
         }
+        playbackGeneration += 1
+        let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id)
+            guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
                 sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
@@ -334,9 +349,17 @@ extension AudioPlayerService {
             return
         }
 
+        // As in playAudiobook: what is chosen meanwhile wins.
+        playbackGeneration += 1
+        let generation = playbackGeneration
         Task { @MainActor in
             do {
                 let session = try await api.openPlaybackSession(itemID: context.libraryItemId, episodeID: episode.id, deviceID: AudioPlayerService.absDeviceID)
+                let cover = await api.coverURL(itemID: context.libraryItemId)
+                guard self.playbackGeneration == generation else {
+                    await api.closeSession(sessionID: session.id)
+                    return
+                }
                 let timeline = AudiobookTimeline(session: session, bookId: context.libraryItemId)
                 guard !timeline.files.isEmpty else {
                     self.error = "This episode has no playable audio."
@@ -378,10 +401,11 @@ extension AudioPlayerService {
                 self.audiobookGlobalTime = resume
                 self.currentChapter = nil // podcast episodes carry no chapters (E2 scope)
                 self.currentTrackArtwork = nil
-                self.nowPlayingArtworkURL = await api.coverURL(itemID: context.libraryItemId)
+                self.nowPlayingArtworkURL = cover
                 self.loadAudiobookArtwork(itemID: context.libraryItemId, api: api)
                 self.loadAudiobookFile(located.file, fileOffset: located.fileOffset)
             } catch {
+                guard self.playbackGeneration == generation else { return }
                 // Server unreachable but we have a local copy → play offline.
                 if let downloaded {
                     self.log.log("playPodcastEpisode: server failed, falling back to offline", category: .player)
@@ -423,8 +447,11 @@ extension AudioPlayerService {
             self.error = "This download is incomplete."
             return
         }
+        playbackGeneration += 1
+        let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id)
+            guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
                 sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
@@ -515,6 +542,7 @@ extension AudioPlayerService {
             // Also the same book, opened somewhere else.
             sleepTimer.retargetChapter(end: chapterEnd(after: file.startOffset + fileOffset))
         }
+        audiobookSession?.hasFileEnded = false
         streamStartTime = Date()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
@@ -614,7 +642,8 @@ extension AudioPlayerService {
     /// multi-file chaining path, so books are completely untouched. A book
     /// keeps its exact pre-72i.2 chain-next-file-or-stop behavior.
     internal func audiobookFileEnded() {
-        guard let session = audiobookSession else { return }
+        guard let session = audiobookSession, !session.hasFileEnded else { return }
+        session.hasFileEnded = true
         // Report the file/episode boundary as progress before chaining.
         syncAudiobookProgress(force: true)
 
@@ -629,8 +658,11 @@ extension AudioPlayerService {
                 DownloadManager.shared.deleteEpisodeDownload(showID: context.libraryItemId, episodeID: episodeId)
             }
             let behavior = settingsViewModel?.settings.podcastEpisodeEndBehavior ?? .nextUnplayed
+            let generation = playbackGeneration
             Task { @MainActor in
-                if let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api) {
+                let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api)
+                guard self.playbackGeneration == generation else { return }
+                if let next {
                     self.log.log("podcast: episode \(episodeId) ended — auto-playing next episode \(next.id)", category: .player)
                     self.playPodcastEpisode(next, via: api, context: context)
                 } else {
@@ -854,15 +886,20 @@ extension AudioPlayerService {
         // is `book.libraryItemId` (matches the initial open's `context.libraryItemId`).
         // For a book `libraryItemId == id`, so books reopen unchanged.
         let itemID = book.libraryItemId
+        let expired = audiobookSession
         Task { @MainActor in
             guard let fresh = try? await api.openPlaybackSession(itemID: itemID, episodeID: episodeID, deviceID: AudioPlayerService.absDeviceID) else { return }
-            guard self.audiobookSession != nil else { return }
+            guard self.audiobookSession === expired else {
+                await api.closeSession(sessionID: fresh.id)
+                return
+            }
             let timeline = AudiobookTimeline(session: fresh, bookId: itemID)
             guard let located = timeline.locate(global: global) else { return }
             let abs = AudiobookSession(
                 book: book, sessionID: fresh.id, timeline: timeline, api: api,
                 startFile: located.file, startGlobalTime: global, kind: kind
             )
+            abs.hasFileEnded = expired?.hasFileEnded ?? false
             self.audiobookSession = abs
             // VLC keeps playing the same file if it matches; only the session id
             // changes for future syncs.

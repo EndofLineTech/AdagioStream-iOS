@@ -135,6 +135,9 @@ extension AudioPlayerService {
             log.log("advance: not in library mode — no-op", category: .player)
             return
         }
+        // Only the listener's own choice replaces a book that is still opening.
+        let generation = playbackGeneration
+        defer { playbackGeneration = generation }
 
         // .off: existing behaviour — next; stop at end of queue.
         guard repeatMode != .off else {
@@ -486,6 +489,7 @@ extension AudioPlayerService {
         let isLocal = streamURL.isFileURL
         log.log("startLibraryTrack: index=\(index)/\(queue.count) trackID=\(track.id) title=\"\(track.title)\" local=\(isLocal) url=\(streamURL.redactedForLog)", category: .player)
 
+        playbackGeneration += 1
         // Cancel any pending radio work.
         deferredReconnectWorkItem?.cancel()
         deferredReconnectWorkItem = nil

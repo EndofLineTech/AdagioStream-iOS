@@ -835,7 +835,7 @@ extension AudioPlayerService {
             shufflePosition: queueContext?.shufflePosition ?? 0
         )
         startLibraryTrack(track, inQueue: queue, at: index, via: api)
-        // S1: startLibraryTrack doesn't bump playbackGeneration, so also check
+        // S1: a track that follows by itself keeps playbackGeneration, so also check
         // the resumed track is still current before seeking.
         // ponytail: re-picking the very same track/index within 1s still gets
         // seeked; add a per-start token if that ever matters.
