@@ -1,0 +1,155 @@
+import XCTest
+@testable import AdagioStream
+
+/// beads_mobilemusic-o4eg (tv3y): tokens are stored only together with the account they
+/// belong to. A rejected or cancelled try leaves the stored ones as they were.
+@MainActor
+final class AudiobookshelfSaveTests: XCTestCase {
+    private typealias Tokens = AudiobookshelfAuth.Tokens
+
+    private final class TokenStore: @unchecked Sendable {
+        var tokens: Tokens?
+    }
+
+    private let store = TokenStore()
+    private let id = UUID()
+    private let old = Tokens(accessToken: "old-access", refreshToken: "old-refresh")
+    private let new = Tokens(accessToken: "new-access", refreshToken: "new-refresh")
+
+    override func setUp() async throws { MockURLProtocolHandler.reset() }
+    override func tearDown() async throws {
+        MockURLProtocolHandler.reset()
+        KeychainService.delete(for: Constants.StorageKeys.providers)
+    }
+
+    func testRejectedSignInToAnotherHostKeepsTheOldTokens() async {
+        let manager = makeManager(stored: account("good"))
+        answer(librariesStatus: 403)
+        await manager.saveNewProvider(account("bad"), ssoTokens: new)
+        XCTAssertEqual(store.tokens, old)
+        XCTAssertEqual(manager.providers.map(\.type), [account("good").type])
+        assertErrorHoldsNoToken(manager)
+    }
+
+    func testRejectedPasswordEditKeepsTheOldTokens() async {
+        let manager = makeManager(stored: account("good", password: "p"))
+        answer(librariesStatus: 500)
+        await manager.updateProvider(account("bad", password: "p"))
+        XCTAssertEqual(store.tokens, old)
+        assertErrorHoldsNoToken(manager)
+    }
+
+    /// The server answers 401, also to the refresh, which clears the tokens being checked.
+    func testExpiredNewTokensDoNotClearTheOldOnes() async {
+        let manager = makeManager(stored: account("good"))
+        answer(librariesStatus: 401)
+        await manager.saveNewProvider(account("bad"), ssoTokens: new)
+        XCTAssertEqual(store.tokens, old)
+        assertErrorHoldsNoToken(manager)
+    }
+
+    func testRejectedFirstTryLeavesNoTokens() async {
+        for password in ["", "p"] {
+            let manager = makeManager(stored: nil)
+            answer(librariesStatus: 403)
+            let tokens: Tokens? = password.isEmpty ? new : nil
+            await manager.saveNewProvider(account("bad", password: password), ssoTokens: tokens)
+            XCTAssertNil(store.tokens, "password: \(password)")
+            XCTAssertTrue(manager.providers.isEmpty)
+        }
+    }
+
+    func testCancelledSignInKeepsTheOldTokens() async {
+        let manager = makeManager(stored: account("good"))
+        answer(librariesStatus: 200)
+        let save = Task { await manager.saveNewProvider(account("other"), ssoTokens: new) }
+        save.cancel()
+        await save.value
+        XCTAssertEqual(store.tokens, old)
+        XCTAssertEqual(manager.providers.map(\.type), [account("good").type])
+    }
+
+    func testAcceptedSignInStoresTheNewTokens() async {
+        for password in ["", "p"] {
+            let tokens: Tokens? = password.isEmpty ? new : nil
+            for stored in [nil, account("good", password: password)] {
+                let manager = makeManager(stored: stored)
+                answer(librariesStatus: 200)
+                let saved = account("other", password: password)
+                await manager.saveNewProvider(saved, ssoTokens: tokens)
+                XCTAssertNil(manager.error)
+                XCTAssertEqual(store.tokens, new)
+                XCTAssertEqual(manager.providers.map(\.type), [saved.type])
+            }
+        }
+    }
+
+    /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
+    /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
+    func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {
+        let manager = makeManager(stored: account("good"))
+        MockURLProtocolHandler.responder = { request in
+            if request.url?.path == "/auth/refresh" {
+                return .init(json: "{\"accessToken\":\"new-access\",\"refreshToken\":\"new-refresh\"}")
+            }
+            let isNew = request.value(forHTTPHeaderField: "Authorization") == "Bearer new-access"
+            return .init(json: "{}", statusCode: isNew ? 500 : 401)
+        }
+        await manager.updateProvider(account("good"))
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    // MARK: - Helpers
+
+    private func account(_ host: String, password: String = "") -> Provider {
+        let url = URL(string: "https://\(host).example")!
+        let type = Provider.ProviderType.audiobookshelf(host: url, username: password.isEmpty ? "" : "u", password: password)
+        return Provider(id: id, name: "Books", type: type)
+    }
+
+    private func makeManager(stored: Provider?) -> ProviderManager {
+        store.tokens = stored == nil ? nil : old
+        let playlists = CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in })
+        let manager = ProviderManager(automaticallyLoad: false, customPlaylistManager: playlists)
+        manager.sxmChannelMatcher = { _, _ in }
+        if let stored { manager.providers = [stored] }
+        let store = self.store
+        manager.audiobookshelfAuthMaker = { provider in
+            guard case .audiobookshelf(let host, let username, let password) = provider.type else {
+                fatalError("not an Audiobookshelf account")
+            }
+            return AudiobookshelfAuth(
+                host: host, username: username, password: password,
+                providerID: provider.id.uuidString,
+                session: MockURLProtocolHandler.makeSession(),
+                loadTokens: { _ in store.tokens },
+                saveTokens: { tokens, _ in store.tokens = tokens },
+                clearTokens: { _ in store.tokens = nil }
+            )
+        }
+        return manager
+    }
+
+    /// Login always works and returns `new`; the library list answers with `librariesStatus`.
+    private func answer(librariesStatus: Int) {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { request in
+            switch request.url?.path {
+            case "/login":
+                return .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}")
+            case "/api/libraries":
+                return .init(json: "{\"libraries\":[]}", statusCode: librariesStatus)
+            default:
+                return .init(json: "{}", statusCode: 401)
+            }
+        }
+    }
+
+    private func assertErrorHoldsNoToken(_ manager: ProviderManager, line: UInt = #line) {
+        let error = manager.error ?? ""
+        XCTAssertFalse(error.isEmpty, line: line)
+        for token in [old.accessToken, old.refreshToken, new.accessToken, new.refreshToken] {
+            XCTAssertFalse(error.contains(token), line: line)
+        }
+    }
+}

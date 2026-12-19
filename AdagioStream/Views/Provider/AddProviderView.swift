@@ -589,9 +589,8 @@ struct AddProviderView: View {
         }
     }
 
-    /// Runs the OpenID flow, seeds the returned tokens into the Keychain, then
-    /// creates a token-only ABS provider (empty username/password). The provider
-    /// validation reuses the seeded tokens (no password login).
+    /// Runs the OpenID flow, then saves a token-only ABS provider (empty
+    /// username/password) with the returned tokens (no password login).
     private func signInWithSSO() {
         guard let host = absSSOHost, !name.isEmpty else { return }
         error = nil
@@ -600,8 +599,7 @@ struct AddProviderView: View {
             do {
                 let tokens = try await oidcSession.signIn(host: host)
                 // Cancelled while the OAuth session was up (e.g. sheet dismissed
-                // mid-flow) — bail before seeding tokens or adding the provider so
-                // cancellation doesn't leave a half-added provider behind.
+                // mid-flow) — nothing to save.
                 guard !Task.isCancelled else {
                     await MainActor.run { isSigningIn = false }
                     return
@@ -612,33 +610,9 @@ struct AddProviderView: View {
                     type: .audiobookshelf(host: host, username: "", password: ""),
                     stripStreamIDs: false
                 )
-                // Seed BEFORE saving so its validation uses these tokens.
-                let auth = AudiobookshelfAuth(
-                    host: host, username: "", password: "",
-                    providerID: provider.id.uuidString
-                )
-                // beads_mobilemusic-uxb kickback finding 2: re-check right
-                // before the Keychain write — cancellation can land in the gap
-                // between the guard above and here.
-                guard !Task.isCancelled else {
-                    await MainActor.run { isSigningIn = false }
-                    return
-                }
-                await auth.seedTokens(tokens)
-                await providerManager.saveNewProvider(provider)
-
-                // If cancellation landed during addProvider, its own
-                // isCancelled guard skips the mutation and the provider never
-                // reaches providerManager.providers — but the tokens seeded
-                // above are now orphaned in the Keychain under provider.id.
-                // Clean them up rather than leaving a credential-less token
-                // pair behind for an account that was never added.
-                let wasAdded = providerManager.providers.contains { $0.id == provider.id }
-                if Task.isCancelled && !wasAdded {
-                    await auth.discardSeededTokens()
-                    await MainActor.run { isSigningIn = false }
-                    return
-                }
+                // ProviderManager checks the account with these tokens and stores them
+                // only if it saves it, so a rejected or cancelled try changes nothing.
+                await providerManager.saveNewProvider(provider, ssoTokens: tokens)
 
                 await MainActor.run {
                     isSigningIn = false

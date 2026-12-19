@@ -105,6 +105,8 @@ public final class ProviderManager: ObservableObject {
     /// Production code leaves this nil; ProviderManager then uses NavidromeAPI directly.
     /// Tests set this to a closure that throws on failure or returns on success.
     var subsonicPingValidator: ((URL, String, String) async throws -> Void)?
+    /// Test seam: makes the Audiobookshelf sign-in for an account, so tests use no network or Keychain.
+    var audiobookshelfAuthMaker: ((Provider) -> AudiobookshelfAuth)?
     /// Test seam for holding a full provider rebuild at a deterministic point.
     var providerChannelLoader: (@MainActor (Provider) async throws -> [Channel])?
     /// Test seam for observing the exact candidates and selection sent to SXM.
@@ -225,7 +227,8 @@ public final class ProviderManager: ObservableObject {
     ///
     /// `context` is only used to prefix debug log lines (`"addProvider"` /
     /// `"updateProvider"`) — shared by both call sites (beads_mobilemusic-t96.9).
-    private func validateProvider(_ provider: Provider, context: String) async -> Bool {
+    /// `auth` is the Audiobookshelf sign-in to check with, from `auth(toCheck:ssoTokens:)`.
+    private func validateProvider(_ provider: Provider, auth: AudiobookshelfAuth?, context: String) async -> Bool {
         if case .subsonic(let host, let username, let password) = provider.type {
             // Subsonic: validate connectivity + auth via ping.view.
             // 0 channels is NOT an error for Subsonic (library loading is E2).
@@ -252,22 +255,17 @@ public final class ProviderManager: ObservableObject {
                 )
                 return false
             }
-        } else if case .audiobookshelf(let host, let username, let password) = provider.type {
+        } else if let auth {
             // Audiobookshelf: validate connectivity + auth by logging in and
             // listing libraries. 0 books is NOT an error (library loading is a
             // later epic), mirroring the Subsonic ping approach.
             do {
-                let auth = AudiobookshelfAuth(
-                    host: host, username: username, password: password,
-                    providerID: provider.id.uuidString
-                )
-                // OIDC/SSO providers have no password — their tokens are already
-                // seeded in the Keychain by the sign-in flow. Skip login() and
-                // validate directly; authorizedData uses the seeded tokens.
+                // OIDC/SSO providers have no password — `auth` already holds their
+                // tokens. Skip login() and validate directly.
                 if !provider.type.isAudiobookshelfOIDC {
                     _ = try await auth.login()
                 }
-                let api = AudiobookshelfAPI(host: host, auth: auth)
+                let api = AudiobookshelfAPI(host: auth.host, auth: auth)
                 _ = try await api.bookLibraries()
                 DebugLogger.shared.log(
                     "\(context)[\(provider.name)]: Audiobookshelf login + libraries OK",
@@ -305,12 +303,32 @@ public final class ProviderManager: ObservableObject {
         return true
     }
 
-    public func addProvider(_ provider: Provider, enableAllGroups: Bool = false) async {
+    /// The sign-in that checks an Audiobookshelf account before it is saved; nil for other
+    /// types. Its tokens are stored only once the check passed, because until then the stored
+    /// ones belong to the account being replaced, or to none.
+    private func auth(toCheck provider: Provider, ssoTokens: AudiobookshelfAuth.Tokens?) async -> AudiobookshelfAuth? {
+        guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
+        let auth = audiobookshelfAuthMaker?(provider) ?? AudiobookshelfAuth(
+            host: host, username: username, password: password,
+            providerID: provider.id.uuidString
+        )
+        // An SSO account saved without a new sign-in keeps using its stored tokens.
+        if ssoTokens != nil || !provider.type.isAudiobookshelfOIDC {
+            await auth.startUnsaved(with: ssoTokens)
+        }
+        return auth
+    }
+
+    /// `ssoTokens` come from an Audiobookshelf SSO sign-in.
+    public func addProvider(
+        _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
+    ) async {
         // Pre-validate the candidate provider before touching the persisted
         // provider list.
         error = nil
 
-        guard await validateProvider(provider, context: "addProvider") else { return }
+        let auth = await self.auth(toCheck: provider, ssoTokens: ssoTokens)
+        guard await validateProvider(provider, auth: auth, context: "addProvider") else { return }
 
         // beads_mobilemusic-uxb.1: re-check right before the mutation, not just
         // at the awaits inside validateProvider — validation can finish and
@@ -318,6 +336,7 @@ public final class ProviderManager: ObservableObject {
         // AddProviderView's Cancel/dismiss) must never see a half-added provider.
         guard !Task.isCancelled else { return }
 
+        await auth?.storeTokens()
         await retryUnreadableEnabledGroups()
         // Favorites don't count here: they outlive the account they came from.
         let hadAccountGroups = !providerRawChannels.isEmpty
@@ -364,13 +383,15 @@ public final class ProviderManager: ObservableObject {
     /// shows an error (an account that doesn't load), so saving again
     /// updates it instead of adding it twice. The form keeps one ID for all its tries.
     /// `enableAllGroups` is for first-run setup; same rule as Android's `SetupViewModel`.
-    func saveNewProvider(_ provider: Provider, enableAllGroups: Bool = false) async {
+    func saveNewProvider(
+        _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
+    ) async {
         guard let stored = providers.first(where: { $0.id == provider.id }) else {
-            return await addProvider(provider, enableAllGroups: enableAllGroups)
+            return await addProvider(provider, enableAllGroups: enableAllGroups, ssoTokens: ssoTokens)
         }
         var updated = provider
         updated.isEnabled = stored.isEnabled
-        await updateProvider(updated)
+        await updateProvider(updated, ssoTokens: ssoTokens)
         // In setup, another address or login starts with every group on, like the first save.
         let saved = providers.first { $0.id == provider.id }
         if enableAllGroups, stored.type != provider.type, saved?.type == provider.type {
@@ -392,7 +413,7 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
-    public func updateProvider(_ provider: Provider) async {
+    public func updateProvider(_ provider: Provider, ssoTokens: AudiobookshelfAuth.Tokens? = nil) async {
         guard let index = providers.firstIndex(where: { $0.id == provider.id }) else {
             return
         }
@@ -402,13 +423,15 @@ public final class ProviderManager: ObservableObject {
         // in providers / on disk.
         error = nil
 
-        guard await validateProvider(provider, context: "updateProvider") else { return }
+        let auth = await self.auth(toCheck: provider, ssoTokens: ssoTokens)
+        guard await validateProvider(provider, auth: auth, context: "updateProvider") else { return }
 
         error = nil
 
         // beads_mobilemusic-uxb.1: same cancellation re-check as addProvider.
         guard !Task.isCancelled else { return }
 
+        await auth?.storeTokens()
         // Changed details mean a different guide: drop the old one, keep it otherwise.
         if providers[index].type != provider.type { removeEPG(for: provider.id) }
         providers[index] = provider

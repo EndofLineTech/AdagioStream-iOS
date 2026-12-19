@@ -123,6 +123,8 @@ public actor AudiobookshelfAuth {
     private let tokenStoreKey: String
 
     private var tokens: Tokens?
+    /// True while an account is checked before it is saved: tokens stay in memory.
+    private var isUnsaved = false
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -263,22 +265,20 @@ public actor AudiobookshelfAuth {
         return tokens?.accessToken
     }
 
-    /// Seeds a token pair obtained out-of-band (the OpenID/SSO flow) into the
-    /// same Keychain storage a password login uses. After this, refresh/rotation
-    /// and 401-retry work identically — an OIDC provider never calls `login()`
-    /// (it has no password). See `AudiobookshelfOIDC`.
-    public func seedTokens(_ pair: Tokens) {
-        persist(pair)
+    /// Call first when checking an account that isn't saved yet. The stored tokens may belong
+    /// to the account it replaces, so nothing is written or cleared until `storeTokens()`.
+    /// `pair` comes from an SSO sign-in; a password account passes nil and logs in.
+    public func startUnsaved(with pair: Tokens?) {
+        isUnsaved = true
+        tokens = pair
     }
 
-    /// Removes this provider's tokens from the Keychain without a network
-    /// round-trip. Used when an OIDC sign-in's tokens were seeded but the
-    /// provider was never actually added (e.g. the add was cancelled mid-flow)
-    /// — otherwise the orphaned token pair sits under `providerID` indefinitely
-    /// (beads_mobilemusic-uxb kickback finding 2). Mirrors `forgetTokens()`'s
-    /// storage layout exactly; there is no separate deletion path to keep in sync.
-    public func discardSeededTokens() {
-        forgetTokens()
+    /// The account passed its check and is being saved: store its tokens. From here on,
+    /// refresh and 401-retry work the same for SSO and password accounts.
+    public func storeTokens() {
+        guard isUnsaved else { return }
+        isUnsaved = false
+        if let tokens { persist(tokens) }
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -344,12 +344,12 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        saveTokens(pair, tokenStoreKey)
+        if !isUnsaved { saveTokens(pair, tokenStoreKey) }
     }
 
     private func forgetTokens() {
         tokens = nil
-        clearTokens(tokenStoreKey)
+        if !isUnsaved { clearTokens(tokenStoreKey) }
     }
 
     // MARK: - Networking helper
