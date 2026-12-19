@@ -181,6 +181,51 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertTrue(manager.isGroupEnabled("A1"))
     }
 
+    /// A is on screen, then fails during the reload that adding B starts.
+    func testAddingAnAccountWhileAnotherFailsKeepsItsGroupsShown() async throws {
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        let loadAll = manager.providerChannelLoader
+        manager.providerChannelLoader = { provider in
+            guard provider.name == "B" else { throw Offline() }
+            return [Self.makeChannel("B1")]
+        }
+        await manager.addProvider(added)
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1"])
+
+        manager.providerChannelLoader = loadAll
+        await manager.loadChannels()
+        XCTAssertTrue(manager.isGroupEnabled("A1"))
+        XCTAssertFalse(manager.isGroupEnabled("B1"))
+    }
+
+    /// Favourites outlive their account, but they are not groups the user still has.
+    func testReplacingTheOnlyAccountShowsTheNewGroups() async throws {
+        let manager = makeManager(["A": ["Sports"], "B": ["B1", "B2"]])
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.toggleGroupFavorite("Sports")
+        await manager.deleteProvider(manager.providers[0])
+        await manager.addProvider(added)
+        XCTAssertTrue(manager.isGroupEnabled("B1"))
+        XCTAssertNil(manager.enabledGroups)
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, [])
+    }
+
+    /// A has not loaded since launch; only a custom playlist is on screen.
+    func testAddingAnAccountWithOnlyCustomGroupsLoadedHidesNothing() async throws {
+        let stored = [Self.makePlaylist(["Mine"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager(["B": ["B1"]], failing: ["A"], playlists: playlists)
+        let added = manager.providers.removeLast()
+        await manager.loadChannels()
+        await manager.addProvider(added)
+        XCTAssertNil(manager.enabledGroups)
+    }
+
     func testAddingAnAccountAfterDisableAllKeepsEverythingHidden() async throws {
         let manager = makeManager(["A": ["A1"], "B": ["B1"]])
         let added = manager.providers.removeLast()

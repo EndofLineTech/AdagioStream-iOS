@@ -325,6 +325,8 @@ public final class ProviderManager: ObservableObject {
         guard !Task.isCancelled else { return }
 
         await retryUnreadableEnabledGroups()
+        // Favorites don't count here: they outlive the account they came from.
+        let hadAccountGroups = !providerRawChannels.isEmpty
         // Includes groups of accounts that aren't loaded, which must not count as new.
         let knownGroups = Set(rawChannels.map(\.group))
             .union(savedEnabledGroups ?? [])
@@ -339,17 +341,21 @@ public final class ProviderManager: ObservableObject {
         let newGroups = ownGroups.subtracting(knownGroups)
 
         if !newGroups.isEmpty {
-            if enableAllGroups || (savedEnabledGroups == nil && knownGroups.isEmpty) {
-                // First-time setup, or no groups before this account (as on Android):
+            if enableAllGroups || (savedEnabledGroups == nil && !hadAccountGroups) {
+                // First-time setup, or no account's groups before this one (as on Android):
                 // hiding the new ones would hide everything. Keep all groups enabled.
                 savedEnabledGroups = nil
                 await saveEnabledGroups()
                 applyGroupFilter()
             } else {
-                // Was "all enabled" (nil) — switch to explicit set excluding new groups
-                savedEnabledGroups = (savedEnabledGroups ?? allKnownGroups).subtracting(newGroups)
-                await saveEnabledGroups()
-                applyGroupFilter()
+                // Was "all enabled" (nil) — switch to explicit set excluding new groups.
+                // An explicit set doesn't hold them, so it already hides them. knownGroups
+                // keeps the groups of an account that failed during the reload above.
+                if savedEnabledGroups == nil {
+                    savedEnabledGroups = allKnownGroups.union(knownGroups).subtracting(newGroups)
+                    await saveEnabledGroups()
+                    applyGroupFilter()
+                }
 
                 newProviderInfo = NewProviderInfo(
                     providerName: provider.name,
@@ -1155,7 +1161,7 @@ public final class ProviderManager: ObservableObject {
             // First disable: transition from nil (all enabled) to explicit set minus this group
             savedEnabledGroups = allKnownGroups.subtracting([group])
         }
-        await saveEnabledGroups()
+        await saveEnabledGroups(userHidGroups: !enable)
         applyGroupFilter()
     }
 
@@ -1163,7 +1169,7 @@ public final class ProviderManager: ObservableObject {
         await retryUnreadableEnabledGroups()
         enabledGroupsFileUnreadable = false
         savedEnabledGroups = enabled ? nil : []
-        await saveEnabledGroups()
+        await saveEnabledGroups(userHidGroups: !enabled)
         applyGroupFilter()
     }
 
@@ -1254,8 +1260,11 @@ public final class ProviderManager: ObservableObject {
         if !enabledGroupsFileUnreadable { savedEnabledGroups = loaded }
     }
 
-    private func saveEnabledGroups() async {
+    /// Only the user can hide every group (Disable All, or hiding the last one). Any
+    /// other save of an empty set is skipped, so it can't store the marker.
+    private func saveEnabledGroups(userHidGroups: Bool = false) async {
         guard !enabledGroupsFileUnreadable else { return }
+        if savedEnabledGroups?.isEmpty == true, !userHidGroups { return }
         newCustomGroups = []
         do {
             if let enabled = savedEnabledGroups {
