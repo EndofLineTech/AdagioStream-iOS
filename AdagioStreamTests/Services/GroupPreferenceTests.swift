@@ -228,6 +228,42 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertNil(State.resolve(channelCount: 1, groupCount: 2, providerCount: 1, loadFailed: true))
     }
 
+    // MARK: - First-run setup saved twice (beads_mobilemusic-m4bn)
+
+    func testSavingSetupAgainUpdatesTheAccountAndKeepsGroupChoices() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        let account = manager.providers.removeLast()
+        let first = await manager.saveSetupProvider(name: "A", type: account.type, addedID: nil)
+        await manager.toggleGroupEnabled("A2")
+
+        let second = await manager.saveSetupProvider(name: "A", type: account.type, addedID: first)
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(manager.providers.count, 1)
+        XCTAssertFalse(manager.isGroupEnabled("A2"))
+    }
+
+    func testSavingSetupAgainWithANewAddressShowsEveryGroup() async throws {
+        let manager = makeManager(["A": ["A1", "A2"]])
+        let account = manager.providers.removeLast()
+        let first = await manager.saveSetupProvider(name: "A", type: account.type, addedID: nil)
+        await manager.toggleGroupEnabled("A2")
+
+        let other = makeProvider("Other").type
+        _ = await manager.saveSetupProvider(name: "A", type: other, addedID: first)
+        XCTAssertEqual(manager.providers.map(\.type), [other])
+        XCTAssertTrue(manager.isGroupEnabled("A2"))
+    }
+
+    /// The first try was rejected, so nothing was saved and the next one adds.
+    func testSavingSetupAfterARejectedTryAdds() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let account = manager.providers.removeLast()
+        let first = await manager.saveSetupProvider(name: "Nope", type: account.type, addedID: nil)
+        XCTAssertTrue(manager.providers.isEmpty)
+        _ = await manager.saveSetupProvider(name: "A", type: account.type, addedID: first)
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
+    }
+
     // MARK: - Unreadable file
 
     private func enabledFileURL() async -> URL {

@@ -360,6 +360,25 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// Saves the account entered in first-run setup and returns its ID. `addedID` is what
+    /// the previous save in this setup returned: if that account was stored, it is updated
+    /// instead of added again. Same rule as Android's `SetupViewModel`.
+    func saveSetupProvider(name: String, type: Provider.ProviderType, addedID: UUID?) async -> UUID {
+        guard let existing = providers.first(where: { $0.id == addedID }) else {
+            let provider = Provider(name: name, type: type)
+            await addProvider(provider, enableAllGroups: true)
+            return provider.id
+        }
+        var provider = existing
+        provider.name = name
+        provider.type = type
+        await updateProvider(provider)
+        // Another address or login starts with every group on, like the first save.
+        let saved = providers.first { $0.id == existing.id }
+        if existing.type != type, saved?.type == type { await setAllGroupsEnabled(true) }
+        return existing.id
+    }
+
     public func deleteProvider(_ provider: Provider) async {
         providers.removeAll { $0.id == provider.id }
         removeEPG(for: provider.id)
