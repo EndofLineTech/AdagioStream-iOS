@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import AdagioStream
 
@@ -29,8 +30,12 @@ final class XtreamShortEPGTests: XCTestCase {
         try! JSONSerialization.data(withJSONObject: ["epg_listings": listings])
     }
 
-    private func parse(_ data: Data) -> [EPGEntry] {
-        XtreamCodesAPI.parseShortEPG(data, epgKey: "ch")
+    /// Decoding tests use fixed times around 1_800_000_000; anything that goes
+    /// through the real clock uses offsets from `t0` so it can't expire.
+    private let t0 = Date().timeIntervalSince1970.rounded()
+
+    private func parse(_ data: Data, now: TimeInterval = 1_800_000_000) -> [EPGEntry] {
+        XtreamCodesAPI.parseShortEPG(data, epgKey: "ch", now: Date(timeIntervalSince1970: now))
     }
 
     // MARK: - Decoding
@@ -84,7 +89,7 @@ final class XtreamShortEPGTests: XCTestCase {
             listing(title: b64("negative"), start: -5, end: 100),
             listing(title: b64("millis"), start: 1_800_000_000_000, end: 1_800_003_600_000),
             listing(title: b64("text junk"), start: "soon", end: "later"),
-            listing(title: b64("two days"), start: 1_800_000_000, end: 1_800_000_000 + 3 * 86_400),
+            listing(title: b64("three days"), start: 1_800_000_060, end: 1_800_000_060 + 3 * 86_400),
             listing(title: b64("   ")),
             listing(title: b64("kept")),
         ]))
@@ -108,6 +113,24 @@ final class XtreamShortEPGTests: XCTestCase {
         XCTAssertEqual(entries.map(\.start), entries.map(\.start).sorted())
     }
 
+    func testEndedAndDuplicateProgrammesAreDroppedBeforeTheCap() {
+        let ended = (0..<150).map { listing(title: b64("old\($0)"), start: 1_800_000_000 - 60 * ($0 + 1), end: 1_800_000_000 - 60 * $0) }
+        let repeated = Array(repeating: listing(title: b64("now")), count: 150)
+        // Newest first, so capping before sorting would lose the earliest ones.
+        let next = (1...150).reversed().map { listing(title: b64("P\($0)"), start: 1_800_000_000 + $0 * 3_600, end: 1_800_003_600 + $0 * 3_600) }
+        let entries = parse(json(ended + repeated + next))
+        XCTAssertEqual(entries.map(\.title), ["now"] + (1..<XtreamCodesAPI.maxShortEPGEntries).map { "P\($0)" })
+    }
+
+    func testProgrammeOver48HoursIsKeptOnlyWhileOnNow() {
+        let day = 86_400
+        let entries = parse(json([
+            listing(title: b64("on now"), start: 1_800_000_000 - day, end: 1_800_000_000 + 3 * day),
+            listing(title: b64("later"), start: 1_800_000_000 + day, end: 1_800_000_000 + 5 * day),
+        ]))
+        XCTAssertEqual(entries.map(\.title), ["on now"])
+    }
+
     func testOverlongTitleIsTruncated() {
         let entries = parse(json([listing(title: b64(String(repeating: "x", count: 5_000)))]))
         XCTAssertEqual(entries.first?.title.count, XtreamCodesAPI.maxShortEPGTitleLength)
@@ -123,7 +146,7 @@ final class XtreamShortEPGTests: XCTestCase {
     }
 
     func testRequestIsOneShortGuideCallWithNoLimit() async throws {
-        MockURLProtocolHandler.responseQueue = [.init(data: json([listing(title: b64("Now"))]))]
+        MockURLProtocolHandler.responseQueue = [.init(data: json([listing(title: b64("Now"), start: t0 - 60, end: t0 + 3_600)]))]
         let entries = try await api().getShortEPG(streamID: 42, epgKey: "ch")
         XCTAssertEqual(entries.map(\.title), ["Now"])
         XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1)
@@ -149,18 +172,54 @@ final class XtreamShortEPGTests: XCTestCase {
         do { _ = try await api().getShortEPG(streamID: 1, epgKey: "ch"); XCTFail("expected throw") } catch {}
     }
 
-    func testErrorDescriptionNeverContainsCredentials() async {
-        MockURLProtocolHandler.stubbedError = URLError(.notConnectedToInternet)
+    /// What URLSession really throws: the failing URL, credentials included, in `userInfo`.
+    private func credentialedError() -> URLError {
+        let url = URL(string: "http://example.com:8080/player_api.php?username=s3cretuser&password=s3cretpass")!
+        return URLError(.notConnectedToInternet, userInfo: [
+            NSURLErrorFailingURLErrorKey: url, NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+        ])
+    }
+
+    func testThrownErrorNeverCarriesTheRequestURL() async {
+        XCTAssertTrue("\(credentialedError() as NSError)".contains("s3cretpass"), "fixture must carry the credentials")
+        MockURLProtocolHandler.stubbedError = credentialedError()
         do { _ = try await api().getShortEPG(streamID: 1, epgKey: "ch"); XCTFail("expected throw") } catch {
-            XCTAssertFalse("\(error)".contains("p&ss"))
-            XCTAssertFalse(error.localizedDescription.contains("p&ss"))
+            var dumped = ""
+            dump(error, to: &dumped)
+            let all = "\(error) \(error.localizedDescription) \(error as NSError) \((error as NSError).userInfo) \(dumped)"
+            for secret in ["s3cret", "example.com", "p&ss", "p%26ss", "us%20er"] { XCTAssertFalse(all.contains(secret), secret) }
         }
+    }
+
+    @MainActor
+    func testFailureLogHoldsNoCredentialsOrServer() async throws {
+        let log = DebugLogger.shared
+        let wasEnabled = log.isEnabled
+        log.isEnabled = true
+        defer { log.isEnabled = wasEnabled }
+        func logged() throws -> String {
+            _ = log.isEnabled   // the writer is a serial queue; this waits for it
+            return try String(contentsOf: log.logFileURL, encoding: .utf8)
+        }
+        log.log("short guide test marker", category: .providers)
+        let before = try logged().components(separatedBy: "short guide unavailable").count
+
+        MockURLProtocolHandler.stubbedError = credentialedError()
+        let (loader, m) = loaderFixture()
+        await loader.load(channel(a))
+
+        let text = try logged()
+        XCTAssertEqual(text.components(separatedBy: "short guide unavailable").count, before + 1)
+        let line = text.components(separatedBy: "\n").last { $0.contains("short guide unavailable") } ?? ""
+        for secret in ["s3cret", "example.com", "http", "username", "password"] { XCTAssertFalse(line.contains(secret), secret) }
+        XCTAssertNil(m.error)
+        XCTAssertTrue(m.epgData.isEmpty)
     }
 
     // MARK: - Merge by overlap (Q1 default)
 
     private func e(_ title: String, _ start: TimeInterval, _ end: TimeInterval) -> EPGEntry {
-        EPGEntry(channelID: "ch", title: title, start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: end))
+        EPGEntry(channelID: "ch", title: title, start: Date(timeIntervalSince1970: t0 + start), end: Date(timeIntervalSince1970: t0 + end))
     }
 
     func testMergeKeepsUntouchedAndShortWinsOverlaps() {
@@ -275,12 +334,103 @@ final class XtreamShortEPGTests: XCTestCase {
         XCTAssertTrue(m.epgData.isEmpty)
     }
 
-    // MARK: - Key for channels without a guide id
+    // MARK: - Shared entries: full guides decide the owner
 
-    func testEmptyEPGChannelIDFallsBackToStreamID() {
-        let c = channel(a, epg: "")
-        XCTAssertEqual(c.epgKey, "1")
-        XCTAssertEqual(c.scopedEPGKey, "\(a.uuidString):1")
+    private let c = UUID()
+
+    /// A and B are Xtream accounts in either order; C is an M3U account with no guide.
+    @MainActor
+    private func threeAccounts(_ first: UUID, _ second: UUID) -> (ProviderManager, (UUID) -> [String]?) {
+        let m = ProviderManager(automaticallyLoad: false)
+        m.providers = [xt(first), xt(second), Provider(id: c, name: "M", type: .m3u(url: URL(string: "http://h/l.m3u")!, epgURL: nil))]
+        return (m, { id in m.epgData.entries(for: self.channel(id))?.map(\.title) })
+    }
+
+    @MainActor
+    func testShortGuideNeverReplacesAnotherAccountsFullDayInEitherOrder() {
+        for order in [[a, b], [b, a]] {
+            let (m, titles) = threeAccounts(order[0], order[1])
+            let accountA = m.providers.first { $0.id == a }!, accountB = m.providers.first { $0.id == b }!
+            m.setEPG(["ch": [e("B1", -50, 100), e("B2", 100, 200), e("B3", 200, 300)]], for: accountB)
+            m.setShortEPG([e("A1", -50, 100)], epgKey: "ch", for: accountA)
+            XCTAssertEqual(titles(a), ["A1", "B2", "B3"])
+            XCTAssertEqual(titles(b), ["B1", "B2", "B3"])
+            XCTAssertEqual(titles(c), ["B1", "B2", "B3"])
+            // the owner's own short guide does update the shared entry
+            m.setShortEPG([e("B2 short", 100, 200)], epgKey: "ch", for: accountB)
+            XCTAssertEqual(titles(c), ["B1", "B2 short", "B3"])
+            XCTAssertEqual(titles(a), ["A1", "B2 short", "B3"])
+        }
+    }
+
+    @MainActor
+    func testShortGuideCreatesSharedEntryOnlyUntilAFullGuideArrives() {
+        for order in [[a, b], [b, a]] {
+            let (m, titles) = threeAccounts(order[0], order[1])
+            let accountA = m.providers.first { $0.id == a }!, accountB = m.providers.first { $0.id == b }!
+            m.setShortEPG([e("A1", -50, 100)], epgKey: "ch", for: accountA)
+            XCTAssertEqual(titles(c), ["A1"])
+            XCTAssertEqual(titles(b), ["A1"])
+            m.setEPG(["ch": [e("B1", -50, 100), e("B2", 100, 200)]], for: accountB)
+            XCTAssertEqual(titles(c), ["B1", "B2"])
+            XCTAssertEqual(titles(a), ["A1", "B2"])
+        }
+    }
+
+    @MainActor
+    func testEndedShortProgrammesStopHidingOtherListings() {
+        for order in [[a, b], [b, a]] {
+            let (m, titles) = threeAccounts(order[0], order[1])
+            var now = Date(timeIntervalSince1970: t0)
+            m.epgNow = { now }
+            m.setEPG(["ch": [e("B1", -50, 100), e("B2", 100, 400)]], for: m.providers.first { $0.id == b }!)
+            // A2 overlaps the start of B2, then ends while B2 is still on.
+            m.setShortEPG([e("A1", -50, 100), e("A2", 100, 150)], epgKey: "ch", for: m.providers.first { $0.id == a }!)
+            XCTAssertEqual(titles(a), ["A1", "A2"])
+            now += 100
+            m.rebuildEPG()
+            XCTAssertEqual(titles(a), ["B1", "A2"])
+            now += 50
+            m.rebuildEPG()
+            XCTAssertEqual(titles(a), ["B1", "B2"])
+            XCTAssertNil(m.epgData["\(a.uuidString):ch"])
+            XCTAssertEqual(titles(c), ["B1", "B2"])
+        }
+    }
+
+    @MainActor
+    func testChannelFallsBackByItselfWhenShortProgrammesEnd() async throws {
+        let (m, titles) = threeAccounts(a, b)
+        m.setEPG(["ch": [e("B1", -50, 1_000)]], for: m.providers[1])
+        let soon = EPGEntry(channelID: "ch", title: "A1", start: Date() - 10, end: Date() + 1.5)
+        m.setShortEPG([soon], epgKey: "ch", for: m.providers[0])
+        m.setShortEPG([soon], epgKey: "only short", for: m.providers[0])
+        XCTAssertEqual(titles(a), ["A1"])
+        let deadline = Date() + 15
+        while titles(a) == ["A1"], Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(titles(a), ["B1"])
+        XCTAssertNil(m.epgData["only short"])
+    }
+
+    // MARK: - Channels without a guide id
+
+    @MainActor
+    func testMissingGuideIDUsesAPrivateStreamKey() {
+        for epg in [nil, ""] as [String?] {
+            let ch = channel(a, epg: epg)
+            XCTAssertEqual(ch.epgKey, "stream:1")
+            let (m, _) = threeAccounts(a, b)
+            // An unrelated guide whose id is the same number as the stream id.
+            m.setEPG(["1": [e("unrelated", 0, 100)]], for: m.providers[0])
+            XCTAssertNil(m.epgData.entries(for: ch))
+            XCTAssertNil(m.epgData.entries(for: channel(b, epg: epg)))
+
+            m.setShortEPG([e("mine", 0, 100)], epgKey: ch.epgKey, for: m.providers[0])
+            XCTAssertEqual(m.epgData.entries(for: ch)?.map(\.title), ["mine"])
+            XCTAssertNil(m.epgData[ch.epgKey], "never shared")
+            XCTAssertNil(m.epgData.entries(for: channel(b, epg: epg)))
+            XCTAssertNil(m.epgData.entries(for: channel(c, epg: epg)))
+        }
     }
 
     // MARK: - Loader
@@ -292,7 +442,7 @@ final class XtreamShortEPGTests: XCTestCase {
         return (ShortEPGLoader(providerManager: m, session: MockURLProtocolHandler.makeSession()), m)
     }
 
-    private var oneListing: Data { json([listing(title: b64("Live now"))]) }
+    private var oneListing: Data { json([listing(title: b64("Live now"), start: t0 - 60, end: t0 + 3_600)]) }
 
     @MainActor
     func testLoaderFetchesOnceForOwningXtreamAccountAndStores() async {
@@ -340,36 +490,103 @@ final class XtreamShortEPGTests: XCTestCase {
     @MainActor
     func testFailureLeavesExistingDataAndDoesNotThrow() async {
         let (loader, m) = loaderFixture()
-        m.setShortEPG([EPGEntry(channelID: "ch", title: "kept", start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 100))], epgKey: "ch", for: m.providers[0])
+        m.setShortEPG([e("kept", 0, 100)], epgKey: "ch", for: m.providers[0])
         MockURLProtocolHandler.responseQueue = [.init(data: Data(), statusCode: 503)]
         await loader.load(channel(a))
         XCTAssertEqual(m.epgData.entries(for: channel(a))?.map(\.title), ["kept"])
     }
 
+    /// Answers every request with one programme titled with its stream id, and
+    /// holds the answer for `held` until `gate` is signalled.
+    private func respondWithStreamIDs(holding held: String? = nil, started: XCTestExpectation? = nil, gate: DispatchSemaphore? = nil) {
+        let start = t0 - 60, end = t0 + 3_600
+        MockURLProtocolHandler.responder = { req in
+            let id = Self.streamID(req)
+            if id == held { started?.fulfill(); _ = gate?.wait(timeout: .now() + 10) }
+            return .init(data: try! JSONSerialization.data(withJSONObject: ["epg_listings": [
+                ["epg_id": "x", "title": Data("S\(id)".utf8).base64EncodedString(), "start_timestamp": start, "stop_timestamp": end],
+            ]]))
+        }
+    }
+
+    private static func streamID(_ req: URLRequest) -> String {
+        URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "stream_id" }!.value!
+    }
+
+    private func stream(_ id: String, _ provider: UUID? = nil) -> Channel {
+        Channel(id: id, name: "N", streamURL: URL(string: "http://h/\(id)")!, providerID: provider ?? a)
+    }
+
     @MainActor
-    func testTuningElsewhereCancelsAndIgnoresLateResult() async {
-        MockURLProtocolHandler.responseQueue = [.init(data: oneListing)]
+    func testResponseArrivingAfterTuningElsewhereIsNotApplied() async {
+        let started = expectation(description: "first request is in flight")
+        let gate = DispatchSemaphore(value: 0)
+        respondWithStreamIDs(holding: "1", started: started, gate: gate)
         let (loader, m) = loaderFixture()
-        loader.channelChanged(channel(a))
-        loader.channelChanged(nil)                       // stopped / tuned away before it landed
-        await loader.waitForPendingLoad()
-        XCTAssertTrue(m.epgData.isEmpty)
+        loader.channelChanged(stream("1"))
+        let first = loader.task
+        await fulfillment(of: [started], timeout: 5)
+        loader.channelChanged(stream("2"))
+        gate.signal()
+        await first?.value
+        await loader.task?.value
+        XCTAssertNil(m.epgData.entries(for: stream("1")))
+        XCTAssertEqual(m.epgData.entries(for: stream("2"))?.map(\.title), ["S2"])
+    }
+
+    @MainActor
+    func testOpeningAChannelsGuideDoesNotCancelThePlayingChannelsRequest() async {
+        let started = expectation(description: "playing channel's request is in flight")
+        let gate = DispatchSemaphore(value: 0)
+        respondWithStreamIDs(holding: "1", started: started, gate: gate)
+        let (loader, m) = loaderFixture()
+        loader.channelChanged(stream("1"))
+        await fulfillment(of: [started], timeout: 5)
+        async let guide: Void = loader.load(stream("2"))   // what EPGView does
+        gate.signal()
+        await guide
+        await loader.task?.value
+        XCTAssertEqual(m.epgData.entries(for: stream("1"))?.map(\.title), ["S1"])
+        XCTAssertEqual(m.epgData.entries(for: stream("2"))?.map(\.title), ["S2"])
+    }
+
+    @MainActor
+    func testStartMakesOneRequestPerChannelChange() async {
+        respondWithStreamIDs()
+        let m = manager()
+        let loader = ShortEPGLoader(providerManager: m, session: MockURLProtocolHandler.makeSession())
+        let current = PassthroughSubject<Channel?, Never>()
+        loader.start(observing: current.eraseToAnyPublisher())
+        loader.start(observing: current.eraseToAnyPublisher())   // a second start must not double up
+        func tune(_ channel: Channel?) async { current.send(channel); await loader.task?.value }
+
+        await tune(nil)
+        await tune(stream("1"))
+        var favourited = stream("1"); favourited.isFavorite = true
+        await tune(stream("1"))
+        await tune(favourited)
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.map(Self.streamID), ["1"], "retuning the same channel")
+        await tune(stream("2"))
+        await tune(stream("2", b))   // same stream id, other account
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.map(Self.streamID), ["1", "2", "2"])
+        await tune(nil)
+        await tune(stream("2", b))   // stopped, then played again
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 4)
+    }
+
+    @MainActor
+    func testDefaultSessionKeepsNothingOnDisk() {
+        let loader = ShortEPGLoader(providerManager: manager())
+        XCTAssertNil(loader.session.configuration.urlCache)
+        XCTAssertFalse(loader.session === URLSession.shared)
     }
 
     @MainActor
     func testOnlyLastChannelOfFastSurfingIsApplied() async {
-        MockURLProtocolHandler.responder = { req in
-            let id = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "stream_id" }!.value!
-            let t = Data(id.utf8).base64EncodedString()
-            return .init(data: try! JSONSerialization.data(withJSONObject: ["epg_listings": [
-                ["epg_id": "x", "title": t, "start_timestamp": 1_800_000_000, "stop_timestamp": 1_800_003_600],
-            ]]))
-        }
+        respondWithStreamIDs()
         let (loader, m) = loaderFixture()
-        for i in 1...5 {
-            loader.channelChanged(Channel(id: "\(i)", name: "N", streamURL: URL(string: "http://h/\(i)")!, providerID: a))
-        }
-        await loader.waitForPendingLoad()
-        XCTAssertEqual(m.epgData.keys.filter { $0.hasPrefix(a.uuidString) }.sorted(), ["\(a.uuidString):5"])
+        for i in 1...5 { loader.channelChanged(stream("\(i)")) }
+        await loader.task?.value
+        XCTAssertEqual(Array(m.epgData.keys), ["\(a.uuidString):stream:5"])
     }
 }

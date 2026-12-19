@@ -4,25 +4,27 @@ import Foundation
 /// Fetches the short programme guide when an Xtream channel is tuned
 /// (beads_mobilemusic-xvzl). It watches `AudioPlayerService.currentChannel`
 /// from outside the player, so it also runs when only CarPlay is in use, and
-/// playback never waits on it: the request runs in its own task.
+/// playback never waits on it: the request runs in its own task. The per-channel
+/// guide calls `load` directly when it opens; that never touches `task`.
 @MainActor
 final class ShortEPGLoader {
     static let shared = ShortEPGLoader()
 
     private let providerManager: ProviderManager
-    private let session: URLSession?
-    private var task: Task<Void, Never>?
+    /// Ephemeral by default: the request URL holds credentials, so it must not reach the disk cache.
+    let session: URLSession
+    private(set) var task: Task<Void, Never>?
     private var subscription: AnyCancellable?
 
     init(providerManager: ProviderManager? = nil, session: URLSession? = nil) {
         self.providerManager = providerManager ?? .shared
-        self.session = session
+        self.session = session ?? ConnectionTester.makeSession()
     }
 
-    func start(observing player: AudioPlayerService? = nil) {
+    func start(observing channels: AnyPublisher<Channel?, Never>? = nil) {
         guard subscription == nil else { return }
-        subscription = (player ?? .shared).$currentChannel
-            .removeDuplicates { $0?.id == $1?.id }
+        subscription = (channels ?? AudioPlayerService.shared.$currentChannel.eraseToAnyPublisher())
+            .removeDuplicates { $0?.id == $1?.id && $0?.providerID == $1?.providerID }
             .sink { [weak self] channel in self?.channelChanged(channel) }
     }
 
@@ -34,8 +36,6 @@ final class ShortEPGLoader {
         guard let channel else { return }
         task = Task { [weak self] in await self?.load(channel) }
     }
-
-    func waitForPendingLoad() async { await task?.value }
 
     /// Uses only the account that owns the channel, matched by account ID.
     /// Failures are silent: existing guide data stays and nothing is shown.
@@ -50,12 +50,9 @@ final class ShortEPGLoader {
             let entries = try await api.getShortEPG(streamID: streamID, epgKey: channel.epgKey)
             guard !Task.isCancelled else { return }
             providerManager.setShortEPG(entries, epgKey: channel.epgKey, for: account)
-        } catch is CancellationError {
-        } catch {
-            // Never log `error`: URL errors carry the request URL, which holds the credentials.
-            if (error as? URLError)?.code != .cancelled {
-                DebugLogger.shared.log("XC short guide unavailable (\(type(of: error)))", category: .providers)
-            }
-        }
+        } catch let error as XtreamCodesAPI.ShortGuideError {
+            // Safe to log: this type never carries the request URL, which holds the credentials.
+            DebugLogger.shared.log("XC short guide unavailable (\(error))", category: .providers)
+        } catch {}   // cancelled
     }
 }

@@ -154,7 +154,8 @@ public struct XtreamCodesAPI {
     // MARK: - Short guide (beads_mobilemusic-xvzl)
 
     /// Failure cases carry no URL: the request holds the account's username and password.
-    public enum ShortGuideError: Error { case invalidURL, badStatus, tooLarge }
+    /// (`URLError`s do, so they are reduced to their code.)
+    public enum ShortGuideError: Error { case invalidURL, badStatus, tooLarge, network(code: Int) }
 
     static let maxShortEPGBytes = 1_000_000
     static let maxShortEPGEntries = 100
@@ -169,6 +170,17 @@ public struct XtreamCodesAPI {
             username: username, password: password, action: "get_short_epg",
             params: ["stream_id": String(streamID)]
         ) else { throw ShortGuideError.invalidURL }
+        do {
+            return Self.parseShortEPG(try await shortEPGData(from: url), epgKey: epgKey)
+        } catch let error as ShortGuideError {
+            throw error
+        } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw ShortGuideError.network(code: (error as NSError).code)
+        }
+    }
+
+    private func shortEPGData(from url: URL) async throws -> Data {
         let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 15))
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw ShortGuideError.badStatus
@@ -179,22 +191,26 @@ public struct XtreamCodesAPI {
             data.append(byte)
             if data.count > Self.maxShortEPGBytes { throw ShortGuideError.tooLarge }
         }
-        return Self.parseShortEPG(data, epgKey: epgKey)
+        return data
     }
 
     /// Lenient parse of untrusted server data: anything unusable is skipped, never thrown.
-    /// Timestamps are Unix seconds as text or numbers; entries are sorted by start.
-    static func parseShortEPG(_ data: Data, epgKey: String) -> [EPGEntry] {
+    /// Timestamps are Unix seconds as text or numbers. Ended programmes and repeats
+    /// (same start) are dropped, then the rest is sorted by start, then capped.
+    static func parseShortEPG(_ data: Data, epgKey: String, now: Date = Date()) -> [EPGEntry] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let listings = root["epg_listings"] as? [Any] else { return [] }
+        let now = now.timeIntervalSince1970
         var entries: [EPGEntry] = []
+        var starts = Set<TimeInterval>()
         for case let item as [String: Any] in listings {
             guard let start = unixSeconds(item["start_timestamp"]),
                   let end = unixSeconds(item["stop_timestamp"]),
-                  end > start, end - start <= maxProgrammeLength,
+                  end > start, end > now,
+                  end - start <= maxProgrammeLength || start <= now,
                   let rawTitle = item["title"] as? String else { continue }
             let title = String(decodeBase64Text(rawTitle).prefix(maxShortEPGTitleLength))
-            guard !title.isEmpty else { continue }
+            guard !title.isEmpty, starts.insert(start).inserted else { continue }
             let description = (item["description"] as? String)
                 .map { String(decodeBase64Text($0).prefix(maxShortEPGDescriptionLength)) }
             entries.append(EPGEntry(
@@ -202,9 +218,8 @@ public struct XtreamCodesAPI {
                 description: description?.isEmpty == false ? description : nil,
                 start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: end)
             ))
-            if entries.count == maxShortEPGEntries { break }
         }
-        return entries.sorted { $0.start < $1.start }
+        return Array(entries.sorted { $0.start < $1.start }.prefix(maxShortEPGEntries))
     }
 
     /// Unix seconds between 2000 and 2100; milliseconds or junk are rejected.

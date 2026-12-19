@@ -78,10 +78,14 @@ extension Channel {
         providerID.map { "\($0.uuidString):\(epgKey)" }
     }
 
-    /// Guide id: the panel's `epg_channel_id`, or the stream id when it is
+    static let streamEPGKeyPrefix = "stream:"
+
+    /// Guide id: the panel's `epg_channel_id`, or `stream:<id>` when it is
     /// missing or empty (Xtream panels often send "" for channels without a guide).
+    /// The prefix keeps a stream id from matching an unrelated guide with the same
+    /// number; these keys are private to the account and never shared.
     var epgKey: String {
-        epgChannelID.flatMap { $0.isEmpty ? nil : $0 } ?? id
+        epgChannelID.flatMap { $0.isEmpty ? nil : $0 } ?? Self.streamEPGKeyPrefix + id
     }
 }
 

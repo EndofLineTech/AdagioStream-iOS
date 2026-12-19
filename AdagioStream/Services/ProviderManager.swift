@@ -31,6 +31,10 @@ public final class ProviderManager: ObservableObject {
     /// `epgByProvider` so a full refresh (which replaces that) doesn't lose the
     /// short guide of a channel the full guide doesn't cover.
     private var shortEPGByProvider: [UUID: [String: [EPGEntry]]] = [:]
+    /// Fires when the next short-guide programme ends.
+    private var shortEPGExpiry: Task<Void, Never>?
+    /// Test seam: the clock that decides which short-guide programmes have ended.
+    var epgNow: () -> Date = { Date() }
     @Published public var isLoading = false
     @Published public var error: String?
     /// Channel-load-only error signal (beads_mobilemusic-uxf). `error` above is
@@ -489,8 +493,7 @@ public final class ProviderManager: ObservableObject {
 
     /// Stores a channel's short guide under its owning account, with the same
     /// "still enabled and unedited" check as `setEPG`. Empty results are ignored.
-    /// The shared bare-id entry follows from `mergedEPG`: only the account that
-    /// owns it (first in list order with programmes) changes it.
+    /// See `overlayShortGuides` for who may change the shared bare-id entry.
     func setShortEPG(_ entries: [EPGEntry], epgKey: String, for provider: Provider) {
         guard !entries.isEmpty,
               let current = providers.first(where: { $0.id == provider.id }),
@@ -505,6 +508,35 @@ public final class ProviderManager: ObservableObject {
     nonisolated static func mergeShortGuide(_ full: [EPGEntry], with short: [EPGEntry]) -> [EPGEntry] {
         let kept = full.filter { old in !short.contains { $0.start < old.end && old.start < $0.end } }
         return (kept + short).sorted { $0.start < $1.start }
+    }
+
+    /// The whole map: `mergedEPG` of the full guides, then short guides on top in two steps:
+    /// 1. Shared bare-id entries. Full guides decide the owner: the first account
+    ///    in `order` with a full guide for the id. Only the owner's short guide
+    ///    updates the entry. With no full guide anywhere, the first account in
+    ///    `order` with a short guide creates it. `stream:` keys are never shared.
+    /// 2. Each account's own key: its short guide merged over its own full guide,
+    ///    or over the shared entry when it has none.
+    nonisolated static func overlayShortGuides(
+        _ shorts: [UUID: [String: [EPGEntry]]],
+        on fullByProvider: [UUID: [String: [EPGEntry]]],
+        order: [UUID]
+    ) -> [String: [EPGEntry]] {
+        var merged = mergedEPG(fullByProvider, order: order)
+        for id in order {
+            for (epgID, short) in shorts[id] ?? [:] where !epgID.hasPrefix(Channel.streamEPGKeyPrefix) {
+                let owner = order.first { fullByProvider[$0]?[epgID]?.isEmpty == false }
+                guard owner == id || (owner == nil && merged[epgID] == nil) else { continue }
+                merged[epgID] = mergeShortGuide(merged[epgID] ?? [], with: short)
+            }
+        }
+        for id in order {
+            for (epgID, short) in shorts[id] ?? [:] {
+                let ownKey = "\(id.uuidString):\(epgID)"
+                merged[ownKey] = mergeShortGuide(merged[ownKey] ?? merged[epgID] ?? [], with: short)
+            }
+        }
+        return merged
     }
 
     func removeEPG(for providerID: UUID) {
@@ -524,14 +556,25 @@ public final class ProviderManager: ObservableObject {
         rebuildEPG()
     }
 
-    private func rebuildEPG() {
-        var byProvider = epgByProvider
-        for (id, shorts) in shortEPGByProvider {
-            var guide = byProvider[id] ?? [:]
-            for (epgID, short) in shorts { guide[epgID] = Self.mergeShortGuide(guide[epgID] ?? [], with: short) }
-            byProvider[id] = guide
+    /// Drops ended short-guide programmes first, so they never hide another
+    /// listing, then runs again when the next one ends: a channel whose short
+    /// guide is over falls back to the other listings without a retune.
+    func rebuildEPG() {
+        let now = epgNow()
+        shortEPGByProvider = shortEPGByProvider.mapValues { guide in
+            guide.mapValues { $0.filter { $0.end > now } }.filter { !$0.value.isEmpty }
         }
-        epgData = Self.mergedEPG(byProvider, order: providers.map(\.id))
+        epgData = Self.overlayShortGuides(shortEPGByProvider, on: epgByProvider, order: providers.map(\.id))
+
+        shortEPGExpiry?.cancel()
+        shortEPGExpiry = nil
+        guard let nextEnd = shortEPGByProvider.values.flatMap(\.values).joined().map(\.end).min() else { return }
+        let delay = max(nextEnd.timeIntervalSince(now), 1)
+        shortEPGExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.rebuildEPG()
+        }
     }
 
     // MARK: - Channel Loading
