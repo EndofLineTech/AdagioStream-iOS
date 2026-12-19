@@ -26,8 +26,29 @@ public struct DataExportService {
         DebugLogger.redactCredentials(url.absoluteString)
     }
 
+    /// An export without the user's data would look complete, so there is none.
+    private struct Unreadable: LocalizedError {
+        let errorDescription: String?
+    }
+
+    private static func stored<T: Decodable & Sendable>(
+        _ file: String, _ what: String, _ persistence: PersistenceService
+    ) async throws -> T? {
+        let value: T?
+        do {
+            value = try await persistence.stored(in: file)
+        } catch {
+            throw Unreadable(errorDescription: StoredDataProblem(error).message(for: what))
+        }
+        if await persistence.isDamaged(file) {
+            throw Unreadable(errorDescription: StoredDataProblem.undecodable.message(for: what))
+        }
+        return value
+    }
+
+    /// Throws, with a message for the user, when something stored can't be read.
     @MainActor
-    public static func exportAll(providerManager: ProviderManager, persistence: PersistenceService) async -> ExportedData {
+    public static func exportAll(providerManager: ProviderManager, persistence: PersistenceService) async throws -> ExportedData {
         let providers = providerManager.providers.map { provider -> ExportedProvider in
             switch provider.type {
             case .m3u(let url, _):
@@ -65,36 +86,27 @@ public struct DataExportService {
             }
         }
 
-        let favorites: [String] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.favorites, default: []
-        )
-        let savedSongs: [SavedSong] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.savedSongs, default: []
-        )
-        let customPlaylists: [CustomPlaylist] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.customPlaylists, default: []
-        )
-        let favoriteGroups: [String] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.favoriteGroups, default: []
-        )
-        let enabledGroups: Set<String>? = try? await persistence.load(
-            from: Constants.StorageKeys.enabledGroups
-        )
-        let settings: AppSettings = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.settings, default: .default
-        )
+        if let problem = providerManager.accountsProblem {
+            throw Unreadable(errorDescription: problem.message(for: "saved accounts"))
+        }
+        let favorites: [String]? = try await stored(Constants.StorageKeys.favorites, "favorites", persistence)
+        let savedSongs: [SavedSong]? = try await stored(Constants.StorageKeys.savedSongs, "loved songs", persistence)
+        let customPlaylists: [CustomPlaylist]? = try await stored(Constants.StorageKeys.customPlaylists, "playlists", persistence)
+        let favoriteGroups: [String]? = try await stored(Constants.StorageKeys.favoriteGroups, "favorite groups", persistence)
+        let enabledGroups: [String]? = try await stored(Constants.StorageKeys.enabledGroups, "hidden groups", persistence)
+        let settings: AppSettings? = try await stored(Constants.StorageKeys.settings, "settings", persistence)
 
         return ExportedData(
             exportDate: Date(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
             providers: providers,
-            favorites: favorites,
-            savedSongs: savedSongs,
-            customPlaylists: customPlaylists,
-            favoriteGroups: favoriteGroups,
+            favorites: favorites ?? [],
+            savedSongs: savedSongs ?? [],
+            customPlaylists: customPlaylists ?? [],
+            favoriteGroups: favoriteGroups ?? [],
             // Without ProviderManager's own entries, which are not group names.
             enabledGroups: enabledGroups.map { $0.filter { !$0.hasPrefix("\u{0}") } },
-            settings: settings
+            settings: settings ?? .default
         )
     }
 

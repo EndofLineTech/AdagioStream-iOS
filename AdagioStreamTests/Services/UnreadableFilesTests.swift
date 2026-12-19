@@ -421,6 +421,34 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertEqual(left.map(\.libraryItemId), ["new"])
     }
 
+    // MARK: - Export
+
+    func testAnExportFailsWhenSomethingStoredCannotBeRead() async throws {
+        let exported = [
+            (Keys.favorites, "favorites"), (Keys.savedSongs, "loved songs"), (Keys.customPlaylists, "playlists"),
+            (Keys.favoriteGroups, "favorite groups"), (Keys.enabledGroups, "hidden groups"), (Keys.settings, "settings")
+        ]
+        let manager = makeManager()
+        addTeardownBlock { await PersistenceService.shared.delete(Constants.StorageKeys.settings) }
+        for (file, what) in exported {
+            if file == Keys.settings {
+                try await persistence.save(AppSettings.default, to: file)
+            } else {
+                try await persistence.save([String](), to: file)
+            }
+            try await setReadable(false, file)
+            do {
+                _ = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+                XCTFail("exported without \(what)")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "Your \(what) " + locked)
+            }
+            try await setReadable(true, file)
+        }
+        let all = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        XCTAssertEqual(all.providers.map(\.name), ["A"])
+    }
+
     // MARK: - Helpers
 
     private func url(_ file: String) async -> URL {

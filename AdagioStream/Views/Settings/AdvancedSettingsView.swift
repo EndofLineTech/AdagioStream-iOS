@@ -9,6 +9,7 @@ struct AdvancedSettingsView: View {
     @State private var showExportSheet = false
     @State private var exportFileURL: URL?
     @State private var isExporting = false
+    @State private var exportError: String?
     @State private var showClearImageCacheAlert = false
     @State private var showDeleteWarning = false
     @State private var showDeleteConfirmation = false
@@ -57,15 +58,17 @@ struct AdvancedSettingsView: View {
                 Button {
                     isExporting = true
                     Task {
-                        let data = await DataExportService.exportAll(
-                            providerManager: providerManager,
-                            persistence: .shared
-                        )
-                        exportFileURL = try? DataExportService.writeExportFile(data)
-                        isExporting = false
-                        if exportFileURL != nil {
+                        do {
+                            let data = try await DataExportService.exportAll(
+                                providerManager: providerManager,
+                                persistence: .shared
+                            )
+                            exportFileURL = try DataExportService.writeExportFile(data)
                             showExportSheet = true
+                        } catch {
+                            exportError = error.localizedDescription
                         }
+                        isExporting = false
                     }
                 } label: {
                     HStack {
@@ -157,6 +160,7 @@ struct AdvancedSettingsView: View {
         } message: {
             Text("This is your last chance. All data will be permanently deleted and the app will reset to its initial state.")
         }
+        .messageAlert("Data Not Exported", $exportError)
         .sheet(isPresented: $showExportSheet, onDismiss: {
             if let url = exportFileURL {
                 try? FileManager.default.removeItem(at: url)
