@@ -27,6 +27,8 @@ import os.log
 /// - Fallback: read the data, attempt an add of a new synchronizable item,
 ///   and only on successful add delete the legacy item. This ordering means
 ///   any failure leaves the legacy item readable.
+/// - Another device may have synced its item first: this device's accounts are
+///   then added to it. A synchronizable item is never deleted.
 /// - Real-device verification (whether `SecItemUpdate` actually propagates
 ///   the access-class transition to iCloud) is gated on bead 9nl.3 — a PO
 ///   action.
@@ -64,19 +66,24 @@ public enum KeychainSyncMigrator {
     ) {
         // Never on a test run: it would mark the user's own migration as done.
         guard !StorageLocation.isTestRun else { return }
-        migrate(diagnostics: diagnostics, copyMatching: SecItemCopyMatching)
+        migrate(diagnostics: diagnostics, keychain: Keychain())
     }
 
-    typealias CopyMatching = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    /// The Security calls, so that tests never touch a Keychain.
+    struct Keychain {
+        var copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+        var update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate
+        var add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
+        var delete: (CFDictionary) -> OSStatus = SecItemDelete
+    }
 
-    /// `copyMatching` is a test seam for the scan.
-    static func migrate(diagnostics: MigrationDiagnostics, copyMatching: CopyMatching) {
+    static func migrate(diagnostics: MigrationDiagnostics, keychain: Keychain) {
         guard !diagnostics.migrationCompleted else {
             os_log("Migration already completed — skipping", log: log, type: .info)
             return
         }
 
-        guard let candidates = scanLegacyItems(copyMatching) else {
+        guard let candidates = scanLegacyItems(keychain) else {
             // Not the same as "nothing there": leave it for the next launch or unlock.
             diagnostics.recordRunStart(itemsFound: 0)
             diagnostics.recordFailed("stored items could not be read")
@@ -96,7 +103,7 @@ public enum KeychainSyncMigrator {
 
         var allSucceeded = true
         for account in candidates {
-            let outcome = migrate(account: account)
+            let outcome = migrate(account: account, keychain)
             switch outcome {
             case .migrated:
                 diagnostics.recordMigrated()
@@ -128,7 +135,7 @@ public enum KeychainSyncMigrator {
     /// Returns the subset of `knownAccounts` that have a legacy
     /// (non-synchronizable) Keychain entry. Nil when that can't be told, for example
     /// before the first unlock.
-    private static func scanLegacyItems(_ copyMatching: CopyMatching) -> [String]? {
+    private static func scanLegacyItems(_ keychain: Keychain) -> [String]? {
         var found: [String] = []
         for account in knownAccounts {
             let query: [String: Any] = [
@@ -140,7 +147,7 @@ public enum KeychainSyncMigrator {
                 kSecReturnAttributes as String: true,
             ]
             var result: AnyObject?
-            let status = copyMatching(query as CFDictionary, &result)
+            let status = keychain.copyMatching(query as CFDictionary, &result)
             switch status {
             case errSecSuccess: found.append(account)
             case errSecItemNotFound: break
@@ -151,89 +158,80 @@ public enum KeychainSyncMigrator {
     }
 
     /// Migrates one account from legacy to synchronizable attributes.
-    /// First attempts `SecItemUpdate` (atomic). On failure, falls back to
-    /// add-new-then-delete-old; if the add fails, the legacy entry is left
-    /// in place and the outcome is `.failed`.
-    private static func migrate(account: String) -> Outcome {
+    /// First attempts `SecItemUpdate` (atomic). That fails when another device already synced
+    /// its item: then this device's accounts are added to that one, which is never deleted.
+    /// The legacy entry goes only once its accounts are synced.
+    private static func migrate(account: String, _ keychain: Keychain) -> Outcome {
         // Try in-place attribute update first.
-        if updateInPlace(account: account) {
+        if updateInPlace(account: account, keychain) {
             return .migrated
         }
 
-        // Fallback: read legacy data, add new synchronizable item, then
-        // delete the legacy item. Order matters — the delete only runs
-        // after a successful add, so on failure the legacy entry persists.
-        guard let data = readLegacyData(account: account) else {
-            return .failed("could not read legacy item")
+        let legacy: Data, synced: Data?
+        do {
+            guard let found = try read(account: account, synced: false, keychain) else {
+                return .skipped("legacy item is gone")
+            }
+            legacy = found
+            synced = try read(account: account, synced: true, keychain)
+        } catch {
+            return .failed("could not read the items")
         }
 
-        if addSynchronizable(data: data, account: account) {
-            deleteLegacy(account: account)
-            return .migrated
+        if let synced {
+            guard let merged = merge(legacy, into: synced) else { return .failed("could not merge the items") }
+            guard merged == synced || keychain.update(
+                query(account, synced: true) as CFDictionary, [kSecValueData as String: merged] as CFDictionary
+            ) == errSecSuccess else { return .failed("update of synchronizable item failed") }
+        } else {
+            var item = query(account, synced: true)
+            item[kSecValueData as String] = legacy
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            guard keychain.add(item as CFDictionary, nil) == errSecSuccess else {
+                return .failed("add of synchronizable item failed")
+            }
         }
-
-        return .failed("add of synchronizable item failed")
+        _ = keychain.delete(query(account, synced: false) as CFDictionary)
+        return .migrated
     }
 
-    private static func updateInPlace(account: String) -> Bool {
-        let query: [String: Any] = [
+    /// The synced accounts, then those only this device has. Nil when one isn't a list of accounts.
+    private static func merge(_ legacy: Data, into synced: Data) -> Data? {
+        guard let old = try? JSONSerialization.jsonObject(with: legacy) as? [[String: Any]],
+              let current = try? JSONSerialization.jsonObject(with: synced) as? [[String: Any]] else { return nil }
+        let known = Set(current.compactMap { $0["id"] as? String })
+        let missing = old.filter { !known.contains($0["id"] as? String ?? "") }
+        return missing.isEmpty ? synced : try? JSONSerialization.data(withJSONObject: current + missing)
+    }
+
+    private static func query(_ account: String, synced: Bool) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: false,
+            kSecAttrSynchronizable as String: synced,
         ]
+    }
+
+    private static func updateInPlace(account: String, _ keychain: Keychain) -> Bool {
         let attributes: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
             kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
         ]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        return status == errSecSuccess
+        return keychain.update(query(account, synced: false) as CFDictionary, attributes as CFDictionary) == errSecSuccess
     }
 
-    private static func readLegacyData(account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: false,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true,
-        ]
+    /// Nil only when there is no such item.
+    private static func read(account: String, synced: Bool, _ keychain: Keychain) throws -> Data? {
+        var query = query(account, synced: synced)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnData as String] = true
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
-    }
-
-    private static func addSynchronizable(data: Data, account: String) -> Bool {
-        // Pre-clear any existing synchronizable item under this account so
-        // the add doesn't fail with errSecDuplicateItem.
-        let preDelete: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
-        ]
-        SecItemDelete(preDelete as CFDictionary)
-
-        let add: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
-        ]
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-    }
-
-    private static func deleteLegacy(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: false,
-        ]
-        SecItemDelete(query as CFDictionary)
+        let status = keychain.copyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw KeychainService.KeychainError.readFailed(status)
+        }
+        return data
     }
 }
