@@ -1147,17 +1147,64 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertNil(service.movingOnSince)
     }
 
-    /// After an hour's pause the access token in the file's URL has expired.
-    func testPlayAfterTheTokenHasExpired() async throws {
-        try await playBook([], files: 1, at: 5, path: "/file")
-        service.pause()
-        let place = service.audiobookGlobalTime
-        try await Task.sleep(nanoseconds: 500_000_000)  // its sync still had the old one
-        validToken.withLock { $0 = "new" }
-        service.resume()
-        try await waitForSound()
-        XCTAssertNil(service.error)
-        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 2)
+    /// Neither a book nor an episode that takes long to open starts after a
+    /// station was chosen, or after the sleep timer fired.
+    func testASlowOpenComesTooLate() async throws {
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        let api = AudiobookshelfAPI(host: host, auth: auth)
+        let episode = ABSEpisodeDTO(id: "e", title: "E", duration: length, pubDate: nil)
+        let context = PodcastPlaybackContext(libraryItemId: "slow", showTitle: "S", episodes: [episode])
+        for isBook in [true, false] {
+            for way in ["station", "timer"] {
+                let what = "\(isBook ? "book" : "episode"), \(way)"
+                service.stopFromUser()
+                service.lastTeardownTime = .distantPast
+                try await playRadio()
+                let opened = server.requests.filter { $0.path.contains("/play") }.count
+                if isBook {
+                    service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Slow", updatedAt: 0), via: api)
+                } else {
+                    service.playPodcastEpisode(episode, via: api, context: context)
+                }
+                try await wait(3, "for the request, \(what)") { server.requests.filter { $0.path.contains("/play") }.count > opened }
+                if way == "station" {
+                    service.play(channel: Channel(id: "live2", name: "live2", streamURL: server.url("/live2")))
+                } else {
+                    service.sleepPause(.minutes(5))
+                }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                XCTAssertNil(service.audiobookSession, what)
+                if way == "station" {
+                    try await waitForSound()
+                    XCTAssertEqual(service.currentChannel?.id, "live2", what)
+                } else {
+                    try await assertSilent(for: 0.5, what)
+                }
+            }
+        }
+    }
+
+    /// After an hour the access token in the file's URL has expired.
+    func testReopeningAfterTheTokenHasExpired() async throws {
+        for way in ["pause", "timer", "next file"] {
+            validToken.withLock { $0 = nil }
+            try await playBook([], at: way == "next file" ? 11 : 5, path: "/file")
+            if way == "pause" { service.pause() }
+            if way == "timer" { service.sleepPause(.minutes(5)) }
+            let place = service.audiobookGlobalTime
+            try await Task.sleep(nanoseconds: 500_000_000)  // the last sync still had the old one
+            validToken.withLock { $0 = "new" }
+            if way == "next file" {
+                try await wait(12, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
+            } else {
+                service.resume()
+            }
+            try await waitForSound()
+            XCTAssertNil(service.error, way)
+            if way != "next file" { XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 2, way) }
+            service.stopFromUser()
+        }
     }
 
     /// Two tunnels don't finish a book.
