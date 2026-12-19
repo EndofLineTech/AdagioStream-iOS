@@ -127,6 +127,9 @@ public actor AudiobookshelfAuth {
     private var tokens: Tokens?
     /// True while an account is checked before it is saved: tokens stay in memory.
     private var isUnsaved = false
+    /// What `storeTokens()` replaced, for `undoStoreTokens()`.
+    private var replacedTokens: Tokens?
+    private var didStoreTokens = false
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -280,15 +283,33 @@ public actor AudiobookshelfAuth {
     /// the account must not be saved.
     public func storeTokens() throws {
         guard isUnsaved, let tokens else { return }
-        let old = loadTokens(tokenStoreKey)
+        replacedTokens = loadTokens(tokenStoreKey)
         do {
             try saveTokens(tokens, tokenStoreKey)
         } catch {
-            // KeychainService deletes the old item before it adds the new one: put it back.
-            if let old { try? saveTokens(old, tokenStoreKey) }
             throw AuthError.tokensNotStored
         }
         isUnsaved = false
+        didStoreTokens = true
+    }
+
+    /// The account itself could not be saved: the stored tokens are again what they were
+    /// before `storeTokens()`.
+    func undoStoreTokens() {
+        guard didStoreTokens else { return }
+        didStoreTokens = false
+        isUnsaved = true
+        if let replacedTokens {
+            try? saveTokens(replacedTokens, tokenStoreKey)
+        } else {
+            clearTokens(tokenStoreKey)
+        }
+    }
+
+    /// The account was deleted.
+    func deleteTokens() {
+        tokens = nil
+        clearTokens(tokenStoreKey)
     }
 
     // MARK: - Refresh (rotates the refresh token)

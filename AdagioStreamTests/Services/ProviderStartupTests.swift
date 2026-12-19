@@ -119,7 +119,122 @@ final class ProviderStartupTests: XCTestCase {
         XCTAssertTrue(fileIsThere)
     }
 
+    // MARK: - Failed saves, unreadable accounts (beads_mobilemusic-wx7o)
+
+    func testAFailedSaveChangesNothing() async throws {
+        let first = account("A")
+        store.data = try JSONEncoder().encode([first, account("B")])
+        let manager = await loadedManager(store)
+        store.isWritable = false
+        var renamed = first
+        renamed.name = "A2"
+        let changes: [@MainActor () async -> Void] = [
+            { await manager.addProvider(self.account("C")) },
+            { await manager.updateProvider(renamed) },
+            { await manager.deleteProvider(first) },
+            { await manager.toggleProviderEnabled(first) },
+        ]
+        for (index, change) in changes.enumerated() {
+            manager.error = nil
+            await change()
+            let expected = "Your accounts could not be saved on this device, so nothing was changed. Try again."
+            XCTAssertEqual(manager.error, expected, "change \(index)")
+            XCTAssertEqual(manager.providers.map(\.name), ["A", "B"], "change \(index)")
+            XCTAssertTrue(manager.providers.allSatisfy(\.isEnabled), "change \(index)")
+            XCTAssertEqual(store.names, ["A", "B"], "change \(index)")
+            XCTAssertEqual(manager.channels.map(\.group), ["A", "B"], "change \(index)")
+        }
+    }
+
+    func testAccountsThatCannotBeDecodedAreNeverSavedOver() async throws {
+        let unknown = Data("[\(unknownAccount)]".utf8)
+        for data in [Data("not json".utf8), Data("{}".utf8), unknown] {
+            let store = SlowStore()
+            store.data = data
+            let manager = await loadedManager(store)
+            await manager.addProvider(account("New"))
+            XCTAssertEqual(store.data, data)
+            XCTAssertTrue(manager.providers.isEmpty)
+            let expected = "Your saved accounts can't be read by this version of the app. Update the app, "
+                + "or start over with Settings → Advanced → Delete All My Data."
+            XCTAssertEqual(manager.error, expected)
+
+            // Delete All Data, then the steps AdvancedSettingsView takes.
+            store.data = nil
+            await manager.loadProviders()
+            await manager.loadChannels()
+            XCTAssertNil(manager.error)
+            await manager.addProvider(account("New"))
+            XCTAssertNil(manager.error)
+            XCTAssertEqual(store.names, ["New"])
+        }
+    }
+
+    func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
+        let known: [String] = try ["A", "B"].map { name in
+            try XCTUnwrap(String(bytes: JSONEncoder().encode(account(name)), encoding: .utf8))
+        }
+        store.data = Data("[\(known[0]),\(unknownAccount),\(known[1])]".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
+
+        await manager.addProvider(account("C"))
+        await manager.deleteProvider(manager.providers[0])
+        XCTAssertNil(manager.error)
+        let data = try XCTUnwrap(store.data)
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [NSDictionary])
+        let names: [String] = stored.compactMap { $0["name"] as? String }
+        XCTAssertEqual(Set(names), ["B", "C", "Future"])
+        let original = try JSONSerialization.jsonObject(with: Data(unknownAccount.utf8)) as? NSDictionary
+        XCTAssertEqual(stored.first { $0["name"] as? String == "Future" }, original)
+    }
+
+    /// Started while the Keychain is locked, then pulled to refresh.
+    func testLoadingChannelsReadsLockedAccountsAgain() async throws {
+        store.data = try encoded(["A"])
+        store.isReadable = false
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.providers.isEmpty)
+        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        // An empty list must not count as "this user has no groups".
+        XCTAssertFalse(manager.hasLoadedCompleteRawChannelGroupInventory)
+
+        store.isReadable = true
+        await manager.loadChannels()
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(manager.channels.map(\.group), ["A"])
+    }
+
+    #if canImport(UIKit)
+    func testUnlockingAndComingToTheForegroundReadLockedAccountsAgain() async throws {
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIScene.willEnterForegroundNotification] {
+            let store = SlowStore()
+            store.data = try encoded(["A"])
+            store.isReadable = false
+            let manager = await loadedManager(store)
+            store.isReadable = true
+            NotificationCenter.default.post(name: name, object: nil)
+            for await channels in manager.$channels.values where !channels.isEmpty { break }
+            XCTAssertEqual(manager.providers.map(\.name), ["A"])
+        }
+    }
+    #endif
+
     // MARK: - Helpers
+
+    /// Written by a newer version of the app.
+    private let unknownAccount = """
+    {"id":"6F0C6C1E-8C5B-4B7E-9B0E-0A1B2C3D4E5F","name":"Future","isEnabled":true,"type":{"jellyfin":{"host":"x","port":8096}}}
+    """
+
+    /// A manager that has read the accounts and loaded their channels.
+    private func loadedManager(_ store: SlowStore) async -> ProviderManager {
+        let manager = await startedManager(store)
+        store.finishRead()
+        await waitForAccounts(manager)
+        await manager.loadChannels()
+        return manager
+    }
 
     private func account(_ name: String) -> Provider {
         Provider(name: name, type: .m3u(url: URL(string: "https://example.com/\(name).m3u")!, epgURL: nil))

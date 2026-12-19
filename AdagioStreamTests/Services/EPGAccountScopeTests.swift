@@ -109,7 +109,7 @@ final class EPGAccountScopeTests: XCTestCase {
 
     @MainActor
     private func managerWithA() -> ProviderManager {
-        let manager = ProviderManager(automaticallyLoad: false)
+        let manager = ProviderManager(automaticallyLoad: false, store: .inMemory())
         manager.providers = [account(a)]
         return manager
     }

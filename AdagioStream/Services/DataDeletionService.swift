@@ -11,8 +11,9 @@ struct DataDeletionService {
         providerManager: ProviderManager,
         sxmMetadataService: SXMMetadataService? = nil
     ) async {
-        // 1. Keychain — provider credentials
-        KeychainService.delete(for: Constants.StorageKeys.providers)
+        // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
+        // deleted earlier or that can't be read
+        KeychainService.deleteAll()
 
         // 2. App Support files — all JSON data
         let persistence = PersistenceService.shared

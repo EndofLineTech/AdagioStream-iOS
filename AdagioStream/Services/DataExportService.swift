@@ -92,7 +92,8 @@ public struct DataExportService {
             savedSongs: savedSongs,
             customPlaylists: customPlaylists,
             favoriteGroups: favoriteGroups,
-            enabledGroups: enabledGroups.map { Array($0.subtracting([ProviderManager.allGroupsHiddenMarker])) },
+            // Without ProviderManager's own entries, which are not group names.
+            enabledGroups: enabledGroups.map { $0.filter { !$0.hasPrefix("\u{0}") } },
             settings: settings
         )
     }

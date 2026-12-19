@@ -614,15 +614,15 @@ struct AddProviderView: View {
                 )
                 // ProviderManager checks the account with these tokens and stores them
                 // only if it saves it, so a rejected or cancelled try changes nothing.
-                await providerManager.saveNewProvider(provider, ssoTokens: tokens)
+                let isSaved = await providerManager.saveNewProvider(provider, ssoTokens: tokens)
                 guard !Task.isCancelled else { return } // see saveTask
 
                 await MainActor.run {
                     isSigningIn = false
-                    if let loadError = providerManager.error {
-                        error = loadError
-                    } else {
+                    if isSaved {
                         dismiss()
+                    } else {
+                        error = providerManager.error
                     }
                 }
             } catch AudiobookshelfOIDCSession.SignInError.cancelled {
@@ -791,25 +791,25 @@ struct AddProviderView: View {
                 stripStreamIDs: stripStreamIDs
             )
             saveTask = Task {
-                await providerManager.updateProvider(updated)
+                let isSaved = await providerManager.updateProvider(updated)
                 guard !Task.isCancelled else { return } // see saveTask
-                if let loadError = providerManager.error {
-                    error = loadError
-                    isSaving = false
-                } else {
+                if isSaved {
                     dismiss()
+                } else {
+                    error = providerManager.error
+                    isSaving = false
                 }
             }
         } else {
             let provider = Provider(id: newProviderID, name: name, type: type, stripStreamIDs: stripStreamIDs)
             saveTask = Task {
-                await providerManager.saveNewProvider(provider)
+                let isSaved = await providerManager.saveNewProvider(provider)
                 guard !Task.isCancelled else { return } // see saveTask
-                if let loadError = providerManager.error {
-                    error = loadError
-                    isSaving = false
-                } else {
+                if isSaved {
                     dismiss()
+                } else {
+                    error = providerManager.error
+                    isSaving = false
                 }
             }
         }

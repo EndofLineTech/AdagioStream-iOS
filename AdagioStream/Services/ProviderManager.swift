@@ -22,6 +22,25 @@ struct ProviderStore {
     }
 }
 
+/// Accounts are stored, but the app can't use them. They count as neither "none" nor
+/// deleted: nothing may be saved over them.
+public enum StoredAccountsProblem {
+    /// The Keychain can't be read, for example before the first unlock after a restart.
+    case locked
+    /// They were read, but this version of the app understands none of them.
+    case undecodable
+
+    public var message: String {
+        switch self {
+        case .locked:
+            return "Your saved accounts can't be read right now. Unlock the device and try again."
+        case .undecodable:
+            return "Your saved accounts can't be read by this version of the app. Update the app, "
+                + "or start over with Settings → Advanced → Delete All My Data."
+        }
+    }
+}
+
 /// App-wide provider + channel state. Owns the persisted provider list
 /// (Keychain), channel materialization from each provider, EPG merge,
 /// favorite + group preferences, and downstream metadata service hooks.
@@ -112,8 +131,11 @@ public final class ProviderManager: ObservableObject {
     private let store: ProviderStore
     /// Reads the settings and the stored accounts at launch; see `canChangeProviders`.
     private var startup: Task<Void, Never>?
-    /// The stored accounts could not be read, so `providers` must not be saved over them.
-    private var storedProvidersUnreadable = false
+    /// Set while `providers` is empty although accounts are stored.
+    @Published public private(set) var accountsProblem: StoredAccountsProblem?
+    /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
+    /// Every save writes them back.
+    private var undecodableProviders: [Any] = []
 
     /// Test seam: overrides the Subsonic ping logic so unit tests can inject
     /// a mock validator without constructing a real NavidromeAPI.
@@ -136,12 +158,14 @@ public final class ProviderManager: ObservableObject {
 
     convenience init(
         automaticallyLoad: Bool,
-        settingsFilename: String = Constants.StorageKeys.settings
+        settingsFilename: String = Constants.StorageKeys.settings,
+        store: ProviderStore = ProviderStore()
     ) {
         self.init(
             automaticallyLoad: automaticallyLoad,
             settingsFilename: settingsFilename,
-            customPlaylistManager: .shared
+            customPlaylistManager: .shared,
+            store: store
         )
     }
 
@@ -170,6 +194,15 @@ public final class ProviderManager: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // The accounts can't be read before the first unlock, where CarPlay can start the app.
+        for name in Self.accountsMayBeReadable {
+            NotificationCenter.default.publisher(for: name)
+                .sink { [weak self] _ in
+                    Task { @MainActor [weak self] in await self?.rereadUnreadableProviders() }
+                }
+                .store(in: &cancellables)
+        }
 
         if automaticallyLoad {
             let startup = Task {
@@ -221,38 +254,69 @@ public final class ProviderManager: ObservableObject {
 
     public func loadProviders() async {
         defer { didHydrateProviders = true }
-        // Try Keychain first
         let data: Data?
         do {
             data = try await store.read()
-            storedProvidersUnreadable = false
         } catch {
-            storedProvidersUnreadable = true
+            accountsProblem = .locked
             return
         }
-        if let data, let decoded = try? JSONDecoder().decode([Provider].self, from: data) {
-            providers = decoded
+        undecodableProviders = []
+        guard let data else {
+            accountsProblem = nil
+            await loadProvidersFromOldFile()
             return
         }
+        // One by one, so an account this version doesn't know leaves the others alone.
+        let stored = try? JSONSerialization.jsonObject(with: data) as? [Any]
+        var decoded: [Provider] = []
+        for account in stored ?? [] {
+            if let json = try? JSONSerialization.data(withJSONObject: account, options: .fragmentsAllowed),
+               let provider = try? JSONDecoder().decode(Provider.self, from: json) {
+                decoded.append(provider)
+            } else {
+                undecodableProviders.append(account)
+            }
+        }
+        if stored == nil || !undecodableProviders.isEmpty {
+            DebugLogger.shared.log(
+                "loadProviders: \(decoded.count) accounts read, \(undecodableProviders.count) not understood",
+                category: .providers
+            )
+        }
+        providers = decoded
+        accountsProblem = stored == nil || (decoded.isEmpty && !undecodableProviders.isEmpty) ? .undecodable : nil
+    }
 
-        // Migration: load from plaintext file, move to Keychain, delete file
-        let fileProviders: [Provider] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.providers, default: []
-        )
-        providers = fileProviders
-        if !fileProviders.isEmpty, saveProviders() {
+    /// Migration: load from plaintext file, move to Keychain, delete file
+    private func loadProvidersFromOldFile() async {
+        providers = await persistence.loadOrDefault(from: Constants.StorageKeys.providers, default: [])
+        if !providers.isEmpty, (try? store(providers)) != nil {
             await persistence.delete(Constants.StorageKeys.providers)
         }
     }
 
+    #if canImport(UIKit)
+    private static let accountsMayBeReadable = [
+        UIApplication.protectedDataDidBecomeAvailableNotification, UIScene.willEnterForegroundNotification,
+    ]
+    #else
+    private static let accountsMayBeReadable: [Notification.Name] = []
+    #endif
+
+    private func rereadUnreadableProviders() async {
+        await startup?.value
+        if accountsProblem != nil { await loadChannels() }
+    }
+
     /// Call before changing `providers`. The launch read replaces the whole list when it ends,
     /// and a change saved before that would replace the stored accounts, so wait for it. False,
-    /// with `error` set, while the stored accounts can't be read (a locked Keychain).
+    /// with `error` set, while the stored accounts can't be read.
     private func canChangeProviders() async -> Bool {
         await startup?.value
-        if storedProvidersUnreadable { await loadProviders() }
-        guard storedProvidersUnreadable else { return true }
-        error = "Your saved accounts can't be read right now. Unlock the device and try again."
+        if accountsProblem != nil { await loadProviders() }
+        guard let accountsProblem else { return true }
+        error = accountsProblem.message
         return false
     }
 
@@ -368,25 +432,37 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
-    /// `ssoTokens` come from an Audiobookshelf SSO sign-in.
+    /// The check failed or was cancelled, so nothing is saved. Cancelling is no error: show
+    /// again what the last load said.
+    private func checkDidNotPass() -> Bool {
+        if Task.isCancelled { error = channelLoadError }
+        return false
+    }
+
+    /// `ssoTokens` come from an Audiobookshelf SSO sign-in. True once the account is stored,
+    /// even if it or another one then doesn't load (as on Android: the form closes and the
+    /// Live list shows `error`). False when it isn't stored, with `error` set unless cancelled.
+    @discardableResult
     public func addProvider(
         _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
-    ) async {
-        guard await canChangeProviders() else { return }
+    ) async -> Bool {
+        guard await canChangeProviders() else { return false }
         // Pre-validate the candidate provider before touching the persisted
         // provider list.
         error = nil
 
         let auth = await self.auth(toCheck: provider, ssoTokens: ssoTokens)
-        guard await validateProvider(provider, auth: auth, context: "addProvider") else { return }
+        guard await validateProvider(provider, auth: auth, context: "addProvider") else {
+            return checkDidNotPass()
+        }
 
         // beads_mobilemusic-uxb.1: re-check right before the mutation, not just
         // at the awaits inside validateProvider — validation can finish and
         // cancellation can land in the same instant, and a caller (e.g.
         // AddProviderView's Cancel/dismiss) must never see a half-added provider.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return checkDidNotPass() }
 
-        guard await storeTokens(of: auth) else { return }
+        guard await storeTokens(of: auth) else { return false }
         await retryUnreadableEnabledGroups()
         // Favorites don't count here: they outlive the account they came from.
         let hadAccountGroups = !providerRawChannels.isEmpty
@@ -395,8 +471,10 @@ public final class ProviderManager: ObservableObject {
             .union(savedEnabledGroups ?? [])
             .union(favoriteGroupOrder)
 
-        providers.append(provider)
-        saveProviders()
+        guard saveProviders(providers + [provider]) else {
+            await auth?.undoStoreTokens()
+            return false
+        }
         await loadChannels()
 
         // Disable groups that are new from this provider (unless enableAllGroups is set)
@@ -415,7 +493,7 @@ public final class ProviderManager: ObservableObject {
                 // An explicit set doesn't hold them, so it already hides them. knownGroups
                 // keeps the groups of an account that failed during the reload above.
                 if savedEnabledGroups == nil {
-                    savedEnabledGroups = allKnownGroups.union(knownGroups).subtracting(newGroups)
+                    savedEnabledGroups = everyGroup(except: newGroups, alsoKnown: knownGroups)
                     await saveEnabledGroups()
                     applyGroupFilter()
                 }
@@ -427,33 +505,34 @@ public final class ProviderManager: ObservableObject {
                 )
             }
         }
+        return true
     }
 
-    /// Saves the account entered in a form. An account can be stored while the form still
-    /// shows an error (an account that doesn't load), so saving again
-    /// updates it instead of adding it twice. The form keeps one ID for all its tries.
+    /// Saves the account entered in a form; see `addProvider` for the result. The form keeps
+    /// one ID for all its tries, so saving it again updates the account instead of adding it twice.
     /// `enableAllGroups` is for first-run setup; same rule as Android's `SetupViewModel`.
+    @discardableResult
     func saveNewProvider(
         _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
-    ) async {
+    ) async -> Bool {
         guard let stored = providers.first(where: { $0.id == provider.id }) else {
             return await addProvider(provider, enableAllGroups: enableAllGroups, ssoTokens: ssoTokens)
         }
         var updated = provider
         updated.isEnabled = stored.isEnabled
-        await updateProvider(updated, ssoTokens: ssoTokens)
+        guard await updateProvider(updated, ssoTokens: ssoTokens) else { return false }
         // In setup, another address or login starts with every group on, like the first save.
-        let saved = providers.first { $0.id == provider.id }
-        if enableAllGroups, stored.type != provider.type, saved?.type == provider.type {
-            await setAllGroupsEnabled(true)
-        }
+        if enableAllGroups, stored.type != provider.type { await setAllGroupsEnabled(true) }
+        return true
     }
 
-    public func deleteProvider(_ provider: Provider) async {
-        guard await canChangeProviders() else { return }
-        providers.removeAll { $0.id == provider.id }
+    /// False, with `error` set, when nothing was changed.
+    @discardableResult
+    public func deleteProvider(_ provider: Provider) async -> Bool {
+        guard await canChangeProviders(),
+              saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
-        saveProviders()
+        await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
@@ -462,10 +541,13 @@ public final class ProviderManager: ObservableObject {
             error = nil
             await loadChannelsWithoutProviders()
         }
+        return true
     }
 
-    public func updateProvider(_ provider: Provider, ssoTokens: AudiobookshelfAuth.Tokens? = nil) async {
-        guard await canChangeProviders(), providers.contains(where: { $0.id == provider.id }) else { return }
+    /// See `addProvider` for the result.
+    @discardableResult
+    public func updateProvider(_ provider: Provider, ssoTokens: AudiobookshelfAuth.Tokens? = nil) async -> Bool {
+        guard await canChangeProviders() else { return false }
 
         // Pre-validate, same pattern as addProvider: if the updated
         // credentials fail validation, leave the prior good config untouched
@@ -473,30 +555,45 @@ public final class ProviderManager: ObservableObject {
         error = nil
 
         let auth = await self.auth(toCheck: provider, ssoTokens: ssoTokens)
-        guard await validateProvider(provider, auth: auth, context: "updateProvider") else { return }
+        guard await validateProvider(provider, auth: auth, context: "updateProvider") else {
+            return checkDidNotPass()
+        }
 
         error = nil
 
         // beads_mobilemusic-uxb.1: same cancellation re-check as addProvider.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return checkDidNotPass() }
 
-        guard await storeTokens(of: auth) else { return }
+        guard await storeTokens(of: auth) else { return false }
         // Looked up only now: the list can change during the check.
-        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else { return }
+        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else {
+            await auth?.undoStoreTokens()
+            error = "This account was deleted, so nothing was changed."
+            return false
+        }
+        let old = providers[index]
+        var updated = providers
+        updated[index] = provider
+        guard saveProviders(updated) else {
+            await auth?.undoStoreTokens()
+            return false
+        }
         // Changed details mean a different guide: drop the old one, keep it otherwise.
-        if providers[index].type != provider.type { removeEPG(for: provider.id) }
-        providers[index] = provider
-        saveProviders()
+        if old.type != provider.type { removeEPG(for: provider.id) }
         await loadChannels()
+        return true
     }
 
-    public func toggleProviderEnabled(_ provider: Provider) async {
-        guard await canChangeProviders() else { return }
-        if let index = providers.firstIndex(where: { $0.id == provider.id }) {
-            providers[index].isEnabled.toggle()
-            saveProviders()
-            await loadChannels()
-        }
+    /// False, with `error` set, when nothing was changed.
+    @discardableResult
+    public func toggleProviderEnabled(_ provider: Provider) async -> Bool {
+        guard await canChangeProviders() else { return false }
+        guard let index = providers.firstIndex(where: { $0.id == provider.id }) else { return true }
+        var updated = providers
+        updated[index].isEnabled.toggle()
+        guard saveProviders(updated) else { return false }
+        await loadChannels()
+        return true
     }
 
     public var enabledProviderCount: Int {
@@ -545,16 +642,26 @@ public final class ProviderManager: ObservableObject {
         return nil
     }
 
-    @discardableResult
-    private func saveProviders() -> Bool {
+    /// Stores `changed` and then makes it the list in memory. False, with `error` set and
+    /// the list as it was, when it can't be stored.
+    private func saveProviders(_ changed: [Provider]) -> Bool {
         do {
-            let data = try JSONEncoder().encode(providers)
-            try store.save(data)
+            try store(changed)
+            providers = changed
             return true
         } catch {
-            self.error = "Failed to save providers: \(error.localizedDescription)"
+            DebugLogger.shared.log("saveProviders: FAILED — \(String(describing: error))", category: .providers)
+            self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
             return false
         }
+    }
+
+    private func store(_ accounts: [Provider]) throws {
+        var data = try JSONEncoder().encode(accounts)
+        if !undecodableProviders.isEmpty, let known = try JSONSerialization.jsonObject(with: data) as? [Any] {
+            data = try JSONSerialization.data(withJSONObject: known + undecodableProviders)
+        }
+        try store.save(data)
     }
 
     nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)
@@ -693,6 +800,11 @@ public final class ProviderManager: ObservableObject {
     /// the load runs again when the accounts changed meanwhile. With no accounts left
     /// (Delete All Data) the running load is stopped instead.
     public func loadChannels() async {
+        if accountsProblem != nil { await loadProviders() }
+        if accountsProblem != nil, providers.isEmpty {
+            await loadChannelsWithoutProviders()
+            return
+        }
         if let running = channelLoad {
             DebugLogger.shared.log("loadChannels: already loading — waiting for it", category: .providers)
             if providers.isEmpty { running.cancel() }
@@ -823,10 +935,12 @@ public final class ProviderManager: ObservableObject {
     }
 
     func loadChannelsWithoutProviders() async {
+        if let accountsProblem { error = accountsProblem.message }
         await customPlaylistManager.waitUntilHydrated()
         favoriteOrder = await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
-        updateRawChannelGroupInventory(providerChannels: [], loadSucceeded: true)
+        // Accounts that can't be read still have groups: an empty list would not be complete.
+        updateRawChannelGroupInventory(providerChannels: [], loadSucceeded: accountsProblem == nil)
         applyGroupFilter()
         refreshSXMChannelMatches()
     }
@@ -1247,13 +1361,17 @@ public final class ProviderManager: ObservableObject {
         if savedEnabledGroups != nil {
             if enable {
                 savedEnabledGroups?.insert(group)
+                savedEnabledGroups?.remove(Self.hiddenMarker + group)
             } else {
                 savedEnabledGroups?.remove(group)
+                if savedEnabledGroups?.contains(where: { $0.hasPrefix(Self.allShownMarker) }) == true {
+                    savedEnabledGroups?.insert(Self.hiddenMarker + group)
+                }
             }
             collapseEnabledGroupsIfAll()
         } else if !enable {
             // First disable: transition from nil (all enabled) to explicit set minus this group
-            savedEnabledGroups = allKnownGroups.subtracting([group])
+            savedEnabledGroups = everyGroup(except: [group])
         }
         await saveEnabledGroups(userHidGroups: !enable)
         applyGroupFilter()
@@ -1299,19 +1417,47 @@ public final class ProviderManager: ObservableObject {
     private func reconcileGroupPreferences() async {
         favoriteGroupOrder = await loadFavoriteGroupOrder()
         savedEnabledGroups = await loadEnabledGroups()
+        let returned = showGroupsOfReturnedAccounts()
         let collapsed = collapseEnabledGroupsIfAll()
-        if collapsed || (savedEnabledGroups != nil && !newCustomGroups.isEmpty) {
+        if returned || collapsed || (savedEnabledGroups != nil && !newCustomGroups.isEmpty) {
             await saveEnabledGroups()
         } else if !enabledGroupsFileUnreadable {
             newCustomGroups = [] // every group is shown: nothing to store
         }
     }
 
-    /// Groups in the loaded channels, plus favorites of accounts that aren't loaded.
-    /// ponytail: a missing account's other groups are unknown, so they come back
-    /// hidden when "all enabled" turns explicit. Persist the group inventory if that matters.
-    private var allKnownGroups: Set<String> {
-        Set(allGroupCounts.keys).union(favoriteGroupOrder)
+    // "All enabled" also covers the groups of an account that isn't loaded, whose names are
+    // not known. When it turns into a list of names, the list gets an entry for each such
+    // account, and the hidden names, until the account is back. The NUL keeps both apart from
+    // real group names; older builds read them as groups that don't exist.
+    nonisolated private static let allShownMarker = "\u{0}all-shown:" // + account ID
+    nonisolated private static let hiddenMarker = "\u{0}hidden:" // + group name
+
+    /// "All enabled" without `hidden`, as a list for `savedEnabledGroups`.
+    private func everyGroup(except hidden: Set<String>, alsoKnown: Set<String> = []) -> Set<String> {
+        let groups = Set(allGroupCounts.keys).union(favoriteGroupOrder).union(alsoKnown).subtracting(hidden)
+        let missing = missingChannelAccounts.map { Self.allShownMarker + $0.id.uuidString }
+        guard !missing.isEmpty else { return groups }
+        return groups.union(missing).union(hidden.map { Self.hiddenMarker + $0 })
+    }
+
+    /// Accounts from `everyGroup` that are loaded now: their groups become part of the list,
+    /// except the names the user hid. False when there are none.
+    private func showGroupsOfReturnedAccounts() -> Bool {
+        guard var saved = savedEnabledGroups else { return false }
+        let missing = Set(missingChannelAccounts.map(\.id))
+        let returned = providers.map(\.id).filter {
+            !missing.contains($0) && saved.remove(Self.allShownMarker + $0.uuidString) != nil
+        }
+        guard !returned.isEmpty else { return false }
+        for channel in providerRawChannels where channel.providerID.map(returned.contains) == true {
+            if !saved.contains(Self.hiddenMarker + channel.group) { saved.insert(channel.group) }
+        }
+        if !saved.contains(where: { $0.hasPrefix(Self.allShownMarker) }) {
+            saved = saved.filter { !$0.hasPrefix(Self.hiddenMarker) }
+        }
+        savedEnabledGroups = saved
+        return true
     }
 
     /// Back to nil ("all enabled", which also covers groups added later) once
@@ -1327,10 +1473,15 @@ public final class ProviderManager: ObservableObject {
     }
 
     private var areAllChannelAccountsLoaded: Bool {
-        currentCompleteProviderRawGroupCounts != nil && providers.allSatisfy { provider in
+        currentCompleteProviderRawGroupCounts != nil && missingChannelAccounts.isEmpty
+    }
+
+    /// Accounts with channels that are off, failing or not loaded yet.
+    private var missingChannelAccounts: [Provider] {
+        providers.filter { provider in
             switch provider.type {
-            case .subsonic, .audiobookshelf: return true
-            case .m3u, .xtreamCodes: return channelCountByProvider[provider.id, default: 0] > 0
+            case .subsonic, .audiobookshelf: return false
+            case .m3u, .xtreamCodes: return channelCountByProvider[provider.id, default: 0] == 0
             }
         }
     }

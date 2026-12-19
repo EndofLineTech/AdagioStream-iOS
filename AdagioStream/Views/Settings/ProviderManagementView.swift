@@ -5,6 +5,7 @@ struct ProviderManagementView: View {
     @State private var showAddProvider = false
     @State private var providerToEdit: Provider?
     @State private var providerToDelete: Provider?
+    @State private var changeError: String?
 
     var body: some View {
         Group {
@@ -14,9 +15,10 @@ struct ProviderManagementView: View {
             // (now-deleted) dead ProviderListView's EmptyStateView usage.
             if providerManager.serverProviders.isEmpty {
                 EmptyStateView(
-                    title: "No Accounts",
+                    title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
                     systemImage: "server.rack",
-                    description: "Add a Navidrome, Audiobookshelf, or Xtream Codes account to get started.",
+                    description: providerManager.accountsProblem?.message
+                        ?? "Add a Navidrome, Audiobookshelf, or Xtream Codes account to get started.",
                     actionLabel: "Add Account"
                 ) {
                     showAddProvider = true
@@ -91,8 +93,12 @@ struct ProviderManagementView: View {
             Button("Delete", role: .destructive) {
                 if let provider = providerToDelete {
                     Task {
-                        await providerManager.deleteProvider(provider)
-                        await providerManager.loadChannels()
+                        // Reloading clears the error, so only after a delete that worked.
+                        if await providerManager.deleteProvider(provider) {
+                            await providerManager.loadChannels()
+                        } else {
+                            changeError = providerManager.error
+                        }
                     }
                 }
             }
@@ -102,6 +108,7 @@ struct ProviderManagementView: View {
                 Text(deleteConfirmationMessage(for: provider))
             }
         }
+        .accountErrorAlert($changeError)
     }
 
     /// beads_mobilemusic-uxb.5: Subsonic/Audiobookshelf contribute zero
@@ -122,7 +129,11 @@ struct ProviderManagementView: View {
     private func providerRow(_ provider: Provider) -> some View {
         Toggle(isOn: Binding(
             get: { provider.isEnabled },
-            set: { _ in Task { await providerManager.toggleProviderEnabled(provider) } }
+            set: { _ in
+                Task {
+                    if await !providerManager.toggleProviderEnabled(provider) { changeError = providerManager.error }
+                }
+            }
         )) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(provider.name)
@@ -163,6 +174,20 @@ struct ProviderManagementView: View {
         case .xtreamCodes: return "Xtream Codes"
         case .subsonic: return "Navidrome"
         case .audiobookshelf: return "Audiobookshelf"
+        }
+    }
+}
+
+extension View {
+    /// Says why an account could not be deleted or switched on or off.
+    func accountErrorAlert(_ message: Binding<String?>) -> some View {
+        alert("Account Not Changed", isPresented: .init(
+            get: { message.wrappedValue != nil },
+            set: { if !$0 { message.wrappedValue = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text(message.wrappedValue ?? "")
         }
     }
 }

@@ -718,9 +718,9 @@ struct WelcomeSetupView: View {
 
         let provider = Provider(id: newProviderID, name: name, type: type)
         Task {
-            await providerManager.saveNewProvider(provider, enableAllGroups: true)
-            if let loadError = providerManager.error {
-                error = loadError
+            let isSaved = await providerManager.saveNewProvider(provider, enableAllGroups: true)
+            if !isSaved {
+                error = providerManager.error
                 isSaving = false
             } else {
                 // Subsonic returns 0 channels (library loading is E2).
