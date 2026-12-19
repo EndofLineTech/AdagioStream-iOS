@@ -69,6 +69,8 @@ large jumps that delay ASC processing.
 
 - The startup channel no longer replaces a song or audiobook that is already loaded,
   playing, paused or interrupted by a call, when the app opens or CarPlay connects.
+- An audiobook or podcast keeps its place when it is paused, stopped, interrupted or
+  sent to the background while it is still opening or jumping to another spot.
 - Moving to another spot in a paused song is kept when you press play.
 - Songs, audiobooks and podcasts are heard to the very end. The last second or two
   used to be cut off.

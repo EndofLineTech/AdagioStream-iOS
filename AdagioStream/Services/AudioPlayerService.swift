@@ -153,6 +153,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// fallback so a stuck stream can't hang the seek forever.
     internal var pendingAudiobookSeekMs: Int32?
     internal var pendingAudiobookSeekDeadline: Date?
+    /// Where the book is meant to be. While a file opens or a seek is under way
+    /// the player reports the file's start or the old place, so until it has
+    /// got there this is the position to show, save and sync.
+    internal var audiobookTarget: AudiobookTarget?
 
     /// Book-global playback position in seconds. Published for the UI (chapter
     /// display, scrubber). 0 when no audiobook is playing.
