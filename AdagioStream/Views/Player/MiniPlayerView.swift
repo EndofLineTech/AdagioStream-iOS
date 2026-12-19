@@ -93,6 +93,20 @@ struct MiniPlayerView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
+                        } else if audioPlayer.timeShiftStatus != nil {
+                            // Paused, interrupted or behind live: outranks song and
+                            // score lines. The LIVE button is a sibling control in
+                            // the top-level HStack (uxd.2, see below).
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(audioPlayer.isTimeShifted ? Color.orange : .secondary)
+                                    .frame(width: 6, height: 6)
+                                Text(audioPlayer.statusText)
+                                    .font(.caption)
+                                    .foregroundStyle(audioPlayer.isTimeShifted ? Color.orange : .secondary)
+                                    .lineLimit(1)
+                                    .accessibilityLabel(audioPlayer.spokenStatusText)
+                            }
                         } else if let track = sxmService.currentTrack,
                                   !(preferScores && audioPlayer.currentChannel.flatMap({ ESPNScoreService.shared.gamesByChannel[$0.id] }) != nil) {
                             // Radio: SXM now-playing metadata (yields to a live game when preferScores)
@@ -115,20 +129,6 @@ struct MiniPlayerView: View {
                                 .font(.caption)
                                 .foregroundStyle(.red)
                                 .lineLimit(1)
-                        } else if audioPlayer.timeShiftBuffer.isTimeShifted {
-                            // uxd.2: the LIVE button used to live here, nested
-                            // inside the outer info-column Button's label — an
-                            // unreliable tap-routing pattern. It's now a sibling
-                            // control in the top-level HStack (see below).
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(.orange)
-                                    .frame(width: 6, height: 6)
-                                Text(audioPlayer.statusText)
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                                    .lineLimit(1)
-                            }
                         } else if !audioPlayer.statusText.isEmpty {
                             HStack(spacing: 4) {
                                 Text(audioPlayer.statusText)
@@ -159,7 +159,7 @@ struct MiniPlayerView: View {
             // uxd.2: LIVE button — sibling of the info-column Button (was
             // nested inside its label, which made tap routing unreliable).
             // 44pt min hit area; the visual pill itself stays small.
-            if audioPlayer.timeShiftBuffer.isTimeShifted {
+            if audioPlayer.isTimeShifted {
                 Button {
                     audioPlayer.skipToLive()
                 } label: {
@@ -169,10 +169,12 @@ struct MiniPlayerView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(.red))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Skip to live")
+                .accessibilityLabel("Jump to live")
+                .accessibilityHint("Skips ahead to the live broadcast")
             }
 
             // Play/Pause button
@@ -227,4 +229,25 @@ struct MiniPlayerView: View {
         }
     }
 
+}
+
+extension View {
+    /// "Back to live" toast (time-shift spec §7). AudioPlayerService shows it for
+    /// 3 s and posts the VoiceOver announcement, so the view itself is hidden.
+    func backToLiveToast(isPresented: Bool) -> some View {
+        overlay(alignment: .top) {
+            if isPresented {
+                Text("Back to live")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 56)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .animation(.default, value: isPresented)
+    }
 }

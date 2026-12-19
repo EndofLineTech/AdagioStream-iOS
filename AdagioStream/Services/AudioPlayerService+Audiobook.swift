@@ -487,6 +487,7 @@ extension AudioPlayerService {
 
     private func startAudiobookStream(url: URL, seekTo fileOffset: Double) {
         // Radio/library-shared VLC teardown + fresh player.
+        discardTimeShift()
         currentChannel = nil
         currentTrack = nil
         // uxa kickback (finding 2): trackDuration/trackElapsed are the library

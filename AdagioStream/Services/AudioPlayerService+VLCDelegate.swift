@@ -143,7 +143,8 @@ extension AudioPlayerService {
         DebugLogger.shared.log("Media metadata changed: nowPlaying=\(nowPlaying ?? "nil"), title=\(metaTitle ?? "nil"), artist=\(metaArtist ?? "nil")", category: .vlcState)
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            // A time-shift buffer carries no titles worth showing (Q3).
+            guard let self, self.behindLive == nil else { return }
             var title: String?
             var artist: String?
 

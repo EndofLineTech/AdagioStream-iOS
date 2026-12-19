@@ -72,7 +72,7 @@ final class NeverPlayedStopTests: XCTestCase {
         service.error = nil
         service.releaseReconnectGuard()
 
-        // play() (time-shift "caught up to live") persists the last-played
+        // play() (time-shift buffer ended) persists the last-played
         // channel; keep it off the simulator app's real defaults.
         savedLastPlayedChannelID = UserDefaults.standard.object(forKey: "lastPlayedChannelID")
         let suite = UserDefaults(suiteName: lastPlayedSuiteName)!
@@ -256,15 +256,16 @@ final class NeverPlayedStopTests: XCTestCase {
 
     func testRadioEndedTimeShiftBufferTakesBufferPathNotNeverPlayed() {
         activateRadio(decodedSoFar: 0)
-        service.isPlayingBufferedFile = true
-        service.bufferedChannel = radioChannel
+        let store = TimeShiftStore(start: Date())!
+        _ = store.append(Data(count: 10), at: Date())
+        service.behindLive = .init(stream: store.makeStream(from: .distantPast)!, position: Date(), startedAt: Date(), delay: 30)
         vlc(.ended, readBytes: 907_986, playedBuffers: 0, timeMs: 0, decoded: 0)
 
         service.syncState()
 
         XCTAssertNil(service.error, "Buffer file end must not be reported as never-played")
-        XCTAssertFalse(service.isPlayingBufferedFile, "Caught up to live: buffer state cleared")
-        XCTAssertNil(service.bufferedChannel)
+        XCTAssertNil(service.behindLive, "Buffer over: time-shift state cleared")
+        XCTAssertTrue(service.rejoiningLive, "Back to live toast is pending")
         // Only play() schedules this (debounced: the stub had media, so play()
         // stamped lastTeardownTime). tearDown cancels it before it can fire.
         XCTAssertNotNil(service.pendingPlayWorkItem, "Reconnects live via play()")

@@ -1,233 +1,158 @@
 import Foundation
 
-/// Downloads stream data during audio interruptions so playback can resume
-/// from where it left off instead of rejoining live.
-///
-/// Pure capture utility — AudioPlayerService manages playback and chaining.
-/// Each startCapture creates a new temp file. The caller owns returned URLs
-/// and is responsible for deleting them after use.
+/// Records live radio into a rolling `TimeShiftStore` from the moment it is
+/// paused or interrupted, and keeps recording while the listener plays behind
+/// live. AudioPlayerService owns playback and every state transition.
 @MainActor
-public final class TimeShiftBufferService: NSObject, ObservableObject {
+public final class TimeShiftBufferService {
     public static let shared = TimeShiftBufferService()
 
-    @Published public private(set) var isCapturing: Bool = false
-    @Published public private(set) var isTimeShifted: Bool = false
-    @Published public private(set) var capturedDuration: TimeInterval = 0
+    /// The current recording, live or frozen. nil = no buffer.
+    private(set) var store: TimeShiftStore?
 
     private let log = DebugLogger.shared
-    private let writeQueue = DispatchQueue(label: "com.adagiostream.timeshift.write")
-
     private var session: URLSession?
-    private var dataTask: URLSessionDataTask?
-    private var fileHandle: FileHandle?
-    private var bufferFileURL: URL?
-    private var capturedBytes: Int = 0
-    private var captureStartTime: Date?
-    private var estimatedBitrateBytes: Double = 0 // bytes per second
-    private var durationTimer: Timer?
+    private var hasRetried = false
+    private var bytesAtRetry: Int64 = 0
 
-    private override init() {
-        super.init()
+    private init() {
+        // Builds before 259 left named files behind when killed mid-capture;
+        // current captures are unlinked as soon as they open.
+        let temp = FileManager.default.temporaryDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(at: temp, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix("timeshift-") {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
-    // MARK: - Public API
-
-    /// Begin capturing stream data for the given channel's URL.
-    /// Can be called while already capturing — stops the old capture first
-    /// (without deleting its file, which the caller may still be using).
-    public func startCapture(for channel: Channel, estimatedBitrateKbps: Double = 0) {
-        // If already capturing, tear down the old session but don't delete
-        // the old file — the caller (AudioPlayerService) owns it.
-        if isCapturing {
-            log.log("Restarting capture (was already capturing)", category: .timeShift)
-            stopSession()
-        }
-
-        log.log("Starting time-shift capture for \"\(channel.name)\"", category: .timeShift)
-
-        // Prepare temp file
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileName = "timeshift-\(UUID().uuidString).ts"
-        let fileURL = tempDir.appendingPathComponent(fileName)
-        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-
-        guard let handle = try? FileHandle(forWritingTo: fileURL) else {
-            log.log("Failed to create buffer file at \(fileURL.path)", category: .timeShift)
+    /// Starts a new recording whose first byte stands for broadcast time `start`.
+    public func startCapture(for channel: Channel, from start: Date = Date()) {
+        discard()
+        #if os(tvOS)
+        // The tvOS player has no LIVE control, so radio there pauses plainly.
+        return
+        #else
+        guard let store = TimeShiftStore(start: start) else {
+            log.log("No time-shift buffer: couldn't create the file (errno \(errno))", category: .timeShift)
             return
         }
-
-        bufferFileURL = fileURL
-        fileHandle = handle
-        capturedBytes = 0
-        captureStartTime = Date()
-        estimatedBitrateBytes = estimatedBitrateKbps * 1000 / 8 // kbps -> bytes/sec
-
-        // Create a dedicated URLSession for the capture
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = Constants.TimeShift.maxDuration + 10
-        config.httpAdditionalHeaders = ["User-Agent": "AdagioStream/1.0"]
-        let delegateQueue = OperationQueue()
-        delegateQueue.maxConcurrentOperationCount = 1
-        delegateQueue.underlyingQueue = writeQueue
-        session = URLSession(configuration: config, delegate: DataDelegate(fileHandle: handle, service: self), delegateQueue: delegateQueue)
-
-        let request = URLRequest(url: channel.streamURL)
-        dataTask = session?.dataTask(with: request)
-        dataTask?.resume()
-
-        isCapturing = true
-        isTimeShifted = true
-        capturedDuration = 0
-
-        // Timer to update estimated duration
-        durationTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.updateEstimatedDuration()
-            }
-        }
-
-        log.log("Capture started: file=\(fileName), bitrateEstimate=\(Int(estimatedBitrateKbps))kbps", category: .timeShift)
+        self.store = store
+        hasRetried = false
+        log.log("Starting time-shift capture for \"\(channel.name)\"", category: .timeShift)
+        // Let the server see the player's connection close first: providers
+        // often allow a single connection per account.
+        connect(to: channel.streamURL, store: store, after: 0.3)
+        #endif
     }
 
-    /// Stop capturing and return the buffer file URL if enough data was captured.
-    /// Does NOT clear isTimeShifted — caller decides when time-shift mode ends.
-    public func stopCapture() -> URL? {
-        guard isCapturing else {
-            log.log("stopCapture ignored: not capturing", category: .timeShift)
-            return nil
-        }
-
-        let finalBytes = capturedBytes
-        log.log("Stopping capture: \(finalBytes) bytes, ~\(String(format: "%.1f", capturedDuration))s", category: .timeShift)
-        stopSession()
-
-        if finalBytes >= Constants.TimeShift.minBytes, let url = bufferFileURL {
-            log.log("Buffer ready: \(finalBytes) bytes at \(url.lastPathComponent)", category: .timeShift)
-            bufferFileURL = nil  // Caller owns this URL now
-            return url
-        } else {
-            log.log("Buffer too small (\(finalBytes) bytes < \(Constants.TimeShift.minBytes)), discarding", category: .timeShift)
-            if let url = bufferFileURL {
-                try? FileManager.default.removeItem(at: url)
-                bufferFileURL = nil
-            }
-            return nil
-        }
-    }
-
-    /// Skip buffered content and go straight to live. Cancels any active
-    /// capture and clears time-shift state.
-    public func goLive() {
-        log.log("goLive: isCapturing=\(isCapturing)", category: .timeShift)
-        stopSession()
-        cleanupFile()
-        resetState()
-    }
-
-    /// Discard any captured data and return to idle.
-    public func cancelAndCleanup() {
-        log.log("cancelAndCleanup: isCapturing=\(isCapturing)", category: .timeShift)
-        stopSession()
-        cleanupFile()
-        resetState()
-    }
-
-    /// Delete a buffer file that the caller is done with.
-    public func deleteBufferFile(at url: URL) {
-        try? FileManager.default.removeItem(at: url)
-    }
-
-    // MARK: - Private
-
-    private func stopSession() {
-        dataTask?.cancel()
-        dataTask = nil
+    /// Stops recording and drops the buffer. Its disk space is released as
+    /// soon as any reader lets go too.
+    public func discard() {
+        guard let store else { return }
+        log.log("Discarding time-shift buffer (\(store.snapshot.bytes) bytes)", category: .timeShift)
         session?.invalidateAndCancel()
         session = nil
-        durationTimer?.invalidate()
-        durationTimer = nil
-        writeQueue.sync {
-            try? self.fileHandle?.close()
+        store.finish()
+        self.store = nil
+    }
+
+    /// Newest audio available: the live edge while recording, the last
+    /// captured moment once frozen.
+    func edge(now: Date) -> Date? {
+        guard let snapshot = store?.snapshot else { return nil }
+        return snapshot.finished ? snapshot.lastArrival : now
+    }
+
+    private func connect(to url: URL, store: TimeShiftStore, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.store === store else { return }
+            let config = URLSessionConfiguration.default
+            config.urlCache = nil
+            config.timeoutIntervalForRequest = 10  // between packets
+            config.timeoutIntervalForResource = 7 * 24 * 3600
+            config.httpAdditionalHeaders = ["User-Agent": "AdagioStream/1.0"]
+            let delegate = CaptureDelegate(store: store) { [weak self] outcome in
+                Task { @MainActor in self?.captureEnded(outcome, url: url, store: store) }
+            }
+            self.session?.invalidateAndCancel()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            self.session = session
+            session.dataTask(with: url).resume()
         }
-        fileHandle = nil
-        isCapturing = false
-        capturedBytes = 0
-        captureStartTime = nil
-        estimatedBitrateBytes = 0
     }
 
-    private func resetState() {
-        isCapturing = false
-        isTimeShifted = false
-        capturedDuration = 0
-        capturedBytes = 0
-        captureStartTime = nil
-        estimatedBitrateBytes = 0
-    }
-
-    private func cleanupFile() {
-        if let url = bufferFileURL {
-            try? FileManager.default.removeItem(at: url)
-            bufferFileURL = nil
-        }
-    }
-
-    private func updateEstimatedDuration() {
-        guard isCapturing, let start = captureStartTime else { return }
-
-        if estimatedBitrateBytes > 0 {
-            capturedDuration = Double(capturedBytes) / estimatedBitrateBytes
+    private func captureEnded(_ outcome: CaptureDelegate.Outcome, url: URL, store: TimeShiftStore) {
+        guard self.store === store else { return }
+        session?.finishTasksAndInvalidate()
+        session = nil
+        let bytes = store.snapshot.bytes
+        // One retry per drop: a retry that went on to record real audio earns
+        // the next drop its own.
+        if hasRetried, store.snapshot.bytes - bytesAtRetry >= Constants.TimeShift.minBytes { hasRetried = false }
+        if case .dropped(let reason) = outcome, !hasRetried {
+            log.log("Time-shift capture dropped (\(reason)) after \(bytes) bytes, retrying once", category: .timeShift)
+            hasRetried = true
+            bytesAtRetry = bytes
+            connect(to: url, store: store, after: Constants.TimeShift.retryDelay)
         } else {
-            capturedDuration = Date().timeIntervalSince(start)
-        }
-
-        if capturedDuration >= Constants.TimeShift.maxDuration {
-            log.log("Max time-shift duration reached (\(Int(Constants.TimeShift.maxDuration))s), stopping capture", category: .timeShift)
-            _ = stopCapture()
-        }
-    }
-
-    /// Called from DataDelegate on background queue — updates byte count.
-    fileprivate func didReceiveBytes(_ count: Int) {
-        capturedBytes += count
-    }
-
-    /// Called from DataDelegate on background queue — handles completion.
-    fileprivate func didCompleteDownload(error: Error?) {
-        if let error = error as? NSError, error.code != NSURLErrorCancelled {
-            log.log("Time-shift download error: \(error.localizedDescription)", category: .timeShift)
-        }
-        if isCapturing {
-            log.log("Download completed/errored during capture, stopping", category: .timeShift)
-            _ = stopCapture()
+            log.log("Time-shift capture over (\(outcome)), buffer frozen at \(bytes) bytes", category: .timeShift)
+            store.finish()
         }
     }
 }
 
-// MARK: - URLSession Data Delegate
+/// Writes one capture connection into the store, on URLSession's serial
+/// delegate queue, and reports once how it ended.
+private final class CaptureDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    enum Outcome: CustomStringConvertible {
+        case dropped(String)
+        /// Not a byte stream that can be cut and replayed (HLS playlist, Ogg…).
+        case unsupportedFormat
+        /// Disk full, or a hole in the broadcast.
+        case storeClosed
 
-/// Handles URLSession callbacks on the writeQueue, writing data to the
-/// file handle directly, then notifying the MainActor service of byte counts.
-private final class DataDelegate: NSObject, URLSessionDataDelegate {
-    private let fileHandle: FileHandle
-    private weak var service: TimeShiftBufferService?
-
-    public init(fileHandle: FileHandle, service: TimeShiftBufferService) {
-        self.fileHandle = fileHandle
-        self.service = service
-    }
-
-    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        fileHandle.write(data)
-        let count = data.count
-        Task { @MainActor [weak service] in
-            service?.didReceiveBytes(count)
+        var description: String {
+            switch self {
+            case .dropped(let reason): return "dropped: \(reason)"
+            case .unsupportedFormat: return "format can't be buffered"
+            case .storeClosed: return "storage full or broadcast gap"
+            }
         }
     }
 
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        Task { @MainActor [weak service] in
-            service?.didCompleteDownload(error: error)
+    private let store: TimeShiftStore
+    private let onEnd: @Sendable (Outcome) -> Void
+    private var outcome: Outcome?
+    private var checkedFormat = false
+
+    init(store: TimeShiftStore, onEnd: @escaping @Sendable (Outcome) -> Void) {
+        self.store = store
+        self.onEnd = onEnd
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
+            outcome = .dropped("HTTP \(status)")
+            completionHandler(.cancel)
+        } else {
+            completionHandler(.allow)
         }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard outcome == nil else { return }
+        if !checkedFormat {
+            checkedFormat = true
+            if !TimeShift.canBuffer(mimeType: dataTask.response?.mimeType, firstBytes: data) { outcome = .unsupportedFormat }
+        }
+        if outcome == nil, !store.append(data, at: Date()) { outcome = .storeClosed }
+        if outcome != nil { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // Only the code: descriptions can embed the stream URL.
+        let reason = (error as NSError?).map { "error \($0.code)" } ?? "server closed"
+        onEnd(outcome ?? .dropped(reason))
     }
 }

@@ -109,6 +109,12 @@ extension AudioPlayerService {
             log.log("Path-driven reconnect suppressed — interruption in progress owns the resume decision", category: .player)
             return
         }
+        // Paused: nothing to reconnect. Behind live: the capture retries on its
+        // own and the buffer keeps playing meanwhile (spec E6).
+        if radioHold != nil || behindLive != nil {
+            log.log("Path-driven reconnect suppressed — radio is paused or playing from its buffer", category: .player)
+            return
+        }
 
         let elapsed = Date().timeIntervalSince(lastPathReconnectTime)
         if elapsed < pathReconnectCooldown {
@@ -175,7 +181,7 @@ extension AudioPlayerService {
     /// (probeTimeout) elapses.  Only starts VLC once the server is reachable,
     /// avoiding wasted player tear-down/create cycles on a dead network.
     internal func probeAndRetryStream(for channel: Channel) {
-        guard currentChannel?.id == channel.id else {
+        guard currentChannel?.id == channel.id, radioHold == nil else {
             releaseReconnectGuard()
             return
         }

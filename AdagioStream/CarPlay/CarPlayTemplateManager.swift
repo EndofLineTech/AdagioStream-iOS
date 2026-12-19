@@ -167,7 +167,8 @@ class CarPlayTemplateManager: NSObject {
                 self?.updateNowPlayingButtons()
             }
 
-        timeShiftCancellable = audioPlayer.timeShiftBuffer.$isTimeShifted
+        timeShiftCancellable = audioPlayer.$isTimeShifted
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateNowPlayingButtons()
@@ -852,8 +853,9 @@ class CarPlayTemplateManager: NSObject {
             buttons.append(heartButton)
         }
 
-        if audioPlayer.timeShiftBuffer.isTimeShifted {
+        if audioPlayer.isTimeShifted {
             let liveImage = Self.renderSFSymbol("forward.end.fill", size: buttonSize)
+            liveImage.accessibilityLabel = "Jump to live"
             let liveButton = CPNowPlayingImageButton(image: liveImage) { [weak self] _ in
                 Task { @MainActor in
                     self?.audioPlayer.skipToLive()

@@ -722,18 +722,17 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
     func testDroppingStaleRadioCaptureCancelsTimeShift() async throws {
         let service = AudioPlayerService.shared
         defer { service.stopFromUser() }
-        // Unroutable local port: no external traffic; isTimeShifted stays true
-        // until cancelAndCleanup() even if the download fails.
+        // Unroutable local port: no external traffic.
         let channel = Channel(id: "r-stale", name: "Stale", streamURL: URL(string: "http://127.0.0.1:1/stream")!)
         service.stop()
         simulateBegan(service, source: .radio(channel))
         service.interruptionTime = Date()
         service.timeShiftBuffer.startCapture(for: channel)
-        XCTAssertTrue(service.timeShiftBuffer.isTimeShifted, "Precondition")
+        XCTAssertNotNil(service.timeShiftBuffer.store, "Precondition")
 
         try await postInterruption(.began)  // nothing capturable → drop
         XCTAssertNil(service.interruptedChannel)
-        XCTAssertFalse(service.timeShiftBuffer.isTimeShifted, "time-shift must be cancelled")
+        XCTAssertNil(service.timeShiftBuffer.store, "time-shift must be cancelled")
         XCTAssertNil(service.interruptionTime)
         try await postInterruption(.ended)  // rebalance counts + 46u gate
     }

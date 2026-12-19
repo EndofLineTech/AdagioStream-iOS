@@ -489,15 +489,8 @@ extension AudioPlayerService {
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        if let oldURL = currentBufferFileURL {
-            timeShiftBuffer.deleteBufferFile(at: oldURL)
-            currentBufferFileURL = nil
-        }
-        isPlayingBufferedFile = false
-        bufferedChannel = nil
+        discardTimeShift()
         interruptionTime = nil
-        bufferPlaybackStartedAt = nil
-        timeShiftBuffer.cancelAndCleanup()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
         endBufferingBackgroundTask()

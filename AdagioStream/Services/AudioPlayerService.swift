@@ -62,8 +62,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// It never plays: every play path (radio `startStream`, library
     /// `startTrackStream`, audiobook `startAudiobookStream`) swaps it out via
     /// `retirePlayer(options:)` with its caching options before setting media,
-    /// and `playBufferedFile` only runs on a time-shift buffer captured by an
-    /// earlier live stream, which already replaced it. So it carries only the
+    /// as does `resumeFromBuffer`. So it carries only the
     /// audio-only flags and no caching options. Like every creation site, it
     /// goes through `VLCPlayerOptions.make` (guarded by VLCPlayerOptionsTests).
     internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
@@ -292,7 +291,23 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var channelNameOverlayActive = false
     private var channelNameOverlayWorkItem: DispatchWorkItem?
     internal var lastTeardownTime: Date = .distantPast
-    internal var isPlayingBufferedFile = false
+    // MARK: - Time shift (see AudioPlayerService+TimeShift)
+    /// Set while radio is paused or interrupted with its station still loaded.
+    internal var radioHold: RadioHold?
+    /// Set while VLC plays the time-shift buffer instead of the live stream.
+    internal var behindLive: BehindLive?
+    /// Whether LIVE is offered: behind live, or a usable buffer is held.
+    @Published public internal(set) var isTimeShifted = false
+    /// Drives `statusText`, its spoken form and the lock-screen subtitle. nil when live.
+    @Published internal var timeShiftStatus: TimeShift.Status?
+    /// True for the 3 s the "Back to live" toast is up.
+    @Published public internal(set) var showsBackToLive = false
+    /// A dropped buffer is reconnecting live; toast once audio is back.
+    internal var rejoiningLive = false
+    internal var holdTimer: Timer?
+    #if os(iOS)
+    internal var holdBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
     internal var streamStartTime: Date?
     internal var wasAwaitingInitialBuffer = false
     internal var hasReceivedData = false
@@ -320,10 +335,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// Last elapsed time (seconds) written to MPNowPlayingInfoCenter for change-detection.
     /// nil when in radio mode or nothing is playing.
     internal var lastNowPlayingElapsed: Double?
-    internal var bufferedChannel: Channel?
-    internal var currentBufferFileURL: URL?
     internal var interruptionTime: Date?
-    internal var bufferPlaybackStartedAt: Date?
     /// True while an audio session interruption is active and VLC is being
     /// kept alive (short-interruption path).  Suppresses syncState reactions.
     internal var isRidingOutInterruption = false
@@ -488,6 +500,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             deferredReconnectWorkItem = nil
             releaseReconnectGuard()
         }
+        // Playing the paused station picks up from its buffer. LIVE and the
+        // automatic paths clear the hold or pass userInitiated: false.
+        if userInitiated, radioHold != nil, channel.id == currentChannel?.id, resumeFromBuffer() { return }
         // Don't tear down an active stream to restart the same channel.
         // During CarPlay reconnect, multiple PLAY commands and channel
         // selections can fire within seconds — each would needlessly
@@ -535,15 +550,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        if let oldURL = currentBufferFileURL {
-            timeShiftBuffer.deleteBufferFile(at: oldURL)
-            currentBufferFileURL = nil
-        }
-        isPlayingBufferedFile = false
-        bufferedChannel = nil
+        discardTimeShift()
         interruptionTime = nil
-        bufferPlaybackStartedAt = nil
-        timeShiftBuffer.cancelAndCleanup()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
         endBufferingBackgroundTask()
@@ -673,6 +681,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     internal func startStream(for channel: Channel, userInitiated: Bool) {
+        // A retry that outlived a pause must not restart the station.
+        guard radioHold == nil else { return }
         streamStartTime = Date()
         wasAwaitingInitialBuffer = false
         hasReceivedData = false
@@ -930,6 +940,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
               let elapsed = interruptionTime.map({ Date().timeIntervalSince($0) }),
               elapsed > 30,
               !isPlaying, !isBuffering else { return }
+        // Still interrupted (e.g. a call in progress): keep recording.
+        if radioHold != nil, AVAudioSession.sharedInstance().isOtherAudioPlaying { return }
 
         log.log("Stale interruption detected (\(Int(elapsed))s) for \"\(channel.name)\" — force-recovering", category: .interruption)
 
@@ -939,9 +951,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         interruptionFallbackWorkItem = nil
         clearInterruptionState()
         interruptionTime = nil
-        timeShiftBuffer.cancelAndCleanup()
 
-        play(channel: channel, userInitiated: false)
+        if !resumeFromBuffer() { play(channel: channel, userInitiated: false) }
     }
 
     /// Reschedule the state timer at a new interval if it differs from the current one.
@@ -963,6 +974,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
     }
     public func pause() {
+        pause(bufferingRadio: true)
+    }
+
+    /// - Parameter bufferingRadio: false pauses radio without recording it, so
+    ///   the next play is live (sleep timer, spec §5). Ignored for other sources.
+    public func pause(bufferingRadio: Bool) {
         // beads_mobilemusic-crr: pause = playback intent withdrawn — cancels
         // any scheduled post-interruption restart (same as stop()).
         playbackGeneration += 1
@@ -973,20 +990,16 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
-        if let oldURL = currentBufferFileURL {
-            timeShiftBuffer.deleteBufferFile(at: oldURL)
-            currentBufferFileURL = nil
+        if currentChannel != nil, audiobookSession == nil {
+            interruptionTime = nil
+            holdRadio(.paused, buffering: bufferingRadio)
+            return
         }
-        isPlayingBufferedFile = false
-        bufferedChannel = nil
-        timeShiftBuffer.cancelAndCleanup()
+        discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
-        if let start = listeningStartDate {
-            accumulatedListeningTime += Date().timeIntervalSince(start)
-            listeningStartDate = nil
-        }
+        bankListeningTime()
         timed("pause(): mediaPlayer.stop()") { mediaPlayer.stop() }
         // Drop anything still in the ring buffer so resuming doesn't
         // splash out the tail of pre-pause audio.
@@ -1109,19 +1122,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // playback after the user (or the system) has stopped.
         deferredReconnectWorkItem?.cancel()
         deferredReconnectWorkItem = nil
-        let wasPlayingBuffer = isPlayingBufferedFile
-        if let oldURL = currentBufferFileURL {
-            timeShiftBuffer.deleteBufferFile(at: oldURL)
-            currentBufferFileURL = nil
-        }
-        isPlayingBufferedFile = false
-        bufferedChannel = nil
-        // Cancel time-shift if: explicit user stop (no interruptedChannel),
-        // OR we were playing the buffer (old buffer is done, need fresh state).
-        // Don't cancel when interrupting a live stream — capture is about to start.
-        if wasPlayingBuffer || interruptedChannel == nil {
-            timeShiftBuffer.cancelAndCleanup()
-        }
+        discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
@@ -1151,19 +1152,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isBuffering = false
         currentArtwork = nil
         sxmArtwork = nil
-        if interruptedChannel != nil {
-            // Interruption — keep polling so track history stays current.
-            // Leave the AVAudioEngine's intent intact: we expect to resume,
-            // and the config-change observer should still follow route flips.
-            interruptionTime = Date()
-            sxmService.suspendForTimeShift()
-        } else {
-            // Genuine stop (user stop or CarPlay disconnect) — tear the render
-            // engine down too. Without this the config-change observer restarts
-            // it on the post-stop route change and leaves it running idle,
-            // which reads as "the session never ended" (bd tpu).
-            finishGenuineStopTeardown()
-        }
+        // Tear the render engine down too. Without this the config-change
+        // observer restarts it on the post-stop route change and leaves it
+        // running idle, which reads as "the session never ended" (bd tpu).
+        finishGenuineStopTeardown()
         streamTitle = nil
         streamArtist = nil
         clearNowPlayingInfo()
@@ -1174,7 +1166,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// interruption ends without a resume (beads_mobilemusic-lir).
     internal func finishGenuineStopTeardown() {
         interruptionTime = nil
-        bufferPlaybackStartedAt = nil
         sxmService.stopPolling()
         AudioOutput.shared.stop()
     }
@@ -1262,6 +1253,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         let vlcIsPlaying = mediaPlayer.isPlaying
         let vlcState = mediaPlayer.state
 
+        // The buffer ran dry or can't be played: go live. A fresh player also
+        // reports .stopped until it opens, so that one needs a grace period.
+        if let behindLive, vlcState == .ended || vlcState == .error
+            || (vlcState == .stopped && Date().timeIntervalSince(behindLive.startedAt) > 2) {
+            rejoinLive()
+            return
+        }
+
         // VLC reports .buffering state and isPlaying=false continuously
         // for live streams even while audio is actively playing.
         // Use demux bitrate as a reliable indicator of actual playback.
@@ -1277,7 +1276,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // Don't declare "playing" until audio frames are actually decoded.
         let audioDecoded = mediaPlayer.media?.statistics.decodedAudio ?? 0
         let awaitingInitialBuffer = streamStartTime != nil && audioDecoded == 0
-            && !isPlayingBufferedFile
+            && behindLive == nil
         // j41: nothing was ever heard from this source.  VLC can reach .playing
         // and then .ended/.stopped at time 0 with no audio output (an MP4 with
         // moov at the end on a server without Range support decodes 0–1 blocks,
@@ -1347,7 +1346,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 // (has received data, decoded audio frames) but data flow
                 // has now stopped without any VLC error or state change.
                 // Auto-reconnect after dataFlowStaleTimeout seconds.
-                if hasReceivedData, lastActiveDecodedAudio > 0,
+                // A starved time-shift buffer ends on its own (rejoinLive).
+                if behindLive == nil, hasReceivedData, lastActiveDecodedAudio > 0,
                    let lastFlow = lastDataFlowTime,
                    Date().timeIntervalSince(lastFlow) > dataFlowStaleTimeout,
                    let channel = currentChannel {
@@ -1420,33 +1420,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .ended:
                 isPlaying = false
                 isBuffering = false
-                if isPlayingBufferedFile, let channel = bufferedChannel {
-                    // Time-shift buffer path (radio): clean up and chain to next
-                    // buffer or reconnect live.  Unchanged from pre-d6q.3.
-                    if let oldURL = currentBufferFileURL {
-                        timeShiftBuffer.deleteBufferFile(at: oldURL)
-                        currentBufferFileURL = nil
-                    }
-
-                    // Stop the continuation capture and check for a next buffer
-                    let nextBuffer = timeShiftBuffer.stopCapture()
-                    if let nextBuffer {
-                        log.log("Buffer ended, chaining to next buffer for \"\(channel.name)\"", category: .player)
-                        playBufferedFile(nextBuffer, for: channel)
-                    } else {
-                        log.log("Buffer ended, caught up to live for \"\(channel.name)\"", category: .player)
-                        isPlayingBufferedFile = false
-                        bufferedChannel = nil
-                        // Reset isActiveSession so play() doesn't skip with
-                        // "already active" — VLC just finished the buffer file
-                        // and has no data; it needs a fresh live connection.
-                        isActiveSession = false
-                        stateTimer?.invalidate()
-                        stateTimer = nil
-                        timeShiftBuffer.cancelAndCleanup()
-                        play(channel: channel, userInitiated: false)
-                    }
-                } else if currentChannel != nil, (mediaPlayer.media?.statistics.readBytes ?? 0) == 0 {
+                if currentChannel != nil, (mediaPlayer.media?.statistics.readBytes ?? 0) == 0 {
                     // Radio ended with 0 bytes (e.g. Icecast at its listener
                     // cap closes with an empty body) — same as a 0-byte .stopped.
                     // isPlaying/isBuffering were reset above; the probe re-raises
@@ -1496,13 +1470,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             }
         }
 
-        // During buffer playback, estimate what time the audio is from
-        // and show the matching SXM track from history
-        if isPlayingBufferedFile, let intTime = interruptionTime, let pbStart = bufferPlaybackStartedAt {
-            let elapsed = Date().timeIntervalSince(pbStart)
-            let estimatedAudioTime = intTime.addingTimeInterval(elapsed)
-            sxmService.showTrack(at: estimatedAudioTime)
-        }
+        if isPlaying { finishRejoiningLive() }
 
         // 65x.1: Scrobble submission threshold check — library only.
         // Runs every timer tick so even a final tick just before .ended can
@@ -1580,9 +1548,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
 
         let newText: String
-        if isPlayingBufferedFile {
-            let duration = String(format: "%.0f", timeShiftBuffer.capturedDuration)
-            newText = "Catching up \u{00B7} \(duration)s behind"
+        if let timeShiftStatus {
+            newText = TimeShift.statusLine(timeShiftStatus)
         } else if isBuffering {
             newText = "Buffering... (cache: \(Int(bufferDuration))s)"
         } else if isPlaying {
