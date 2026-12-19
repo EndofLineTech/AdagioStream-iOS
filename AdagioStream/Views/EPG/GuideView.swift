@@ -42,6 +42,15 @@ struct GuideView: View {
     @EnvironmentObject var audioPlayer: AudioPlayerService
     @Environment(\.dismiss) private var dismiss
 
+    private var emptyState: ChannelListEmptyState? {
+        ChannelListEmptyState.resolve(
+            channelCount: providerManager.channels.count,
+            groupCount: providerManager.allGroupCounts.count,
+            providerCount: providerManager.providers.count,
+            loadFailed: providerManager.channelLoadError != nil
+        )
+    }
+
     var body: some View {
         Group {
             if providerManager.isLoading && providerManager.channels.isEmpty {
@@ -52,7 +61,7 @@ struct GuideView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if providerManager.sortedVisibleGroups.isEmpty {
-                if providerManager.channels.isEmpty && !providerManager.allGroupCounts.isEmpty {
+                if emptyState == .allGroupsHidden {
                     EmptyStateView(
                         title: "All Groups Hidden",
                         systemImage: "eye.slash",

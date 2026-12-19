@@ -320,6 +320,7 @@ public final class ProviderManager: ObservableObject {
         // AddProviderView's Cancel/dismiss) must never see a half-added provider.
         guard !Task.isCancelled else { return }
 
+        await retryUnreadableEnabledGroups()
         // Includes groups of accounts that aren't loaded, which must not count as new.
         let knownGroups = Set(rawChannels.map(\.group))
             .union(savedEnabledGroups ?? [])
@@ -1111,6 +1112,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func toggleGroupEnabled(_ group: String) async {
+        await retryUnreadableEnabledGroups()
         enabledGroupsFileUnreadable = false
         if savedEnabledGroups != nil {
             if savedEnabledGroups?.remove(group) == nil {
@@ -1126,6 +1128,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func setAllGroupsEnabled(_ enabled: Bool) async {
+        await retryUnreadableEnabledGroups()
         enabledGroupsFileUnreadable = false
         savedEnabledGroups = enabled ? nil : []
         await saveEnabledGroups()
@@ -1199,6 +1202,15 @@ public final class ProviderManager: ObservableObject {
     /// file is then left alone until the user changes a group, so that a read
     /// error (or a launch with the data not yet readable) cannot cost them their choices.
     private var enabledGroupsFileUnreadable = false
+
+    /// Before a change is applied on top of the saved choice: if the file could not
+    /// be read earlier, try once more. When it now reads, the change builds on its
+    /// content; otherwise the flag and the in-memory state stay as they were.
+    private func retryUnreadableEnabledGroups() async {
+        guard enabledGroupsFileUnreadable else { return }
+        let loaded = await loadEnabledGroups()
+        if !enabledGroupsFileUnreadable { savedEnabledGroups = loaded }
+    }
 
     private func saveEnabledGroups() async {
         guard !enabledGroupsFileUnreadable else { return }

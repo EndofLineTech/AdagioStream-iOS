@@ -71,21 +71,22 @@ final class GroupPreferenceTests: XCTestCase {
         await manager.loadChannels()
         manager.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
         XCTAssertEqual(manager.favoriteGroupOrder, ["A1", "B2", "B1"])
+        // The save is an unawaited Task: let it land before tearDown and the next test.
+        await waitForSavedFavorites(["A1", "B2", "B1"])
     }
 
-    /// Two missing groups in a row, at the start and in the middle.
-    func testReorderingSkipsTwoMissingGroupsInARow() async throws {
-        try await persistence.save(["A1", "A2", "B1", "B2"], to: favoritesFile)
-        let manager = makeManager(["B": ["B1", "B2"]], failing: ["A"])
-        await manager.loadChannels()
-        manager.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
-        XCTAssertEqual(manager.favoriteGroupOrder, ["A1", "A2", "B2", "B1"])
-
-        try await persistence.save(["B1", "A1", "A2", "B2"], to: favoritesFile)
-        let second = makeManager(["B": ["B1", "B2"]], failing: ["A"])
-        await second.loadChannels()
-        second.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
-        XCTAssertEqual(second.favoriteGroupOrder, ["B2", "A1", "A2", "B1"])
+    /// Two missing groups in a row, at the start and in the middle. Pure: no manager,
+    /// no save (moveGroupFavorite saves in an unawaited Task).
+    func testReorderingSkipsTwoMissingGroupsInARow() {
+        let visible: [[String]] = [["B1"], ["B2"]]
+        let atStart = ProviderManager.reorderedFavoriteOrder(
+            ["A1", "A2", "B1", "B2"], groups: visible, from: IndexSet(integer: 1), to: 0
+        )
+        XCTAssertEqual(atStart, ["A1", "A2", "B2", "B1"])
+        let inMiddle = ProviderManager.reorderedFavoriteOrder(
+            ["B1", "A1", "A2", "B2"], groups: visible, from: IndexSet(integer: 1), to: 0
+        )
+        XCTAssertEqual(inMiddle, ["B2", "A1", "A2", "B1"])
     }
 
     func testUserCanStillRemoveAFavoriteGroup() async throws {
@@ -186,7 +187,8 @@ final class GroupPreferenceTests: XCTestCase {
         let state = ChannelListEmptyState.resolve(
             channelCount: manager.channels.count,
             groupCount: manager.allGroupCounts.count,
-            providerCount: manager.providers.count
+            providerCount: manager.providers.count,
+            loadFailed: manager.channelLoadError != nil
         )
         XCTAssertEqual(state, .allGroupsHidden)
         let saved = await savedEnabled()
@@ -194,10 +196,16 @@ final class GroupPreferenceTests: XCTestCase {
     }
 
     func testEmptyStateChoice() {
-        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 2, providerCount: 0), .allGroupsHidden)
-        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 0, providerCount: 0), .noAccounts)
-        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 0, providerCount: 1), .noChannels)
-        XCTAssertNil(ChannelListEmptyState.resolve(channelCount: 1, groupCount: 2, providerCount: 1))
+        typealias State = ChannelListEmptyState
+        // (channels, groups, providers, loadFailed)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 2, providerCount: 0, loadFailed: false), .allGroupsHidden)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 2, providerCount: 2, loadFailed: false), .allGroupsHidden)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 2, providerCount: 2, loadFailed: true), .loadFailed)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 0, providerCount: 2, loadFailed: true), .loadFailed)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 0, providerCount: 0, loadFailed: false), .noAccounts)
+        XCTAssertEqual(State.resolve(channelCount: 0, groupCount: 0, providerCount: 1, loadFailed: false), .noChannels)
+        XCTAssertNil(State.resolve(channelCount: 1, groupCount: 2, providerCount: 1, loadFailed: false))
+        XCTAssertNil(State.resolve(channelCount: 1, groupCount: 2, providerCount: 1, loadFailed: true))
     }
 
     // MARK: - Unreadable file
@@ -222,6 +230,20 @@ final class GroupPreferenceTests: XCTestCase {
         await manager.toggleGroupEnabled("A1")
         let saved = await savedEnabled()
         XCTAssertEqual(saved, ["B1"])
+    }
+
+    /// The file is readable again by the time the user changes a group: the change
+    /// builds on what it holds, not on what was loaded.
+    func testGroupChangeRereadsAFileThatWasUnreadable() async throws {
+        let url = await enabledFileURL()
+        try Data("not json".utf8).write(to: url)
+        let manager = makeManager(["A": ["A1", "A2"]])
+        await manager.loadChannels()
+
+        try await persistence.save(["A1", "Z9"], to: enabledFile)
+        await manager.toggleGroupEnabled("A2")
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1", "Z9", "A2"])
     }
 
     func testEnabledFileWithAnEmptyListIsRemoved() async throws {
@@ -259,6 +281,15 @@ final class GroupPreferenceTests: XCTestCase {
     private static func makeChannel(_ group: String) -> Channel {
         let url = URL(string: "https://example.com/\(group)")!
         return Channel(id: "id-\(group)", name: group, streamURL: url, group: group)
+    }
+
+    private func waitForSavedFavorites(_ expected: [String]) async {
+        for _ in 0..<200 {
+            let saved = await savedFavorites()
+            if saved == expected { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("The reordered favorites were never saved")
     }
 
     private func savedFavorites() async -> [String] {

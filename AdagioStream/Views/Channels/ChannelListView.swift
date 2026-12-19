@@ -19,7 +19,8 @@ struct ChannelListView: View {
         ChannelListEmptyState.resolve(
             channelCount: providerManager.channels.count,
             groupCount: providerManager.allGroupCounts.count,
-            providerCount: providerManager.providers.count
+            providerCount: providerManager.providers.count,
+            loadFailed: providerManager.channelLoadError != nil
         ) == .allGroupsHidden
     }
 

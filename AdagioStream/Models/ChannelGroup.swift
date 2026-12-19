@@ -25,15 +25,20 @@ public struct ChannelGroup: Identifiable, Hashable {
     }
 }
 
-/// Why a channel screen has nothing to list. `allGroupsHidden` goes first: the
-/// groups filter empties `channels`, but `allGroupCounts` still has every group,
-/// and a Retry (or "add an account") would not help.
+/// Why a channel screen has nothing to list. A load error comes before
+/// `allGroupsHidden`: an account that failed may be the one whose groups were
+/// shown, and the user needs its error and a Retry. `allGroupsHidden` goes next:
+/// the groups filter empties `channels`, but `allGroupCounts` still has every
+/// group, and a Retry (or "add an account") would not help there.
 public enum ChannelListEmptyState: Equatable {
-    case allGroupsHidden, noAccounts, noChannels
+    case loadFailed, allGroupsHidden, noAccounts, noChannels
 
-    /// `nil` when there are channels to show.
-    public static func resolve(channelCount: Int, groupCount: Int, providerCount: Int) -> ChannelListEmptyState? {
+    /// `nil` when there are channels to show. Callers handle "still loading" before this.
+    public static func resolve(
+        channelCount: Int, groupCount: Int, providerCount: Int, loadFailed: Bool
+    ) -> ChannelListEmptyState? {
         guard channelCount == 0 else { return nil }
+        if loadFailed { return .loadFailed }
         if groupCount > 0 { return .allGroupsHidden }
         return providerCount == 0 ? .noAccounts : .noChannels
     }
