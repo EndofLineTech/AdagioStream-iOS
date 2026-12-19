@@ -51,7 +51,14 @@ download button already goes through it.
 
 **Existing downloads** have no details. When online, a track that appears in any
 loaded album or playlist and is already downloaded should have its details
-saved. Until then the row reads `Unknown Track` instead of an ID.
+saved. Until then the row reads `Unknown Track` instead of an ID. The hook goes
+where albums and playlists load: `ViewModels/NavidromeLibraryViewModel+AlbumDetail.swift`
+(`loadTracks(for:)`) and `+Playlists.swift` (`loadPlaylist(id:)`).
+
+**Places that show the ID today** (all change to `Unknown Track`):
+`minimalTrack(from:)` (`Views/Settings/DownloadsView.swift:234`), the
+`displayTitle` of `OfflineTrackRow` (`MusicLibraryView.swift:644-660`) and the
+row's own `displayTitle` in `DownloadsView.swift:252`.
 
 **States**
 
@@ -101,8 +108,10 @@ deleted items.
 ## 4. Files and conflicts
 
 Part A: `Services/DownloadManager.swift`, `Services/NavidromeStore.swift`, the
-two lists above and `Services/DataDeletionService.swift`. Part B adds the three
-library view models.
+two lists above, `Services/DataDeletionService.swift`, and the album and playlist
+loaders `ViewModels/NavidromeLibraryViewModel+AlbumDetail.swift` and
+`+Playlists.swift` (for AC5). Part B adds the three library view models,
+including the artist loader.
 
 No change to the player, now-playing code or Settings options. Safe alongside
 the time-shift and sleep-timer work. `DataDeletionService.swift` is also touched
@@ -112,7 +121,7 @@ by the widget (t68.16); those edits are small and separate.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Should either app let people browse the library while the server is unreachable (Part B)? | **Not now.** Ship Part A, which makes iOS match what Android really does, and close t68.18. Track Part B as a feature missing on both apps. |
-| Q2 | If not, remove Android's unused code? | **Keep it** until Q1 is settled, with a note that nothing uses it. |
+| Q1 (parity-t68.27) | Should either app let people browse the library while the server is unreachable (Part B)? | **Not now.** Ship Part A, which makes iOS match what Android really does, and close t68.18. Track Part B as a feature missing on both apps. |
+| Q2 (parity-t68.27) | If not, remove Android's unused code? | **Keep it** until Q1 is settled, with a note that nothing uses it. |
 
 Part A can be built without either answer.

@@ -64,7 +64,8 @@ the icon is hidden and the text is read.
 
 | Case | Behavior |
 |---|---|
-| **Editing an Audiobookshelf account** | `AudiobookshelfAuth.login()` stores tokens in the Keychain under the account ID (`:171-211`). Test with a **temporary** ID and delete its tokens afterwards. A failed or cancelled test must leave the saved sign-in working. |
+| **Editing an Audiobookshelf account** | `AudiobookshelfAuth.login()` stores tokens in the Keychain under the account ID (`:171-211`). Don't use a temporary ID and clean up afterwards, because a cancelled sign-in can write its token after the cleanup. Instead build the test's `AudiobookshelfAuth` with in-memory `loadTokens`, `saveTokens` and `clearTokens` closures (its `init` takes all three, `:145-153`; `loadTokens` returns nothing and the others write to a local variable). Nothing reaches the Keychain, so the saved sign-in is untouched. |
+| Editing: is the password filled in? | Yes. `populateFromEditing()` copies the saved password into the field (`AddProviderView.swift:703-717`), so the button is enabled and tests the saved details. If the field is blank (for example a token-only SSO account), the button stays disabled as for any blank field. |
 | Audiobookshelf account that signs in with SSO | No password to test, so hide the button. The sign-in itself is the test. |
 | Server offers only SSO | Hide the button |
 | Device offline | The normal unreachable message. The form keeps its values. |
@@ -78,8 +79,8 @@ the icon is hidden and the text is read.
 - [ ] AC2: It is disabled with any required field blank, and while testing.
 - [ ] AC3: Correct details show `Connection successful`. Wrong password, unreachable host and wrong kind of server each show their own message.
 - [ ] AC4: Editing a tested field clears the result.
-- [ ] AC5: Testing doesn't create, change or sign out of any account. This is checked for an existing Audiobookshelf account, for success, failure and cancel.
-- [ ] AC6: No Keychain entry is left from a test.
+- [ ] AC5: Testing doesn't create, change or sign out of any account. This is checked for an existing Audiobookshelf account, for success, failure and cancel, using in-memory token closures.
+- [ ] AC6: A test never reads or writes the Keychain. A unit test passes in-memory closures and checks that they, not the Keychain, were used, including when the test is cancelled mid sign-in.
 - [ ] AC7: Save still works without a test and still rejects bad details.
 - [ ] AC8: VoiceOver announces the result once.
 
@@ -95,7 +96,7 @@ time-shift and sleep-timer work.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Add the button for M3U and Xtream too? Android has none, so it would be a new feature on both apps. | **No.** iOS already checks these on Save. Instead, file a gap for Android, which saves them with no check at all. |
-| Q2 | Should iOS block Save until a test passes, as Android does? | **No.** iOS checks on Save already, so this would only add a step. |
+| Q1 (parity-t68.22) | Add the button for M3U and Xtream too? Android has none, so it would be a new feature on both apps. | **No.** iOS already checks these on Save. Instead, file a gap for Android, which saves them with no check at all. |
+| Q2 (parity-t68.22) | Should iOS block Save until a test passes, as Android does? | **No.** iOS checks on Save already, so this would only add a step. |
 
 The work in §2 can be built without either answer.

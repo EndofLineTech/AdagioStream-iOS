@@ -23,7 +23,7 @@ paths are under `AdagioStream/`.
 | Current program | `start - end`, `LIVE` badge, title (2 lines), description (3 lines) | `ui/screens/epg/EPGView.kt:102-144` |
 | Next programs | Up to 3 titles on one line | `GuideScreen.kt:179-188` |
 | Clock | Re-evaluates every 30 s | `GuideViewModel.kt:88` |
-| Lookup key | `epgChannelID`, else the channel ID | `GuideViewModel.kt:63` |
+| Lookup key | The channel's own account entry (`<accountId>:` + `epgChannelID`, else the channel ID), then the shared entry under the bare ID. As changed by Android PR #65 (`c9341a3`, approved, not yet merged); iOS follows on `fix/epg-account-key`. | `GuideViewModel.kt:63`; `model/Channel.kt:20-25` |
 
 **The bead is out of date on one point.** It says Android also has a
 per-channel guide sheet. That sheet exists but nothing opens it:

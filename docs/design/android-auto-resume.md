@@ -128,8 +128,8 @@ for this use.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Today the startup channel plays when **any** controller connects and nothing is on the radio, even over a playing book. Change it? | **Yes.** Fix the book case now as a bug, and limit the auto-play to cars. The second part changes behavior some users may rely on, so it needs your OK. |
-| Q2 | Leaving the car stops playback on iOS. On Android, the time-shift branch stops it only for delayed radio. Match iOS for everything? | **Ask separately.** It isn't needed for this setting. I recommend matching iOS, because ADR 0003 gives the safety reasons. |
+| Q1 (parity-t68.24) | Today the startup channel plays when **any** controller connects and nothing is on the radio, even over a playing book. Change it? | **Yes.** Fix the book case now as a bug, and limit the auto-play to cars. The second part changes behavior some users may rely on, so it needs your OK. |
+| Q2 (parity-t68.25) | Leaving the car stops playback on iOS. On Android, the time-shift branch stops it only for delayed radio. Match iOS for everything? | **Ask separately.** It isn't needed for this setting. I recommend matching iOS, because ADR 0003 gives the safety reasons. |
 
 The setting can be built without either answer. Only the "replaces a book" bug
 must be fixed with it (AC4).

@@ -117,7 +117,7 @@ they merge, and observe the player from a separate type instead of editing it.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | You asked for artwork, but Android shows only the app icon. Show the real logo or cover on iOS? | **Yes**, and file a gap for Android to do the same. |
-| Q2 | Offer other sizes, such as small or lock screen? | **Not now.** Android has one layout, and medium is the closest match. |
+| Q1 (parity-t68.26) | You asked for artwork, but Android shows only the app icon. Show the real logo or cover on iOS? | **Yes**, and file a gap for Android to do the same. |
+| Q2 (parity-t68.26) | Offer other sizes, such as small or lock screen? | **Not now.** Android has one layout, and medium is the closest match. |
 
 Everything can be built without these answers. Artwork can start as the app icon.

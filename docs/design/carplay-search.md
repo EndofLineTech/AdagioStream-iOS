@@ -47,8 +47,9 @@ this behaves in a real car.
 - On iOS 27 or later, add a magnifying-glass button to the root list's
   navigation bar. Before iOS 27, show nothing.
 - Tapping it opens the system search screen. Results update as the user types.
-- Match names as Android does, over visible channels and custom playlist
-  entries (see Q2).
+- Match names over visible channels and custom playlist entries. This is the
+  recommended default, pending an answer to Q2 (parity-t68.23). Android also
+  searches hidden groups today.
 - Each result shows the channel name, its current subtitle and its logo, like
   the existing channel rows.
 - Choosing a result tunes it and opens Now Playing, through the existing
@@ -98,7 +99,7 @@ state or Settings.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Only iOS 27 users would get this. Build it now? | **Yes**, behind the version check. Don't build a substitute for older versions, since Apple doesn't allow one with this template. |
-| Q2 | Android's car search also finds channels in groups the user has hidden. Copy that? | **No.** Search visible channels only, like the phone search on both apps. Change Android to match. |
+| Q1 (parity-t68.23) | Only iOS 27 users would get this. Build it now? | **Yes**, behind the version check. Don't build a substitute for older versions, since Apple doesn't allow one with this template. |
+| Q2 (parity-t68.23) | Android's car search also finds channels in groups the user has hidden. Copy that? | **No.** Search visible channels only, like the phone search on both apps. Change Android to match. |
 
 The filter is one line either way, so building can start before Q2 is answered.
