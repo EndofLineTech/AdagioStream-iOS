@@ -106,7 +106,7 @@ public struct XtreamCodesAPI {
         public init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             categoryID = try values.textOrNumber(.categoryID) ?? values.decode(String.self, forKey: .categoryID)
-            categoryName = try values.decode(String.self, forKey: .categoryName)
+            categoryName = try values.textOrNumber(.categoryName) ?? values.decode(String.self, forKey: .categoryName)
         }
 
         enum CodingKeys: String, CodingKey {
@@ -139,9 +139,9 @@ public struct XtreamCodesAPI {
         public init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             streamID = try values.textOrNumber(.streamID).flatMap { Int($0) } ?? values.decode(Int.self, forKey: .streamID)
-            name = try values.decodeIfPresent(String.self, forKey: .name)
-            streamIcon = try values.decodeIfPresent(String.self, forKey: .streamIcon)
-            epgChannelID = try values.decodeIfPresent(String.self, forKey: .epgChannelID)
+            name = values.textOrNumber(.name)
+            streamIcon = values.textOrNumber(.streamIcon)
+            epgChannelID = values.textOrNumber(.epgChannelID)
             categoryID = values.textOrNumber(.categoryID)
         }
 

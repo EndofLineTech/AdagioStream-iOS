@@ -319,6 +319,17 @@ public final class ProviderManager: ObservableObject {
         return auth
     }
 
+    /// False, with `error` set, when the tokens can't be stored: the account must not be saved.
+    private func storeTokens(of auth: AudiobookshelfAuth?) async -> Bool {
+        do {
+            try await auth?.storeTokens()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     /// `ssoTokens` come from an Audiobookshelf SSO sign-in.
     public func addProvider(
         _ provider: Provider, enableAllGroups: Bool = false, ssoTokens: AudiobookshelfAuth.Tokens? = nil
@@ -336,7 +347,7 @@ public final class ProviderManager: ObservableObject {
         // AddProviderView's Cancel/dismiss) must never see a half-added provider.
         guard !Task.isCancelled else { return }
 
-        await auth?.storeTokens()
+        guard await storeTokens(of: auth) else { return }
         await retryUnreadableEnabledGroups()
         // Favorites don't count here: they outlive the account they came from.
         let hadAccountGroups = !providerRawChannels.isEmpty
@@ -431,7 +442,7 @@ public final class ProviderManager: ObservableObject {
         // beads_mobilemusic-uxb.1: same cancellation re-check as addProvider.
         guard !Task.isCancelled else { return }
 
-        await auth?.storeTokens()
+        guard await storeTokens(of: auth) else { return }
         // Changed details mean a different guide: drop the old one, keep it otherwise.
         if providers[index].type != provider.type { removeEPG(for: provider.id) }
         providers[index] = provider
@@ -635,11 +646,15 @@ public final class ProviderManager: ObservableObject {
 
     /// Reloads every account. Cancelling the caller (a closed form) doesn't stop it, as on
     /// Android: a load cut short leaves no channels. A call during a load waits for it, and
-    /// the load runs again when the accounts changed meanwhile.
+    /// the load runs again when the accounts changed meanwhile. With no accounts left
+    /// (Delete All Data) the running load is stopped instead.
     public func loadChannels() async {
-        if let channelLoad {
+        if let running = channelLoad {
             DebugLogger.shared.log("loadChannels: already loading — waiting for it", category: .providers)
-            return await channelLoad.value
+            if providers.isEmpty { running.cancel() }
+            await running.value
+            if running.isCancelled { await loadChannels() }
+            return
         }
         isLoading = true
         let load = Task {
@@ -647,7 +662,7 @@ public final class ProviderManager: ObservableObject {
             repeat {
                 enabled = providers.filter(\.isEnabled)
                 await loadChannels(of: enabled)
-            } while enabled != providers.filter(\.isEnabled)
+            } while !Task.isCancelled && enabled != providers.filter(\.isEnabled)
             channelLoad = nil
             isLoading = false
         }
@@ -717,6 +732,8 @@ public final class ProviderManager: ObservableObject {
                 )
             }
         }
+        // Stopped: the accounts are gone, so publish nothing.
+        guard !Task.isCancelled else { return }
         channelCountByProvider = counts
         DebugLogger.shared.log(
             "loadChannels: done — \(allChannels.count) channels from \(counts.count)/\(enabled.count) providers, \(errors.count) failed",

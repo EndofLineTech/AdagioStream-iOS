@@ -355,18 +355,18 @@ final class GroupPreferenceTests: XCTestCase {
         let added = manager.providers.removeLast()
         await manager.loadChannels()
 
-        let reloadStarted = expectation(description: "reload started")
-        reloadStarted.assertForOverFulfill = false
+        let gate = Gate()
         manager.providerChannelLoader = { provider in
             if manager.providers.count == 2 {
-                reloadStarted.fulfill()
-                try await Task.sleep(nanoseconds: 100_000_000) // throws when cancelled, like a download
+                await gate.hold()
+                try Task.checkCancellation() // as a download would
             }
             return [Self.makeChannel(provider.name + "1")]
         }
         let save = Task { await manager.saveNewProvider(added) }
-        await fulfillment(of: [reloadStarted], timeout: 5)
+        await fulfillment(of: [gate.reached], timeout: 5)
         save.cancel()
+        gate.open()
         await save.value
 
         XCTAssertNil(manager.error)
@@ -377,16 +377,15 @@ final class GroupPreferenceTests: XCTestCase {
     func testCancellingTheCheckStoresNothing() async throws {
         let manager = makeManager(["A": ["A1"]])
         let added = manager.providers.removeLast()
-        let checkStarted = expectation(description: "check started")
-        checkStarted.assertForOverFulfill = false
+        let gate = Gate()
         manager.providerChannelLoader = { _ in
-            checkStarted.fulfill()
-            try await Task.sleep(nanoseconds: 100_000_000)
+            await gate.hold()
             return [Self.makeChannel("A1")]
         }
         let save = Task { await manager.saveNewProvider(added) }
-        await fulfillment(of: [checkStarted], timeout: 5)
+        await fulfillment(of: [gate.reached], timeout: 5)
         save.cancel()
+        gate.open()
         await save.value
         XCTAssertTrue(manager.providers.isEmpty)
     }
@@ -396,26 +395,54 @@ final class GroupPreferenceTests: XCTestCase {
         let manager = makeManager(["A": ["A1"], "B": ["B1"]])
         let added = manager.providers.removeLast()
         let first = manager.providers[0]
-        let loadStarted = expectation(description: "load started")
-        loadStarted.assertForOverFulfill = false
+        var gate = Gate()
         manager.providerChannelLoader = { provider in
-            if provider.name == "A" {
-                loadStarted.fulfill()
-                try await Task.sleep(nanoseconds: 200_000_000)
-            }
+            if provider.name == "A" { await gate.hold() }
             return [Self.makeChannel(provider.name + "1")]
         }
         let load = Task { await manager.loadChannels() }
-        await fulfillment(of: [loadStarted], timeout: 5)
-        await manager.saveNewProvider(added, enableAllGroups: true)
-        XCTAssertEqual(Set(manager.channels.map(\.group)), ["A1", "B1"])
+        await fulfillment(of: [gate.reached], timeout: 5)
+        let save = Task { await manager.saveNewProvider(added, enableAllGroups: true) }
+        for _ in 0..<500 where manager.providers.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        gate.open()
+        await save.value
         await load.value
+        XCTAssertEqual(Set(manager.channels.map(\.group)), ["A1", "B1"])
 
+        gate = Gate()
         let reload = Task { await manager.loadChannels() }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await fulfillment(of: [gate.reached], timeout: 5)
         await manager.deleteProvider(first)
+        gate.open()
         await reload.value
         XCTAssertEqual(manager.channels.map(\.group), ["B1"])
+    }
+
+    /// Delete All Data empties the list, then loads: it must not wait for a slow server.
+    func testLoadingWithNoAccountsLeftStopsTheRunningLoad() async throws {
+        let manager = makeManager(["A": ["A1"]])
+        let started = expectation(description: "load started")
+        started.assertForOverFulfill = false
+        manager.providerChannelLoader = { _ in
+            started.fulfill()
+            try await Task.sleep(nanoseconds: 30_000_000_000) // throws when cancelled, like a download
+            return [Self.makeChannel("A1")]
+        }
+        let slow = Task { await manager.loadChannels() }
+        await fulfillment(of: [started], timeout: 5)
+        manager.providers = []
+        let finished = expectation(description: "load finished")
+        Task {
+            await manager.loadChannels()
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertTrue(manager.channels.isEmpty)
+        XCTAssertNil(manager.error)
+        XCTAssertFalse(manager.isLoading)
+        await slow.value
     }
 
     // MARK: - Unreadable file
@@ -641,6 +668,28 @@ final class GroupPreferenceTests: XCTestCase {
     }
 
     private struct Offline: Error {}
+
+    /// Holds its first caller until `open()`, so a test decides what happens during a load.
+    @MainActor
+    private final class Gate {
+        let reached = XCTestExpectation(description: "loader reached")
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var wasUsed = false
+
+        func hold() async {
+            guard !wasUsed else { return }
+            wasUsed = true
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                reached.fulfill()
+            }
+        }
+
+        func open() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
 
     /// One M3U account per key in `groups` and per name in `failing`, sorted by
     /// name, with one channel per group.

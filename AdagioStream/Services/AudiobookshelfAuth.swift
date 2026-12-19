@@ -99,6 +99,7 @@ public actor AudiobookshelfAuth {
         /// Refresh itself failed — caller must force re-login (tokens cleared).
         case reauthRequired
         case malformedResponse
+        case tokensNotStored
         case network(Error)
 
         public var errorDescription: String? {
@@ -108,6 +109,7 @@ public actor AudiobookshelfAuth {
             case .refreshFailed(let code): return "Session refresh failed (HTTP \(code))."
             case .reauthRequired: return "Your session expired. Please sign in again."
             case .malformedResponse: return "The server response was not in the expected format."
+            case .tokensNotStored: return "The sign-in could not be stored on this device. The account was not saved."
             case .network(let e): return "Cannot reach the server: \(e.localizedDescription)"
             }
         }
@@ -136,7 +138,7 @@ public actor AudiobookshelfAuth {
     // MARK: - Injection seams (tests override these; production uses Keychain)
 
     private let loadTokens: (String) -> Tokens?
-    private let saveTokens: (Tokens, String) -> Void
+    private let saveTokens: (Tokens, String) throws -> Void
     private let clearTokens: (String) -> Void
 
     // MARK: - Init
@@ -151,7 +153,7 @@ public actor AudiobookshelfAuth {
         providerID: String,
         session: URLSession? = nil,
         loadTokens: ((String) -> Tokens?)? = nil,
-        saveTokens: ((Tokens, String) -> Void)? = nil,
+        saveTokens: ((Tokens, String) throws -> Void)? = nil,
         clearTokens: ((String) -> Void)? = nil
     ) {
         self.host = host
@@ -274,11 +276,19 @@ public actor AudiobookshelfAuth {
     }
 
     /// The account passed its check and is being saved: store its tokens. From here on,
-    /// refresh and 401-retry work the same for SSO and password accounts.
-    public func storeTokens() {
-        guard isUnsaved else { return }
+    /// refresh and 401-retry work the same for SSO and password accounts. If this throws,
+    /// the account must not be saved.
+    public func storeTokens() throws {
+        guard isUnsaved, let tokens else { return }
+        let old = loadTokens(tokenStoreKey)
+        do {
+            try saveTokens(tokens, tokenStoreKey)
+        } catch {
+            // KeychainService deletes the old item before it adds the new one: put it back.
+            if let old { try? saveTokens(old, tokenStoreKey) }
+            throw AuthError.tokensNotStored
+        }
         isUnsaved = false
-        if let tokens { persist(tokens) }
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -344,7 +354,7 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        if !isUnsaved { saveTokens(pair, tokenStoreKey) }
+        if !isUnsaved { try? saveTokens(pair, tokenStoreKey) }
     }
 
     private func forgetTokens() {
@@ -369,9 +379,8 @@ public actor AudiobookshelfAuth {
         return try? JSONDecoder().decode(Tokens.self, from: data)
     }
 
-    private static func keychainSave(_ tokens: Tokens, _ key: String) {
-        guard let data = try? JSONEncoder().encode(tokens) else { return }
-        try? KeychainService.save(data, for: key)
+    private static func keychainSave(_ tokens: Tokens, _ key: String) throws {
+        try KeychainService.save(JSONEncoder().encode(tokens), for: key)
     }
 
     private static func keychainClear(_ key: String) {

@@ -247,6 +247,21 @@ final class XtreamCodesAPITests: XCTestCase {
         XCTAssertEqual(channels.map(\.group), ["World", "Music", "Uncategorized"])
     }
 
+    func testNamesIconAndGuideIDAsNumbers() async throws {
+        let api = makeNetworkAPI(session: MockURLProtocolHandler.makeSession())
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: "[{\"category_id\":7,\"category_name\":2024}]"),
+            .init(json: "[{\"stream_id\":1,\"name\":538,\"stream_icon\":0,\"epg_channel_id\":99,\"category_id\":7}]"),
+        ]
+        let categories = try await api.getLiveCategories()
+        let streams = try await api.getLiveStreams()
+        let channel = try XCTUnwrap(api.convertToChannels(streams: streams, categories: categories).first)
+        XCTAssertEqual(channel.name, "538")
+        XCTAssertEqual(channel.group, "2024")
+        XCTAssertEqual(channel.epgChannelID, "99")
+        XCTAssertEqual(streams[0].streamIcon, "0")
+    }
+
     /// A stream without a usable ID can't be played, so it is still an error.
     func testUnreadableStreamIDStillFails() {
         let json = Data("{\"stream_id\":\"abc\",\"name\":\"A\"}".utf8)

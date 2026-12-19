@@ -9,6 +9,14 @@ final class AudiobookshelfSaveTests: XCTestCase {
 
     private final class TokenStore: @unchecked Sendable {
         var tokens: Tokens?
+        var rejected: Tokens?
+
+        /// Like KeychainService: the old item is gone before the new one is added.
+        func save(_ new: Tokens) throws {
+            tokens = nil
+            if new == rejected { throw KeychainService.KeychainError.saveFailed(-34018) }
+            tokens = new
+        }
     }
 
     private let store = TokenStore()
@@ -84,6 +92,21 @@ final class AudiobookshelfSaveTests: XCTestCase {
         }
     }
 
+    func testTokensThatCannotBeStoredRejectTheSave() async {
+        store.rejected = new
+        for password in ["", "p"] {
+            let tokens: Tokens? = password.isEmpty ? new : nil
+            for stored in [nil, account("good", password: password)] {
+                let manager = makeManager(stored: stored)
+                answer(librariesStatus: 200)
+                await manager.saveNewProvider(account("other", password: password), ssoTokens: tokens)
+                XCTAssertEqual(manager.providers.map(\.type), [stored?.type].compactMap { $0 })
+                XCTAssertEqual(store.tokens, stored == nil ? nil : old)
+                XCTAssertEqual(manager.error, "The sign-in could not be stored on this device. The account was not saved.")
+            }
+        }
+    }
+
     /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
     /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {
@@ -123,7 +146,7 @@ final class AudiobookshelfSaveTests: XCTestCase {
                 providerID: provider.id.uuidString,
                 session: MockURLProtocolHandler.makeSession(),
                 loadTokens: { _ in store.tokens },
-                saveTokens: { tokens, _ in store.tokens = tokens },
+                saveTokens: { tokens, _ in try store.save(tokens) },
                 clearTokens: { _ in store.tokens = nil }
             )
         }
