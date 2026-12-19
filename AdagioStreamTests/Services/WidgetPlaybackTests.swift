@@ -155,5 +155,15 @@ final class WidgetPlaybackTests: XCTestCase {
         XCTAssertEqual(player.currentChannel?.id, "1")
         XCTAssertTrue(player.isBuffering || player.isPlaying)
     }
+
+    /// The listener's own play is what may start sound after the sleep timer.
+    func testPlayWorksAfterTheSleepTimerPaused() async {
+        player.play(channel: one)
+        player.sleepPause(.countdown(remaining: 0, minutes: 5))
+        XCTAssertFalse(player.isBuffering || player.isPlaying)
+        await playback.perform(play: true)
+        XCTAssertEqual(player.currentChannel?.id, "1")
+        XCTAssertTrue(player.isBuffering || player.isPlaying)
+    }
 }
 #endif

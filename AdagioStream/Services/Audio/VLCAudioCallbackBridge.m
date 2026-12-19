@@ -57,6 +57,10 @@ static _Atomic bool adg_output_held = false;
 // stream ends, which would cut off the seconds still queued here.
 static _Atomic bool adg_ignore_player_flush = false;
 
+// Set when the player has delivered the last of an item.  It flushes right
+// after, about a second before that has been heard: that one flush is ignored.
+static _Atomic bool adg_drained = false;
+
 // Which attached player may use the ring.  stop() is asynchronous in this
 // MobileVLCKit, so a replaced player can still deliver samples, or a flush,
 // after its successor has started.
@@ -68,6 +72,7 @@ static _Atomic long adg_dropped_frames = 0;
 static _Atomic long adg_last_cb_count = 0;
 static _Atomic int_least64_t adg_last_cb_pts = 0;
 static _Atomic long adg_total_frames = 0;
+static _Atomic long adg_rendered_frames = 0;
 static _Atomic long adg_render_underruns = 0;
 static _Atomic long adg_render_calls = 0;
 
@@ -146,6 +151,7 @@ static uint64_t adg_ring_read_planar(float *left, float *right,
         right[i] = adg_ring_buffer[idx * ADG_FRAME_FLOATS + 1];
     }
     atomic_store_explicit(&adg_ring_tail, tail + to_read, memory_order_release);
+    atomic_fetch_add_explicit(&adg_rendered_frames, (long)to_read, memory_order_relaxed);
     return to_read;
 }
 
@@ -166,6 +172,8 @@ static bool adg_is_current(void *data) {
 static void adg_audio_play_cb(void *data, const void *samples,
                               unsigned count, int64_t pts) {
     if (!adg_is_current(data)) { return; }
+    // More after a drain: it wasn't the end, and the next flush is a seek's.
+    atomic_store_explicit(&adg_drained, false, memory_order_release);
     atomic_fetch_add_explicit(&adg_play_count, 1, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_count, (long)count, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_pts, (int_least64_t)pts, memory_order_relaxed);
@@ -182,11 +190,13 @@ static void adg_audio_pause_cb(void *data, int64_t pts) {
 static void adg_audio_resume_cb(void *data, int64_t pts) { }
 
 static void adg_audio_flush_cb(void *data, int64_t pts) {
+    if (adg_is_current(data) && atomic_exchange_explicit(&adg_drained, false, memory_order_acq_rel)) { return; }
     if (adg_is_current(data) && !atomic_load_explicit(&adg_ignore_player_flush, memory_order_acquire)) { adg_ring_flush(); }
 }
 
 static void adg_audio_drain_cb(void *data) {
-    // Let already-buffered audio play out; nothing to do.
+    // Let already-buffered audio play out.
+    if (adg_is_current(data)) { atomic_store_explicit(&adg_drained, true, memory_order_release); }
 }
 
 #pragma mark - VLCAudioCallbackBridge
@@ -221,6 +231,10 @@ static void adg_audio_drain_cb(void *data) {
 
 + (NSInteger)totalReceivedFrames {
     return (NSInteger)atomic_load_explicit(&adg_total_frames, memory_order_relaxed);
+}
+
++ (NSInteger)totalRenderedFrames {
+    return (NSInteger)atomic_load_explicit(&adg_rendered_frames, memory_order_relaxed);
 }
 
 + (NSInteger)renderUnderrunCount {
@@ -262,6 +276,7 @@ static void adg_audio_drain_cb(void *data) {
     atomic_fetch_add_explicit(&adg_format_count, 1, memory_order_relaxed);
 
     atomic_store_explicit(&adg_ignore_player_flush, false, memory_order_release);
+    atomic_store_explicit(&adg_drained, false, memory_order_release);
     uintptr_t token = atomic_fetch_add_explicit(&adg_current_player, 1, memory_order_acq_rel) + 1;
     libvlc_audio_set_callbacks(mp,
                                adg_audio_play_cb,
