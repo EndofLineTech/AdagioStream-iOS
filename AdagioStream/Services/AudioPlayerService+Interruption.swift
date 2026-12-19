@@ -543,6 +543,8 @@ extension AudioPlayerService {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             guard self.playbackGeneration == generation else {
                                 self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
+                                // Something else was chosen. A newer interruption has saved its API.
+                                if case .library = self.interruptedSource, self.interruptedQueueAPI == nil { self.dropStaleInterruptionCapture() }
                                 return
                             }
                             self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: elapsed, queueContext: savedContext)
@@ -646,9 +648,15 @@ extension AudioPlayerService {
             try AVAudioSession.sharedInstance().setActive(true)
             return false
         } catch {
-            log.log("Play refused, the audio session isn't available: \(error.localizedDescription)", category: .audioSession)
-            return true
+            log.log("Activating the audio session for Play failed: \(error.localizedDescription)", category: .audioSession)
+            return Self.refusesPlay(error)
         }
+    }
+
+    /// Any other error isn't a call, and may never go away by itself.
+    nonisolated static func refusesPlay(_ error: Error) -> Bool {
+        let code = AVAudioSession.ErrorCode(rawValue: (error as NSError).code)
+        return code == .insufficientPriority || code == .siriIsRecording
     }
 
     private func reactivateAndPlay(channel: Channel) {

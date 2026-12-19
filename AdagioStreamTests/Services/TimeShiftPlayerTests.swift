@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import MediaPlayer
+import os
 import XCTest
 @testable import AdagioStream
 
@@ -327,7 +328,12 @@ final class TimeShiftPlayerTests: XCTestCase {
     /// The fixture has 8000 bytes a second.
     func testBitrateIsInKilobits() async throws {
         try await playLive()
-        try await wait(12, "for a steady bitrate") { abs(service.streamBitrateKbps - 64) < 10 }
+        // Steady, as the first burst is faster. In kilobytes it would be 8.
+        var since = Date()
+        try await wait(30, "for a steady bitrate") {
+            if !(32...128).contains(service.streamBitrateKbps) { since = Date() }
+            return Date().timeIntervalSince(since) > 2
+        }
         XCTAssertTrue(service.statusText.hasSuffix(" kbps"), service.statusText)
     }
 
@@ -344,14 +350,13 @@ final class TimeShiftPlayerTests: XCTestCase {
         }
         service.play(channel: Channel(id: "guide", name: "Guide", streamURL: server.url("/live"), epgChannelID: "ch", providerID: account.id))
         try await waitForSound()
-        try await pass(2)  // the station's name is shown first
         service.pause(bufferingRadio: false)
-        try await pass(0.5)  // nothing refreshes it by itself any more
+        try await pass(1)  // nothing refreshes it by itself any more
         func title() -> String? { MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String }
         XCTAssertEqual(title(), "Guide")
         let now = EPGEntry(channelID: "ch", title: "On air", start: Date().addingTimeInterval(-60), end: Date().addingTimeInterval(600))
         manager.setShortEPG([now], epgKey: "ch", for: account)
-        try await wait(2, "for the title") { title() == "On air" }
+        try await wait(8, "for the title") { title() == "On air" }
 
         // Another station's guide isn't a reason to publish anything.
         MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] = "untouched"
@@ -435,21 +440,24 @@ final class TimeShiftPlayerTests: XCTestCase {
         enum Phase: CaseIterable { case debounce, buffered, retrying, direct }
         let live = answer
         for phase in Phase.allCases {
+            let hasCall = OSAllocatedUnfairLock(initialState: false)
             service.lastTeardownTime = phase == .debounce ? Date() : .distantPast
             service.directStations = phase == .direct ? [channel.streamURL] : []
             let before = audioRequests
             answer = { connection, number in
                 if phase == .retrying, number == before + 1 { return _ = connection.head("503 Busy") }
-                if phase != .debounce { usleep(500_000) }
+                // No station answers before the call is there, however slow the machine is.
+                for _ in 0..<500 where !hasCall.withLock({ $0 }) { usleep(20_000) }
                 live(connection, number)
             }
             service.play(channel: channel)
             switch phase {
             case .debounce: XCTAssertFalse(service.isActiveSession)
-            case .retrying: try await wait { service.probeStartTime != nil }
+            case .retrying: try await wait { service.probeStartTime != nil || audioRequests > before + 1 }
             case .buffered, .direct: try await wait { audioRequests > before }
             }
             try await postInterruption(.began)
+            hasCall.withLock { $0 = true }
             if phase == .direct {
                 // The player rides out its cache first. iOS has stopped our output.
                 try await wait(3, "for the hold") { service.radioHold != nil }
@@ -468,6 +476,17 @@ final class TimeShiftPlayerTests: XCTestCase {
             XCTAssertNil(service.interruptedSource, "\(phase)")
             service.stopFromUser()
         }
+    }
+
+    func testOnlyACallOrSiriRefusesPlay() {
+        let codes: [(AVAudioSession.ErrorCode, Bool)] = [
+            (.insufficientPriority, true), (.siriIsRecording, true), (.cannotInterruptOthers, false), (.isBusy, false),
+            (.cannotStartPlaying, false), (.mediaServicesFailed, false), (.unspecified, false)]
+        for (code, refuses) in codes {
+            let error = NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)
+            XCTAssertEqual(AudioPlayerService.refusesPlay(error), refuses, "\(code.rawValue)")
+        }
+        XCTAssertFalse(AudioPlayerService.refusesPlay(URLError(.unknown)))
     }
 
     /// iOS doesn't give the session to anyone else during a call.

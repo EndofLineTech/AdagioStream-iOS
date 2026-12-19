@@ -78,6 +78,20 @@ extension AudioPlayerService {
         pause(bufferingRadio: false)
     }
 
+    internal var isAtEndOfItem: Bool { hasPlayerEnded || audiobookSession?.hasFileEnded == true }
+
+    /// Whatever pauses at the end: the very end can't be reopened, so Play goes
+    /// on with what follows.
+    internal func holdAtEndOfItem() {
+        guard isAtEndOfItem, sleepHold == nil else { return }
+        if let file = audiobookSession?.currentFile {
+            holdForSleep(at: file.endOffset, end: file.endOffset)
+        } else if case .library = playbackSource {
+            let end = trackDuration ?? trackElapsed
+            holdForSleep(at: end, end: end)
+        }
+    }
+
     private func holdForSleep(at position: Double, end: Double?) {
         guard let source = playbackSource else { return }
         let atEnd = end.map { position >= $0 - SleepTimer.endTolerance } ?? false

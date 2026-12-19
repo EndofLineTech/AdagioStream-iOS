@@ -74,6 +74,10 @@ large jumps that delay ASC processing.
 - Moving to another spot in a paused song is kept when you press play.
 - Songs, audiobooks and podcasts are heard to the very end. The last second or two
   used to be cut off.
+- If the next episode, or the next file of a book, can't be opened for lack of signal,
+  it opens when the network is back, or when you press Play once.
+- Pausing in the last second of a book file or episode and pressing Play goes on with
+  what comes next.
 - A station that was still connecting when a call came in no longer starts during the
   call. It plays live afterwards.
 - Pressing Play or LIVE during a call no longer throws away the saved audio.

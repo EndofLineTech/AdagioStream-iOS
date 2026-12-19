@@ -189,7 +189,7 @@ extension AudioPlayerService {
         }
         // Offline mode but no local copy → surface a clear error.
         if offlineMode {
-            self.error = "This audiobook isn't downloaded for offline listening."
+            self.openingFailed("This audiobook isn't downloaded for offline listening.")
             return
         }
 
@@ -215,7 +215,7 @@ extension AudioPlayerService {
                 }
                 let timeline = AudiobookTimeline(session: session, bookId: book.id)
                 guard !timeline.files.isEmpty else {
-                    self.error = "This audiobook has no playable files."
+                    self.openingFailed("This audiobook has no playable files.")
                     return
                 }
                 // Resume point: explicit override → offline-max (unflushed) →
@@ -255,7 +255,7 @@ extension AudioPlayerService {
                     self.playDownloadedAudiobook(book, download: downloaded, via: api, startGlobalTime: startGlobalTime)
                     return
                 }
-                self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 self.log.log("playAudiobook failed: \(error)", category: .player)
             }
         }
@@ -278,7 +278,7 @@ extension AudioPlayerService {
     public func playDownloadedAudiobook(_ book: Audiobook, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil) {
         let timeline = download.timeline()
         guard !timeline.files.isEmpty else {
-            self.error = "This download is incomplete."
+            self.openingFailed("This download is incomplete.")
             return
         }
         playbackGeneration += 1
@@ -346,7 +346,7 @@ extension AudioPlayerService {
             return
         }
         if offlineMode {
-            self.error = "This episode isn't downloaded for offline listening."
+            self.openingFailed("This episode isn't downloaded for offline listening.")
             return
         }
 
@@ -363,7 +363,7 @@ extension AudioPlayerService {
                 }
                 let timeline = AudiobookTimeline(session: session, bookId: context.libraryItemId)
                 guard !timeline.files.isEmpty else {
-                    self.error = "This episode has no playable audio."
+                    self.openingFailed("This episode has no playable audio.")
                     return
                 }
                 let resume = AudioPlayerService.resumePosition(
@@ -414,7 +414,7 @@ extension AudioPlayerService {
                     self.playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime)
                     return
                 }
-                self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 self.log.log("playPodcastEpisode failed: \(error)", category: .player)
             }
         }
@@ -446,7 +446,7 @@ extension AudioPlayerService {
     public func playDownloadedEpisode(_ episode: ABSEpisodeDTO, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil) {
         let timeline = download.timeline()
         guard !timeline.files.isEmpty else {
-            self.error = "This download is incomplete."
+            self.openingFailed("This download is incomplete.")
             return
         }
         playbackGeneration += 1
@@ -493,6 +493,17 @@ extension AudioPlayerService {
         }
     }
 
+    /// After the end of an item this waits there, so that one Play opens what
+    /// follows, and so does the network when it comes back.
+    private func openingFailed(_ message: String) {
+        if audiobookSession?.hasFileEnded == true {
+            let wasMovingOn = isMovingOn
+            pause(bufferingRadio: false)
+            isMovingOn = wasMovingOn
+        }
+        error = message
+    }
+
     /// Loads one file into VLC seeked to `fileOffset` seconds. Mirrors the
     /// library-track VLC bootstrap; audiobooks never use the radio-only reconnect
     /// / probe / interruption-fallback machinery.
@@ -509,14 +520,15 @@ extension AudioPlayerService {
         }
         let generation = playbackGeneration
         Task { @MainActor in
-            guard let url = await session.api.streamURL(contentPath: file.contentPath) else {
-                self.error = "Could not build audiobook stream URL."
-                return
-            }
+            let url = await session.api.streamURL(contentPath: file.contentPath)
             // Something else was started meanwhile.
             guard self.audiobookSession === session else { return }
             // Paused meanwhile, perhaps by the sleep timer. Play loads it again.
             guard self.playbackGeneration == generation else { return }
+            guard let url else {
+                self.openingFailed("Could not build audiobook stream URL.")
+                return
+            }
             session.currentFile = file
             self.startAudiobookStream(url: url, seekTo: fileOffset)
         }
@@ -673,6 +685,7 @@ extension AudioPlayerService {
     internal func audiobookFileEnded() {
         guard let session = audiobookSession, !session.hasFileEnded else { return }
         session.hasFileEnded = true
+        isMovingOn = true
         // Report the file/episode boundary as progress before chaining.
         syncAudiobookProgress(force: true)
 
@@ -815,8 +828,10 @@ extension AudioPlayerService {
             sleepHold?.position = audiobookGlobalTime
             sleepHold?.atEnd = false
         }
-        // Moved back during the last second, when the player is already done: load it again.
-        if located.file.index == session.currentFile.index, !(isActiveSession && hasPlayerEnded) {
+        // Moved back at the end, when the player is already done: load it again.
+        // That wins over a next episode which is being opened.
+        if isAtEndOfItem { playbackGeneration += 1 }
+        if located.file.index == session.currentFile.index, !(isActiveSession && isAtEndOfItem) {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
             if pendingAudiobookSeekMs != nil {
                 pendingAudiobookSeekMs = ms  // still opening: go here instead
