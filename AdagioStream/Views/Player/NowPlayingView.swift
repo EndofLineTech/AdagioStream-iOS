@@ -299,8 +299,8 @@ struct NowPlayingView: View {
             }
         }
         .toast(audioPlayer.toast)
-        // d6q.6: Up-next queue sheet
         .messageAlert("Loved Songs Not Changed", $refused)
+        // d6q.6: Up-next queue sheet
         .sheet(isPresented: $showUpNext) {
             UpNextView()
         }
