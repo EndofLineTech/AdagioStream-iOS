@@ -37,7 +37,7 @@ final class M3UParserTests: XCTestCase {
         XCTAssertEqual(ch.group, "Uncategorized")
         XCTAssertNil(ch.logoURL)
         XCTAssertNil(ch.epgChannelID)
-        // Auto-generated UUID id
+        // Generated from name and address
         XCTAssertFalse(ch.id.isEmpty)
     }
 
@@ -142,5 +142,69 @@ final class M3UParserTests: XCTestCase {
         let channels = M3UParser.parse(content: content)
 
         XCTAssertEqual(channels.count, 2)
+    }
+
+    // MARK: - Stable IDs (beads_mobilemusic-m4bn)
+
+    private let noIDs = """
+        #EXTM3U
+        #EXTINF:-1 tvg-name="Alpha HD",Alpha
+        http://tv.example.com/live/alice/sesame/1.ts
+        #EXTINF:-1 tvg-id="",Beta
+        http://tv.example.com/live/alice/sesame/2.ts
+        """
+
+    func testChannelsWithoutTvgIDKeepTheirIDsAcrossLoads() {
+        let first = M3UParser.parse(content: noIDs).map(\.id)
+        let second = M3UParser.parse(content: noIDs).map(\.id)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(Set(first).count, 2)
+    }
+
+    /// Same rule as Android: `UUID.nameUUIDFromBytes("<tvg-name or title>|<url>")`.
+    /// The expected values come from that function.
+    func testIDsWithoutTvgIDMatchAndroid() {
+        let ids = M3UParser.parse(content: noIDs).map(\.id)
+        XCTAssertEqual(ids, ["33e3be96-f039-3963-a10e-bd50ec74d245", "2fc5c77c-c623-3771-bc25-fab49968ec0d"])
+    }
+
+    func testIDHoldsNoAddressOrLogin() {
+        for id in M3UParser.parse(content: noIDs).map(\.id) {
+            XCTAssertNotNil(UUID(uuidString: id))
+        }
+    }
+
+    func testRepeatedIDsAreCountedInPlaylistOrder() {
+        let content = """
+        #EXTINF:-1 tvg-id="espn",ESPN
+        http://example.com/1
+        #EXTINF:-1 tvg-id="espn",ESPN HD
+        http://example.com/2
+        #EXTINF:-1 tvg-id="espn",ESPN 4K
+        http://example.com/3
+        #EXTINF:-1,Same
+        http://example.com/4
+        #EXTINF:-1,Same
+        http://example.com/4
+        """
+        let channels = M3UParser.parse(content: content)
+        let ids = channels.map(\.id)
+        XCTAssertEqual(Array(ids.prefix(3)), ["espn", "espn#2", "espn#3"])
+        XCTAssertEqual(ids[4], ids[3] + "#2")
+        XCTAssertEqual(channels[1].epgChannelID, "espn", "the guide still matches the real tvg-id")
+    }
+
+    /// A playlist's own "espn#2" may already be a favourite, so a counter never takes it.
+    func testCounterNeverTakesAnIDFromThePlaylist() {
+        let content = """
+        #EXTINF:-1 tvg-id="espn",A
+        http://example.com/1
+        #EXTINF:-1 tvg-id="espn",B
+        http://example.com/2
+        #EXTINF:-1 tvg-id="espn#2",C
+        http://example.com/3
+        """
+        let ids = M3UParser.parse(content: content).map(\.id)
+        XCTAssertEqual(ids, ["espn", "espn#3", "espn#2"])
     }
 }

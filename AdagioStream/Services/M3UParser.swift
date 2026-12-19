@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct M3UParser {
@@ -49,7 +50,9 @@ public struct M3UParser {
                         if let streamURL = URL(string: nextLine),
                            let scheme = streamURL.scheme?.lowercased(),
                            ["http", "https", "rtsp", "rtmp", "mms"].contains(scheme) {
-                            let channel = parseChannel(from: info, streamURL: streamURL, extgrp: extgrp)
+                            let channel = parseChannel(
+                                from: info, streamURL: streamURL, address: nextLine, extgrp: extgrp
+                            )
                             channels.append(channel)
                         }
                         break
@@ -63,10 +66,47 @@ public struct M3UParser {
             i += 1
         }
 
-        return channels
+        return makingIDsUnique(channels)
     }
 
-    private static func parseChannel(from extinf: String, streamURL: URL, extgrp: String? = nil) -> Channel {
+    /// Channels can share a `tvg-id` (or name and address). The first keeps the ID, so
+    /// saved favorites still match; later ones get "#2", "#3"… as on Android. The
+    /// counter skips IDs that another channel in the playlist already has.
+    private static func makingIDsUnique(_ channels: [Channel]) -> [Channel] {
+        var used = Set(channels.map(\.id))
+        var seen = Set<String>()
+        var lastCount: [String: Int] = [:]
+        return channels.map { channel in
+            guard !seen.insert(channel.id).inserted else { return channel }
+            var count = lastCount[channel.id, default: 1] + 1
+            while !used.insert("\(channel.id)#\(count)").inserted { count += 1 }
+            lastCount[channel.id] = count
+            return Channel(
+                id: "\(channel.id)#\(count)",
+                name: channel.name,
+                streamURL: channel.streamURL,
+                logoURL: channel.logoURL,
+                group: channel.group,
+                epgChannelID: channel.epgChannelID
+            )
+        }
+    }
+
+    /// ID of a channel without a `tvg-id`: the same on every load, and the same as
+    /// Android's `UUID.nameUUIDFromBytes("<name>|<address>")`. The address can hold a
+    /// login, so only a hash of it is kept. MD5 because that function uses it; this
+    /// is an identifier, not a security check.
+    private static func stableID(name: String, address: String) -> String {
+        var bytes = Array(Insecure.MD5.hash(data: Data("\(name)|\(address)".utf8)))
+        bytes[6] = (bytes[6] & 0x0F) | 0x30 // UUID version 3
+        bytes[8] = (bytes[8] & 0x3F) | 0x80 // UUID variant
+        return NSUUID(uuidBytes: bytes).uuidString.lowercased()
+    }
+
+    /// `address` is the stream URL as written in the playlist.
+    private static func parseChannel(
+        from extinf: String, streamURL: URL, address: String, extgrp: String?
+    ) -> Channel {
         let tvgID = extinf.extractAttribute("tvg-id")
         let tvgName = extinf.extractAttribute("tvg-name")
         let tvgLogo = extinf.extractAttribute("tvg-logo")
@@ -82,8 +122,11 @@ public struct M3UParser {
 
         let logoURL: URL? = tvgLogo.flatMap { URL(string: $0) }
 
+        let hasTvgName = tvgName?.trimmingCharacters(in: .whitespaces).isEmpty == false
+        let idName = hasTvgName ? tvgName ?? displayName : displayName
+
         return Channel(
-            id: tvgID ?? UUID().uuidString,
+            id: tvgID ?? stableID(name: idName, address: address),
             name: displayName,
             streamURL: streamURL,
             logoURL: logoURL,
