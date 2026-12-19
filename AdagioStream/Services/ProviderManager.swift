@@ -1111,6 +1111,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func toggleGroupEnabled(_ group: String) async {
+        enabledGroupsFileUnreadable = false
         if savedEnabledGroups != nil {
             if savedEnabledGroups?.remove(group) == nil {
                 savedEnabledGroups?.insert(group)
@@ -1125,6 +1126,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func setAllGroupsEnabled(_ enabled: Bool) async {
+        enabledGroupsFileUnreadable = false
         savedEnabledGroups = enabled ? nil : []
         await saveEnabledGroups()
         applyGroupFilter()
@@ -1193,7 +1195,13 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// Set when the stored hidden-groups file exists but could not be read. The
+    /// file is then left alone until the user changes a group, so that a read
+    /// error (or a launch with the data not yet readable) cannot cost them their choices.
+    private var enabledGroupsFileUnreadable = false
+
     private func saveEnabledGroups() async {
+        guard !enabledGroupsFileUnreadable else { return }
         do {
             if let enabled = savedEnabledGroups {
                 try await persistence.save(Array(enabled), to: Constants.StorageKeys.enabledGroups)
@@ -1206,12 +1214,17 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadEnabledGroups() async -> Set<String>? {
-        let fileExists = await persistence.fileExists(Constants.StorageKeys.enabledGroups)
-        guard fileExists else { return nil }
-        let arr: [String] = await persistence.loadOrDefault(
-            from: Constants.StorageKeys.enabledGroups, default: []
-        )
-        // Empty set means corrupted data — treat as nil (all enabled)
+        enabledGroupsFileUnreadable = false
+        guard await persistence.fileExists(Constants.StorageKeys.enabledGroups) else { return nil }
+        let arr: [String]
+        do {
+            arr = try await persistence.load(from: Constants.StorageKeys.enabledGroups)
+        } catch {
+            // Keep the file; nil shows every group until the user changes one.
+            enabledGroupsFileUnreadable = true
+            return nil
+        }
+        // A file that decodes to an empty list can't be a real choice: drop it (all enabled).
         guard !arr.isEmpty else {
             await persistence.delete(Constants.StorageKeys.enabledGroups)
             return nil

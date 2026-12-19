@@ -118,7 +118,7 @@ struct PodcastEpisodeListView: View {
                     }
                 }
                 .accessibilityLabel(episode.title ?? "Episode")
-                .accessibilityValue(PodcastEpisodeRowView.accessibilityValue(for: episode))
+                .modifier(EpisodeAccessibilityValue(value: PodcastEpisodeRowView.accessibilityValue(for: episode)))
             }
             .listStyle(.plain)
             .refreshable { await viewModel.loadShowDetail(show) }
@@ -203,7 +203,7 @@ struct PodcastRecentEpisodesView: View {
                     PodcastEpisodeRowView(episode: entry.episode, showTitle: entry.showTitle)
                 }
                 .accessibilityLabel(entry.episode.title ?? "Episode")
-                .accessibilityValue(PodcastEpisodeRowView.accessibilityValue(for: entry.episode))
+                .modifier(EpisodeAccessibilityValue(value: PodcastEpisodeRowView.accessibilityValue(for: entry.episode)))
             }
             .listStyle(.plain)
             .refreshable { await viewModel.loadRecentEpisodes(order: order) }
@@ -281,8 +281,8 @@ struct PodcastEpisodeRowView: View {
 
     /// VoiceOver counterpart of the unplayed dot, worded as on Android. Applied
     /// by the lists, whose link label replaces this row's own accessibility.
-    static func accessibilityValue(for episode: ABSEpisodeDTO) -> String {
-        PodcastEpisodeEntry(episode: episode, showLibraryItemId: "", showTitle: nil).isUnplayed ? "Unplayed" : ""
+    static func accessibilityValue(for episode: ABSEpisodeDTO) -> String? {
+        PodcastEpisodeEntry(episode: episode, showLibraryItemId: "", showTitle: nil).isUnplayed ? "Unplayed" : nil
     }
 
     /// Localized display date for an episode's `pubDate`. Parses via the shared
@@ -437,3 +437,17 @@ struct EpisodeDownloadButton: View {
 }
 
 #endif // canImport(UIKit)
+
+/// Sets the VoiceOver value only when there is one: an empty value on a started
+/// episode could replace the progress percentage SwiftUI would announce.
+private struct EpisodeAccessibilityValue: ViewModifier {
+    let value: String?
+
+    func body(content: Content) -> some View {
+        if let value {
+            content.accessibilityValue(value)
+        } else {
+            content
+        }
+    }
+}

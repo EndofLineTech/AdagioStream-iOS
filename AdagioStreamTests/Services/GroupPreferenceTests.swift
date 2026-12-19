@@ -10,7 +10,11 @@ final class GroupPreferenceTests: XCTestCase {
     private let enabledFile = Constants.StorageKeys.enabledGroups
 
     override func setUp() async throws { await clearFiles() }
-    override func tearDown() async throws { await clearFiles() }
+    override func tearDown() async throws {
+        await clearFiles()
+        // The tests below save their example accounts to the simulator's Keychain.
+        KeychainService.delete(for: Constants.StorageKeys.providers)
+    }
 
     private func clearFiles() async {
         await persistence.delete(Constants.StorageKeys.favoriteGroups)
@@ -67,6 +71,21 @@ final class GroupPreferenceTests: XCTestCase {
         await manager.loadChannels()
         manager.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
         XCTAssertEqual(manager.favoriteGroupOrder, ["A1", "B2", "B1"])
+    }
+
+    /// Two missing groups in a row, at the start and in the middle.
+    func testReorderingSkipsTwoMissingGroupsInARow() async throws {
+        try await persistence.save(["A1", "A2", "B1", "B2"], to: favoritesFile)
+        let manager = makeManager(["B": ["B1", "B2"]], failing: ["A"])
+        await manager.loadChannels()
+        manager.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
+        XCTAssertEqual(manager.favoriteGroupOrder, ["A1", "A2", "B2", "B1"])
+
+        try await persistence.save(["B1", "A1", "A2", "B2"], to: favoritesFile)
+        let second = makeManager(["B": ["B1", "B2"]], failing: ["A"])
+        await second.loadChannels()
+        second.moveGroupFavorite(from: IndexSet(integer: 1), to: 0)
+        XCTAssertEqual(second.favoriteGroupOrder, ["B2", "A1", "A2", "B1"])
     }
 
     func testUserCanStillRemoveAFavoriteGroup() async throws {
@@ -149,6 +168,69 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertTrue(manager.isGroupEnabled("A1"))
         XCTAssertFalse(manager.isGroupEnabled("B1"))
         XCTAssertEqual(manager.newProviderInfo?.groupCount, 1)
+    }
+
+    /// The account now points at a service that has none of the saved group names.
+    func testEditingAnAccountToANewServiceKeepsSavedNamesAndReportsAllHidden() async throws {
+        try await persistence.save(["A1", "A2"], to: enabledFile)
+        var served: [String] = ["A1", "A2"]
+        let manager = makeManager([:], failing: ["A"])
+        manager.providerChannelLoader = { _ in served.map(Self.makeChannel) }
+        await manager.loadChannels()
+        XCTAssertFalse(manager.channels.isEmpty)
+
+        served = ["N1", "N2"]
+        await manager.updateProvider(manager.providers[0])
+
+        XCTAssertTrue(manager.channels.isEmpty)
+        let state = ChannelListEmptyState.resolve(
+            channelCount: manager.channels.count,
+            groupCount: manager.allGroupCounts.count,
+            providerCount: manager.providers.count
+        )
+        XCTAssertEqual(state, .allGroupsHidden)
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["A1", "A2"])
+    }
+
+    func testEmptyStateChoice() {
+        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 2, providerCount: 0), .allGroupsHidden)
+        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 0, providerCount: 0), .noAccounts)
+        XCTAssertEqual(ChannelListEmptyState.resolve(channelCount: 0, groupCount: 0, providerCount: 1), .noChannels)
+        XCTAssertNil(ChannelListEmptyState.resolve(channelCount: 1, groupCount: 2, providerCount: 1))
+    }
+
+    // MARK: - Unreadable file
+
+    private func enabledFileURL() async -> URL {
+        await persistence.baseDirectoryURL().appendingPathComponent(enabledFile)
+    }
+
+    /// A file that can't be read is left alone, even by a later account change.
+    func testUnreadableEnabledFileIsKeptUntilTheUserChangesAGroup() async throws {
+        let garbage = Data("not json".utf8)
+        let url = await enabledFileURL()
+        try garbage.write(to: url)
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        await manager.loadChannels()
+        XCTAssertEqual(try Data(contentsOf: url), garbage)
+
+        let added = manager.providers.removeLast()
+        await manager.addProvider(added, enableAllGroups: true)
+        XCTAssertEqual(try Data(contentsOf: url), garbage)
+
+        await manager.toggleGroupEnabled("A1")
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["B1"])
+    }
+
+    func testEnabledFileWithAnEmptyListIsRemoved() async throws {
+        try await persistence.save([String](), to: enabledFile)
+        let manager = makeManager(["A": ["A1"]])
+        await manager.loadChannels()
+        let url = await enabledFileURL()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertNil(manager.enabledGroups)
     }
 
     // MARK: - Helpers

@@ -52,10 +52,18 @@ struct GuideView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if providerManager.sortedVisibleGroups.isEmpty {
-                EmptyStateView(
-                    title: "No channels available",
-                    systemImage: "calendar"
-                )
+                if providerManager.channels.isEmpty && !providerManager.allGroupCounts.isEmpty {
+                    EmptyStateView(
+                        title: "All Groups Hidden",
+                        systemImage: "eye.slash",
+                        description: "Enable groups in Settings → Groups to see channels here."
+                    )
+                } else {
+                    EmptyStateView(
+                        title: "No channels available",
+                        systemImage: "calendar"
+                    )
+                }
             } else {
                 List {
                     ForEach(providerManager.sortedVisibleGroups) { group in

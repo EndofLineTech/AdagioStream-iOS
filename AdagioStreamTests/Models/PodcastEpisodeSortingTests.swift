@@ -153,7 +153,7 @@ final class PodcastEpisodeSortingTests: XCTestCase {
         let started = episodeWithProgress(id: "e2", progress: 0.5, finished: false)
         let finished = episodeWithProgress(id: "e3", progress: 1.0, finished: true)
         XCTAssertEqual(PodcastEpisodeRowView.accessibilityValue(for: unplayed), "Unplayed")
-        XCTAssertEqual(PodcastEpisodeRowView.accessibilityValue(for: started), "")
-        XCTAssertEqual(PodcastEpisodeRowView.accessibilityValue(for: finished), "")
+        XCTAssertNil(PodcastEpisodeRowView.accessibilityValue(for: started))
+        XCTAssertNil(PodcastEpisodeRowView.accessibilityValue(for: finished))
     }
 }
