@@ -46,7 +46,7 @@ enum ProviderFormValidation {
             result.name = "Name is required"
         }
 
-        if !isValidURL(host, allowedSchemes: allowedURLSchemes) {
+        if !isValidURL(host.trimmingCharacters(in: .whitespacesAndNewlines), allowedSchemes: allowedURLSchemes) {
             result.host = "Enter a valid URL (http/https)"
         }
 
@@ -68,8 +68,15 @@ enum ProviderFormValidation {
         host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
     }
 
+    /// Same copy is reused verbatim on Android.
     static let subsonicCleartextHTTPWarning =
-        "http is unencrypted. Your token auth is still safe, but the connection isn't private. Use https if your server supports it."
+        "This connection is not encrypted. Your credentials and library info could be visible on the network. Use https if your server supports it."
+
+    /// Server/playlist URL as the user typed it, minus surrounding whitespace.
+    /// Validation and every save path parse through here so they agree.
+    static func trimmedURL(_ string: String) -> URL? {
+        URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
 
     /// True when `string` parses as a URL whose scheme (case-insensitive) is
     /// in `allowedSchemes`.

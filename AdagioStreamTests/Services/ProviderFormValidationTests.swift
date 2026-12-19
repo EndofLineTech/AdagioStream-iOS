@@ -196,4 +196,19 @@ final class ProviderFormValidationTests: XCTestCase {
             XCTAssertFalse(ProviderFormValidation.isCleartextHTTP(host), host)
         }
     }
+
+    func testSurroundingWhitespaceInHostIsAcceptedAndTrimmed() {
+        let r = ProviderFormValidation.validate(
+            kind: .subsonic, name: "n", host: "  http://nas.local:4533 ", username: "u", password: "p"
+        )
+        XCTAssertNil(r.host)
+        XCTAssertEqual(ProviderFormValidation.trimmedURL("  http://nas.local:4533 ")?.absoluteString, "http://nas.local:4533")
+    }
+
+    func testCleartextWarningDoesNotClaimTokenAuthIsSafe() {
+        let w = ProviderFormValidation.subsonicCleartextHTTPWarning
+        XCTAssertFalse(w.localizedCaseInsensitiveContains("safe"))
+        XCTAssertTrue(w.contains("credentials"))
+        XCTAssertTrue(w.contains("https"))
+    }
 }

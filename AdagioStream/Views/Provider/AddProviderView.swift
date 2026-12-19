@@ -735,7 +735,7 @@ struct AddProviderView: View {
         let type: Provider.ProviderType
         switch formProviderType {
         case .m3u:
-            guard let url = URL(string: m3uURL) else {
+            guard let url = ProviderFormValidation.trimmedURL(m3uURL) else {
                 error = "Invalid playlist URL"
                 isSaving = false
                 return
@@ -749,7 +749,7 @@ struct AddProviderView: View {
             type = .m3u(url: url, epgURL: epg)
 
         case .xtreamCodes:
-            guard let host = URL(string: xcHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(xcHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -757,7 +757,7 @@ struct AddProviderView: View {
             type = .xtreamCodes(host: host, username: xcUsername, password: xcPassword)
 
         case .subsonic:
-            guard let host = URL(string: subsonicHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(subsonicHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
@@ -765,7 +765,7 @@ struct AddProviderView: View {
             type = .subsonic(host: host, username: subsonicUsername, password: subsonicPassword)
 
         case .audiobookshelf:
-            guard let host = URL(string: absHost) else {
+            guard let host = ProviderFormValidation.trimmedURL(absHost) else {
                 error = "Invalid server URL"
                 isSaving = false
                 return
