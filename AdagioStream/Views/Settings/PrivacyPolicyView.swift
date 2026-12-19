@@ -17,7 +17,7 @@ struct PrivacyPolicyView: View {
                     )
                     dataItem(
                         title: "Favorites and Playlists",
-                        detail: "Your favorited channels, saved songs, custom playlists, and favorite groups are stored locally."
+                        detail: "Your favorited channels, loved songs, custom playlists, and favorite groups are stored locally."
                     )
                     dataItem(
                         title: "Preferences",

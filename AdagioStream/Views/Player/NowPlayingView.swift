@@ -255,8 +255,8 @@ struct NowPlayingView: View {
                             Image(systemName: savedSongsManager.isSaved(trackID: track.id) ? "heart.fill" : "heart")
                                 .foregroundStyle(savedSongsManager.isSaved(trackID: track.id) ? .red : .secondary)
                         }
-                        .accessibilityLabel(savedSongsManager.isSaved(trackID: track.id) ? "Remove from Saved" : "Save")
-                        .accessibilityValue(savedSongsManager.isSaved(trackID: track.id) ? "Saved" : "Not saved")
+                        .accessibilityLabel(savedSongsManager.isSaved(trackID: track.id) ? "Remove from Loved" : "Love")
+                        .accessibilityValue(savedSongsManager.isSaved(trackID: track.id) ? "Loved" : "Not loved")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

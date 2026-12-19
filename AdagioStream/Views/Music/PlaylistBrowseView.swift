@@ -256,7 +256,7 @@ struct PlaylistDetailView: View {
                 )
             }
             .alert(
-                "Save Error",
+                "Star Error",
                 isPresented: Binding(
                     get: { viewModel.starError != nil },
                     set: { if !$0 { viewModel.clearStarError() } }

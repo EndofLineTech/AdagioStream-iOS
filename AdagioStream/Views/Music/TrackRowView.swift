@@ -117,7 +117,7 @@ struct TrackRowView: View {
                 if let isStarred = starred, let toggle = onToggleStar {
                     NavidromeStarButton(
                         starred: isStarred,
-                        accessibilityLabel: isStarred ? "Remove \(track.title) from Saved" : "Save \(track.title)",
+                        accessibilityLabel: isStarred ? "Unstar \(track.title)" : "Star \(track.title)",
                         onToggle: toggle
                     )
                 }
