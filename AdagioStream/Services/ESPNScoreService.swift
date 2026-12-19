@@ -19,7 +19,7 @@ public final class ESPNScoreService: ObservableObject {
     /// Channels we've matched to teams, keyed by team displayName (lowercased).
     private var teamToChannelIDs: [String: [String]] = [:]
     /// Sports channels with EPG data that weren't matched by team name — EPG fallback candidates.
-    private var epgCandidateChannels: [String: String] = [:]  // channelID → epgChannelID
+    private var epgCandidateChannels: [String: Channel] = [:]  // channelID → channel (EPG lookup is provider-scoped)
     /// Pre-compiled search tokens per ESPN team displayName for EPG title matching.
     private var teamTokenCache: [String: TeamSearchTokens] = [:]
     private var hasChannels = false
@@ -73,7 +73,7 @@ public final class ESPNScoreService: ObservableObject {
         for channel in sportsChannels {
             guard let epgID = channel.epgChannelID, !epgID.isEmpty else { continue }
             guard !matchedChannelIDs.contains(channel.id) else { continue }
-            epgCandidateChannels[channel.id] = epgID
+            epgCandidateChannels[channel.id] = channel
         }
 
         log.log("Matched \(teamToChannelIDs.count) team names from \(sportsChannels.count) sports channels, \(epgCandidateChannels.count) EPG fallback candidates", category: .espn)
@@ -323,9 +323,9 @@ public final class ESPNScoreService: ObservableObject {
         let epgData = ProviderManager.shared.epgData
         var epgMatched = 0
 
-        for (channelID, epgID) in epgCandidateChannels {
+        for (channelID, epgChannel) in epgCandidateChannels {
             guard games[channelID] == nil else { continue }
-            guard let entries = epgData[epgID],
+            guard let entries = epgData.entries(for: epgChannel),
                   let currentEntry = entries.first(where: \.isCurrentlyAiring) else { continue }
 
             let title = currentEntry.title
