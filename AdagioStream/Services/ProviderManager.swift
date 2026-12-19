@@ -785,23 +785,28 @@ public final class ProviderManager: ObservableObject {
         rebuildVisibleGroups()
     }
 
-    public var favoriteChannels: [Channel] {
+    public var favoriteChannels: [Channel] { favoriteRows().map(\.channel) }
+
+    /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that
+    /// collapsed into the row (same stream URL), in `favoriteOrder` order.
+    private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let result = favoriteOrder.compactMap { channelMap[$0] }
         // Deduplicate by stream URL — account channels take priority over custom playlist channels
         var urlToIndex: [URL: Int] = [:]
-        var deduped: [Channel] = []
-        for channel in result {
+        var rows: [(channel: Channel, ids: [String])] = []
+        for id in favoriteOrder {
+            guard let channel = channelMap[id] else { continue }
             if let idx = urlToIndex[channel.streamURL] {
-                if deduped[idx].isCustomPlaylist && !channel.isCustomPlaylist {
-                    deduped[idx] = channel
+                rows[idx].ids.append(id)
+                if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
+                    rows[idx].channel = channel
                 }
             } else {
-                urlToIndex[channel.streamURL] = deduped.count
-                deduped.append(channel)
+                urlToIndex[channel.streamURL] = rows.count
+                rows.append((channel, [id]))
             }
         }
-        return deduped
+        return rows
     }
 
     public func clearFavorites() async {
@@ -816,30 +821,29 @@ public final class ProviderManager: ObservableObject {
     /// `source`/`destination` are offsets into the visible `favoriteChannels`
     /// (as SwiftUI `onMove` reports them), not into `favoriteOrder`.
     public func moveFavorite(from source: IndexSet, to destination: Int) {
-        favoriteOrder = Self.reorderedFavoriteOrder(
-            favoriteOrder, visibleIDs: favoriteChannels.map(\.id),
+        let newOrder = Self.reorderedFavoriteOrder(
+            favoriteOrder, groups: favoriteRows().map(\.ids),
             from: source, to: destination
         )
+        guard newOrder != favoriteOrder else { return }
+        favoriteOrder = newOrder
         Task { await saveFavoriteOrder() }
     }
 
-    /// Applies a move expressed in visible-list offsets to the full persisted
-    /// order. IDs that aren't visible (unloaded provider, deduped duplicate)
-    /// keep their slots; visible IDs are rewritten into their own slots in the
-    /// new order.
+    /// Applies a move expressed in visible-row offsets to the full persisted
+    /// order. `groups[i]` is every `order` ID shown as row i (duplicates by stream
+    /// URL collapse into one row). Slots held by any grouped ID are refilled with
+    /// the groups in their new order; IDs in no group (unloaded provider) keep
+    /// their slots.
     nonisolated static func reorderedFavoriteOrder(
-        _ order: [String], visibleIDs: [String],
+        _ order: [String], groups: [[String]],
         from source: IndexSet, to destination: Int
     ) -> [String] {
-        var moved = visibleIDs
+        var moved = groups
         moved.move(fromOffsets: source, toOffset: destination)
-        let visible = Set(visibleIDs)
-        var result = order
-        var next = moved.makeIterator()
-        for i in result.indices where visible.contains(result[i]) {
-            if let id = next.next() { result[i] = id }
-        }
-        return result
+        let grouped = Set(groups.joined())
+        var next = moved.joined().makeIterator()
+        return order.map { grouped.contains($0) ? (next.next() ?? $0) : $0 }
     }
 
     public func removeFavorite(at offsets: IndexSet) {

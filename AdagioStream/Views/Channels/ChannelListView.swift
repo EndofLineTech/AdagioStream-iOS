@@ -111,6 +111,9 @@ struct ChannelListView: View {
                 }
             }
             .searchable(text: $searchText, prompt: "Search channels")
+            .onChange(of: searchText) { _, text in
+                if !text.isEmpty { editMode = .inactive }
+            }
             .refreshable {
                 await providerManager.loadChannels()
             }
