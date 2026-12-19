@@ -116,7 +116,7 @@ struct AlbumDetailView: View {
                     starred: viewModel.selectedAlbumStarState?.starred ?? false,
                     accessibilityLabel: "Star \(album.title)"
                 ) {
-                    Task { await viewModel.toggleStar(id: album.id) }
+                    Task { await viewModel.toggleStar(id: album.id, currentlyStarred: viewModel.selectedAlbumStarState?.starred ?? false) }
                 }
 
                 if !viewModel.albumTracks.isEmpty {
@@ -209,12 +209,12 @@ struct AlbumDetailView: View {
     private func loveButton(for track: Track) -> some View {
         let starred = viewModel.albumTrackStarStates[track.id]?.starred ?? false
         Button {
-            Task { await viewModel.toggleStar(id: track.id) }
+            Task { await viewModel.toggleStar(id: track.id, currentlyStarred: starred) }
         } label: {
             Label(starred ? "Unstar" : "Star",
-                  systemImage: starred ? "heart.slash" : "heart")
+                  systemImage: starred ? "star.slash" : "star")
         }
-        .tint(.pink)
+        .tint(.accentColor)
         .accessibilityLabel(starred ? "Unstar \(track.title)" : "Star \(track.title)")
     }
 
