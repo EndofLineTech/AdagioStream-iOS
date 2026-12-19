@@ -117,6 +117,7 @@
 		4EA878465057E1C26D33A0E8 /* MigrationDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3704114C58850907659FFAD3 /* MigrationDiagnostics.swift */; };
 		4ED0DC9D620138818ED2EFCB /* APISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EB841CFC2467C1D28656B19 /* APISession.swift */; };
 		4F35C09F10C8B96BF0A486A8 /* NavidromeLibraryViewModel+Artists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CB77F5C59D19A9B51AB79F7 /* NavidromeLibraryViewModel+Artists.swift */; };
+		50039755CB4A6E710A2FFA9A /* DataDeletionServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F21126A70815530E0FE905 /* DataDeletionServiceTests.swift */; };
 		50EAABFC70A007E1531BF67E /* MiniPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ABFBEA3069FEFB81E33B4DF /* MiniPlayerView.swift */; };
 		5125632E411DA909494556AB /* NavidromeAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02043870B8775DF9E809C5C /* NavidromeAPITests.swift */; };
 		52087B78E099DB1DF5E26356 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D099586458688D813DF57122 /* SettingsView.swift */; };
@@ -683,6 +684,7 @@
 		F05865C24BC3F52099EDE437 /* NavidromeAPI+Playlists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NavidromeAPI+Playlists.swift"; sourceTree = "<group>"; };
 		F0AE0DE53F32FA8F7F9BDE3C /* AudioPlayerService+NowPlayingInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioPlayerService+NowPlayingInfo.swift"; sourceTree = "<group>"; };
 		F0BAD5CE4B48BDF183E2DFD2 /* DownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadsView.swift; sourceTree = "<group>"; };
+		F0F21126A70815530E0FE905 /* DataDeletionServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDeletionServiceTests.swift; sourceTree = "<group>"; };
 		F0F8559DFD52269DF97E1E63 /* TrackDownloadButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackDownloadButton.swift; sourceTree = "<group>"; };
 		F1AADD31B9F7FB59E72E4726 /* EPGParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPGParser.swift; sourceTree = "<group>"; };
 		F32076461D1698393DE4F46B /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
@@ -756,6 +758,7 @@
 				A307E5EA37C9E962AF478812 /* AudioOutputRestartPredicateTests.swift */,
 				654E3C5D89466E8FBB999ECE /* AudioPlayerServiceTests.swift */,
 				7A252DEDD94B95656C291AB0 /* ConnectionTesterTests.swift */,
+				F0F21126A70815530E0FE905 /* DataDeletionServiceTests.swift */,
 				6CA8FF9C9BC78DC4782EF6BD /* DataExportServiceTests.swift */,
 				275533EFCFE43202F2ADCCA7 /* DebugLoggerTests.swift */,
 				B3CB98C2E33D8E9EADE59EF0 /* DownloadManagerTests.swift */,
@@ -1526,6 +1529,7 @@
 				5FE9F1E478C95B88B7BB8BA8 /* CarPlaySearchRowTests.swift in Sources */,
 				DE397536EE64988C60602A30 /* ChannelRowViewAccessibilityTests.swift in Sources */,
 				0B37CB5608AFF58B8BDEF056 /* ConnectionTesterTests.swift in Sources */,
+				50039755CB4A6E710A2FFA9A /* DataDeletionServiceTests.swift in Sources */,
 				D0E5D11E4DBCC08E4DF16281 /* DataExportServiceTests.swift in Sources */,
 				C33682D5D1ABB2E9969E7F39 /* DebugLoggerTests.swift in Sources */,
 				02D5AF11F671CAFAD103B89E /* DownloadManagerTests.swift in Sources */,

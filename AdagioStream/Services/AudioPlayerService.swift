@@ -143,6 +143,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// the same VLC primitives (retirePlayer, amem bridge, state timer, .ended
     /// chaining) as radio and library tracks.
     internal var audiobookSession: AudiobookSession?
+    /// Progress on its way to the offline queue. Delete All My Data waits for it.
+    internal var progressEnqueue: Task<Void, Never>?
 
     /// Pending initial per-file seek (f0d). VLCKit ignores a seek issued before
     /// the media is opened, and has no "ready to seek" callback, so the seek is

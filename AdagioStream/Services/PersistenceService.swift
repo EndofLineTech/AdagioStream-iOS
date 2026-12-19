@@ -123,7 +123,7 @@ public actor PersistenceService {
     }
 
     /// Keeps the damaged file at `url` under another name, until `deleteSetAsideFiles`.
-    func copyDamagedFile(at url: URL) throws {
+    nonisolated func copyDamagedFile(at url: URL) throws {
         let name = "\(url.lastPathComponent).\(UUID().uuidString).unreadable"
         try FileManager.default.copyItem(at: url, to: baseDirectory.appendingPathComponent(name))
     }
@@ -148,10 +148,10 @@ public actor PersistenceService {
         (try? load(from: filename) as T) ?? defaultValue
     }
 
-    /// Removes the file at `filename`; keeps a copy of a damaged one. Idempotent — missing
-    /// file is a no-op.
-    public func delete(_ filename: String) {
-        guard (try? keepCopyIfDamaged(filename)) != nil else { return }
+    /// Removes the file at `filename`. Keeps a copy of a damaged one, and the file itself if
+    /// that fails, unless `keepingCopy` is false. Idempotent — missing file is a no-op.
+    public func delete(_ filename: String, keepingCopy: Bool = true) {
+        if keepingCopy, (try? keepCopyIfDamaged(filename)) == nil { return }
         try? FileManager.default.removeItem(at: baseDirectory.appendingPathComponent(filename))
         damaged.remove(filename)
     }

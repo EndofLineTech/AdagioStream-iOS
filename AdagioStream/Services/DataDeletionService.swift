@@ -11,6 +11,10 @@ struct DataDeletionService {
         providerManager: ProviderManager,
         sxmMetadataService: SXMMetadataService? = nil
     ) async {
+        // 0. Playback — an open offline audiobook would queue its place again
+        AudioPlayerService.shared.stop()
+        await AudioPlayerService.shared.progressEnqueue?.value
+
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
         AudiobookshelfAuth.deleteAllTokens()
@@ -26,7 +30,7 @@ struct DataDeletionService {
             Constants.StorageKeys.savedSongs,
             Constants.StorageKeys.customPlaylists
         ] {
-            await persistence.delete(key)
+            await persistence.delete(key, keepingCopy: false)
         }
         await ABSProgressSyncQueue.shared.deleteAll()
         await persistence.deleteSetAsideFiles()
