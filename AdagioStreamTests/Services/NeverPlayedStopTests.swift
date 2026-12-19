@@ -189,6 +189,34 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertFalse(service.isBuffering)
     }
 
+    /// libVLC reports a station it can't open as .error, and .stopped right after.
+    func testRadioThatCannotOpenIsRetried() {
+        activateRadio(decodedSoFar: 0)
+        vlc(.error, readBytes: 0, playedBuffers: 0, timeMs: 0, decoded: 0)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertNil(service.error)
+        XCTAssertTrue(service.isBuffering)
+        XCTAssertNotNil(service.probeStartTime, "Must ask the server before giving up")
+    }
+
+    func testRadioErrorAfterPlayingIsNotRetried() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.error, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertEqual(service.error, "Stream playback error")
+        XCTAssertNil(service.probeStartTime)
+        XCTAssertFalse(service.isActiveSession)
+        XCTAssertFalse(service.isBuffering)
+    }
+
     // MARK: - Library
 
     func testLibraryEndedWithoutPlayingShowsErrorAndDoesNotAdvance() {

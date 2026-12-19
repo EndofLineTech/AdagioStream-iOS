@@ -1566,6 +1566,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         isBuffering = false
                     }
                 }
+            case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
+                // Radio that couldn't be opened. libVLC goes on to .stopped at
+                // once, and this is the same as a 0-byte .stopped.
+                isPlaying = false
+                probeZeroByteRadio()
             case .error:
                 isPlaying = false
                 isBuffering = false
