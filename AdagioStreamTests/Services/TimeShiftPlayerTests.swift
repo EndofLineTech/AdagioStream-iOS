@@ -43,6 +43,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.releaseReconnectGuard()
         service.error = nil
         service.otherAudioPlayingOverride = nil
+        service.sessionAvailableOverride = nil
         service.directStations = []
         service.updateBufferDuration(previousBuffer)
         speaker?.close()
@@ -346,6 +347,55 @@ final class TimeShiftPlayerTests: XCTestCase {
             XCTAssertNil(service.interruptedSource, "\(phase)")
             service.stopFromUser()
         }
+    }
+
+    /// iOS doesn't give the session to anyone else during a call.
+    func testPlayAndLiveDuringACallKeepTheBuffer() async throws {
+        try await playLive()
+        try await postInterruption(.began)
+        age(20)
+        let stream = try XCTUnwrap(service.liveStream)
+        let tries: [() -> Void] = [{ self.service.resume() }, { self.service.skipToLive() }, { self.service.play(channel: self.channel) }]
+        service.sessionAvailableOverride = false
+        for attempt in tries {
+            attempt()
+            XCTAssertEqual(service.radioHold?.kind, .interrupted)
+            XCTAssertTrue(service.liveStream === stream)
+            XCTAssertNotNil(service.interruptedSource)
+            XCTAssertTrue(service.isTimeShifted)
+            XCTAssertFalse(service.isPlaying)
+        }
+        speaker.clear()
+        try await pass(0.5)
+        XCTAssertEqual(speaker.seconds, 0)
+        // Over, but another app is still playing: the resume keeps waiting.
+        service.otherAudioPlayingOverride = true
+        try await postInterruption(.ended, shouldResume: true)
+        try await pass(0.8)
+        service.resume()
+        XCTAssertNotNil(service.radioHold)
+        service.sessionAvailableOverride = nil
+        service.otherAudioPlayingOverride = false
+        try await waitForSound()
+        XCTAssertGreaterThan(service.radioDelay, 20)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    /// The same before a direct station has used up its cache.
+    func testPlayDuringACallOnADirectStation() async throws {
+        service.updateBufferDuration(3)
+        try await playDirect()
+        let player = service.mediaPlayer
+        try await postInterruption(.began)
+        service.sessionAvailableOverride = false
+        AudioOutput.shared.stop()  // what iOS does
+        service.play(channel: channel)
+        XCTAssertTrue(service.mediaPlayer === player)
+        XCTAssertNotNil(service.interruptedSource)
+        service.sessionAvailableOverride = nil
+        try await postInterruption(.ended)
+        try await waitForSound()
+        XCTAssertTrue(service.mediaPlayer === player)
     }
 
     /// AC10: no auto-resume keeps the buffer for the user's Play.
@@ -730,6 +780,33 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(service.radioDelay, 0)
         XCTAssertNil(service.error)
         XCTAssertEqual(audioRequests, 3)
+    }
+
+    /// The server was still down when the saved audio ran out.
+    func testBackToLiveIsSaidAfterAFailedRejoin() async throws {
+        let live = answer
+        let lock = NSLock()
+        var isDown = false
+        server.stop()
+        server = LocalStreamServer { connection in
+            if lock.withLock({ isDown }) { connection.head("403 Forbidden") } else { live(connection, 1) }
+        }
+        try await playLive()
+        service.pause()
+        age(10)
+        service.resume()
+        lock.withLock { isDown = true }
+        service.lastTeardownTime = .distantPast
+        service.rejoinLive()
+        try await wait { service.error != nil }
+        XCTAssertNil(service.toast)
+        lock.withLock { isDown = false }
+        service.lastTeardownTime = .distantPast
+        service.lastPathReconnectTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(8, "for Back to live") { service.toast == "Back to live" }
+        XCTAssertNil(service.error)
+        XCTAssertFalse(service.rejoiningLive)
     }
 
     /// Finding 1, end to end: a 7 s gap behind live doesn't end playback.

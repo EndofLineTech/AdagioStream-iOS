@@ -635,6 +635,21 @@ extension AudioPlayerService {
         }
     }
 
+    /// The listener's Play or LIVE while iOS won't give us the audio session, as
+    /// during a call: it would use up the saved audio, or play unheard. So
+    /// nothing changes, and what was interrupted still comes back after the call.
+    internal var isPlayRefusedDuringCall: Bool {
+        guard radioHold != nil || interruptedSource != nil else { return false }
+        if let sessionAvailableOverride { return !sessionAvailableOverride }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            return false
+        } catch {
+            log.log("Play refused, the audio session isn't available: \(error.localizedDescription)", category: .audioSession)
+            return true
+        }
+    }
+
     private func reactivateAndPlay(channel: Channel) {
         let session = AVAudioSession.sharedInstance()
         let outputs = session.currentRoute.outputs.map { "\($0.portName) (\($0.portType.rawValue))" }.joined(separator: ", ")

@@ -393,6 +393,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var pathReconnectPlayHook: ((Channel) -> Void)?
     /// Test seam: what `isOtherAudioPlaying` answers.
     internal var otherAudioPlayingOverride: Bool?
+    /// Test seam: what iOS answers when asked for the audio session.
+    internal var sessionAvailableOverride: Bool?
     /// Whether another app, or a call, owns the audio session.
     internal var isOtherAudioPlaying: Bool {
         otherAudioPlayingOverride ?? AVAudioSession.sharedInstance().isOtherAudioPlaying
@@ -524,6 +526,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     ///   must never seize the session from other audio; they defer and retry
     ///   once it releases.  See beads_mobilemusic-lfn.
     public func play(channel: Channel, userInitiated: Bool = true) {
+        if userInitiated {
+            if isPlayRefusedDuringCall { return }
+        }
         // A fresh play() supersedes any deferred automatic reconnect. That
         // reconnect holds the shared guard across its poll chain (claimed
         // once at attempt 0) — cancelling it here without releasing would
@@ -590,7 +595,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
+        let wasRejoiningLive = rejoiningLive
         discardTimeShift()
+        // An automatic retry is still on its way back to live.
+        rejoiningLive = wasRejoiningLive && !userInitiated && channel.id == currentChannel?.id
         interruptionTime = nil
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
@@ -1086,7 +1094,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     public func resume() {
-        if resumeAfterEndOfItem() { return }
+        if isPlayRefusedDuringCall || resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
         if let session = audiobookSession,
