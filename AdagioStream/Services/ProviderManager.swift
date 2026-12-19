@@ -38,8 +38,8 @@ public final class ProviderManager: ObservableObject {
     @Published public var isLoading = false
     @Published public var error: String?
     /// Channel-load-only error signal (beads_mobilemusic-uxf). `error` above is
-    /// shared by unrelated background writers (favorite/group-order saves, EPG
-    /// fetch warnings) and is only cleared at `loadChannels()` entry, so a
+    /// shared by unrelated background writers (favorite/group-order saves)
+    /// and is only cleared at `loadChannels()` entry, so a
     /// stray persistence failure elsewhere could make a consumer keyed on
     /// `error != nil` report "channels failed to load" while channels are
     /// healthy. This is set ONLY by `loadChannels()`'s own failure path and
@@ -307,16 +307,10 @@ public final class ProviderManager: ObservableObject {
 
     public func addProvider(_ provider: Provider, enableAllGroups: Bool = false) async {
         // Pre-validate the candidate provider before touching the persisted
-        // provider list.  loadChannels(from:) may set self.error as a
-        // non-fatal EPG warning during validation; reset to a known state on
-        // entry and let the full refresh below repopulate it.
+        // provider list.
         error = nil
 
         guard await validateProvider(provider, context: "addProvider") else { return }
-
-        // Discard any EPG warning set during validation; the full refresh
-        // below re-runs the EPG fetch and will set this if it's still true.
-        error = nil
 
         // beads_mobilemusic-uxb.1: re-check right before the mutation, not just
         // at the awaits inside validateProvider — validation can finish and
@@ -367,7 +361,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     /// Saves the account entered in a form. An account can be stored while the form still
-    /// shows an error (a guide or another account that doesn't load), so saving again
+    /// shows an error (an account that doesn't load), so saving again
     /// updates it instead of adding it twice. The form keeps one ID for all its tries.
     /// `enableAllGroups` is for first-run setup; same rule as Android's `SetupViewModel`.
     func saveNewProvider(_ provider: Provider, enableAllGroups: Bool = false) async {
@@ -829,8 +823,12 @@ public final class ProviderManager: ObservableObject {
                     let epg = try await EPGParser.parse(from: epgURL)
                     await MainActor.run { self.setEPG(epg, for: provider) }
                 } catch {
-                    // EPG failure is non-fatal — channels still load
-                    await MainActor.run { self.error = "EPG data unavailable: \(error.localizedDescription)" }
+                    // Not an account error, as for Xtream below and on Android: the account
+                    // forms stay open while `error` is set.
+                    DebugLogger.shared.log(
+                        "M3U[\(provider.name)]: guide unavailable — \(error.localizedDescription)",
+                        category: .providers
+                    )
                 }
             }
             return channels

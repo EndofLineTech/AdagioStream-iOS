@@ -326,6 +326,29 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.enabledGroups, ["A1"])
     }
 
+    // MARK: - Account form (beads_mobilemusic-o4eg)
+
+    /// The forms show `error` and stay open, so a guide that doesn't load must not set it.
+    func testAGuideThatFailsToLoadIsNotAnAccountError() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let playlist = folder.appendingPathComponent("list.m3u")
+        let text = "#EXTM3U\n#EXTINF:-1 group-title=\"A1\",One\nhttps://example.com/one\n"
+        try Data(text.utf8).write(to: playlist)
+        let missingGuide = folder.appendingPathComponent("missing.xml")
+
+        let manager = makeManager([:])
+        manager.providerChannelLoader = nil
+        let account = Provider(name: "A", type: .m3u(url: playlist, epgURL: missingGuide))
+        for _ in 1...2 { // add, then save again
+            await manager.saveNewProvider(account, enableAllGroups: true)
+            XCTAssertNil(manager.error)
+            XCTAssertEqual(manager.providers.map(\.id), [account.id])
+            XCTAssertEqual(manager.channels.map(\.name), ["One"])
+        }
+    }
+
     // MARK: - Unreadable file
 
     private func enabledFileURL() async -> URL {
