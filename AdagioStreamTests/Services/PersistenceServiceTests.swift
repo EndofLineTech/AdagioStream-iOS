@@ -94,6 +94,8 @@ final class PersistenceServiceTests: XCTestCase {
         // Path must end in "Adagio Stream" (Constants.appName) — locked
         // byte-identical to legacy iOS persistence path.
         XCTAssertEqual(url.lastPathComponent, "Adagio Stream")
+        // ...but a test run keeps its files apart from the user's.
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "AdagioStreamTests")
     }
 
     func testRoundTripThroughDisk() async throws {

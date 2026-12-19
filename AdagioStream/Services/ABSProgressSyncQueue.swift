@@ -124,7 +124,7 @@ public actor ABSProgressSyncQueue {
     }
 
     private static func defaultFileURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = StorageLocation.applicationSupport
         return appSupport
             .appendingPathComponent(Constants.appName, isDirectory: true)
             .appendingPathComponent("abs-progress-queue.json")

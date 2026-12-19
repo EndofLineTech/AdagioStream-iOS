@@ -125,10 +125,7 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Derives the resume-data directory path without accessing any
     /// actor-isolated state.  Safe to call from `nonisolated` delegate methods.
     nonisolated static func resumeDataDirectory() -> URL {
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first!
+        let appSupport = StorageLocation.applicationSupport
         return appSupport
             .appendingPathComponent(Constants.appName, isDirectory: true)
             .appendingPathComponent("ResumeData", isDirectory: true)
@@ -242,10 +239,7 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Derives the downloads directory path without accessing any
     /// actor-isolated state.  Safe to call from `nonisolated` delegate methods.
     nonisolated static func downloadsDirectory() -> URL {
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first!
+        let appSupport = StorageLocation.applicationSupport
         return appSupport
             .appendingPathComponent(Constants.appName, isDirectory: true)
             .appendingPathComponent("Downloads", isDirectory: true)
@@ -262,10 +256,7 @@ public final class DownloadManager: NSObject, ObservableObject {
     init(store: NavidromeStore) {
         self.store = store
 
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first!
+        let appSupport = StorageLocation.applicationSupport
         let appDir = appSupport.appendingPathComponent(Constants.appName, isDirectory: true)
         downloadsDirectory = appDir.appendingPathComponent("Downloads", isDirectory: true)
 

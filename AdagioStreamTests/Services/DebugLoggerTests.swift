@@ -101,7 +101,7 @@ final class DebugLoggerTests: XCTestCase {
         wait(for: [rotatedExpectation], timeout: 5)
 
         let fm = FileManager.default
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let docs = StorageLocation.documents
         let prevLog = docs.appendingPathComponent("adagiostream-debug-prev.log")
         XCTAssertTrue(fm.fileExists(atPath: prevLog.path), "expected rotation to produce a previous log file")
 

@@ -62,6 +62,8 @@ public enum KeychainSyncMigrator {
     public static func runIfNeeded(
         diagnostics: MigrationDiagnostics
     ) {
+        // Never on a test run: it would mark the user's own migration as done.
+        guard !StorageLocation.isTestRun else { return }
         guard !diagnostics.migrationCompleted else {
             os_log("Migration already completed — skipping", log: log, type: .info)
             return
