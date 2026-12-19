@@ -158,7 +158,7 @@ extension AudioPlayerService {
             artist = TimeShift.statusLine(TimeShift.coarse(timeShiftStatus))
         }
 
-        let isLive = behindLive == nil
+        let isLive = radioDelay == 0
         let rate: Double = (isPlaying || isBuffering) ? 1.0 : 0.0
         let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
 

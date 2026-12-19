@@ -111,7 +111,7 @@ extension AudioPlayerService {
         }
         // Paused: nothing to reconnect. Behind live: the capture retries on its
         // own and the buffer keeps playing meanwhile (spec E6).
-        if radioHold != nil || behindLive != nil {
+        if radioHold != nil || radioDelay > 0 {
             log.log("Path-driven reconnect suppressed — radio is paused or playing from its buffer", category: .player)
             return
         }
@@ -119,6 +119,14 @@ extension AudioPlayerService {
         let elapsed = Date().timeIntervalSince(lastPathReconnectTime)
         if elapsed < pathReconnectCooldown {
             log.log("Path-driven reconnect suppressed — \(String(format: "%.1f", elapsed))s since last (cooldown \(Int(pathReconnectCooldown))s)", category: .player)
+            return
+        }
+
+        // Only the connection is replaced; what is cached plays on.
+        if let liveStream, liveStream.pipe != nil {
+            log.log("Path-driven capture reconnect for \"\(channel.name)\" — \(reason)", category: .player)
+            lastPathReconnectTime = Date()
+            liveStream.capture.reconnect()
             return
         }
 
@@ -157,16 +165,24 @@ extension AudioPlayerService {
                 self.releaseReconnectGuard()
                 return
             }
-            if AVAudioSession.sharedInstance().isOtherAudioPlaying {
+            if self.isOtherAudioPlaying {
                 if attempt >= self.deferredReconnectMaxAttempts {
                     self.log.log("Deferred reconnect gave up for \"\(channel.name)\" — other audio still active after \(self.deferredReconnectMaxAttempts)s", category: .audioSession)
                     self.releaseReconnectGuard()
+                    // Keep the saved audio for the user's Play.
+                    if self.radioHold != nil { self.holdRadio(.paused, buffering: true) }
                     return
                 }
                 self.scheduleDeferredReconnect(for: channel, attempt: attempt + 1)
                 return
             }
             self.log.log("Deferred reconnect firing for \"\(channel.name)\" — other audio released", category: .audioSession)
+            if self.radioHold != nil {
+                self.deferredReconnectWorkItem = nil
+                self.releaseReconnectGuard()
+                self.resumeAfterInterruption(channel)
+                return
+            }
             // Ownership transfers into play(): it carries the claim through
             // its debounce and releases when startStream() runs (or the
             // debounce is cancelled/superseded) — do not release here, that

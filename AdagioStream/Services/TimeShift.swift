@@ -4,8 +4,8 @@ import Foundation
 /// (docs/design/time-shift-buffer.md). No player, network or clock access;
 /// callers pass `now`.
 ///
-/// Positions are broadcast times: "the audio that went out at 10:00:00".
-/// Delay is `now - position`.
+/// Delay is how long the listener has paused this station, so ordinary live
+/// listening is 0 although what is heard is always `cushion` old.
 enum TimeShift {
     /// Why radio isn't producing sound right now although a station is loaded.
     enum Hold: Equatable { case paused, interrupted }
@@ -17,50 +17,76 @@ enum TimeShift {
         case behind(TimeInterval)
     }
 
-    // MARK: Window and delay
+    // MARK: Delay
 
-    /// Where playback resumes: where the listener stopped, or the oldest audio
-    /// still inside the rolling window. `edge` is the newest audio available:
-    /// `now` while capturing, the last captured moment once the buffer froze.
-    static func resumePosition(stoppedAt: Date, edge: Date) -> Date {
-        max(stoppedAt, edge.addingTimeInterval(-Constants.TimeShift.maxDuration))
+    /// Delay after pauses adding up to `pauses`. Below the minimum it is live,
+    /// so a quick pause doesn't flash the LIVE button (E18).
+    static func delay(pauses: TimeInterval) -> TimeInterval {
+        pauses < Constants.TimeShift.minDuration ? 0 : min(pauses, Constants.TimeShift.maxDuration)
     }
 
-    /// Seconds between `position` and `edge`, always within 0...maxDuration.
-    static func delay(from position: Date, to edge: Date) -> TimeInterval {
-        min(max(edge.timeIntervalSince(position), 0), Constants.TimeShift.maxDuration)
-    }
-
-    /// Below this, Play goes live and no LIVE pill shows (E4, E18).
-    static func isUsable(saved: TimeInterval, bytes: Int64) -> Bool {
-        saved >= Constants.TimeShift.minDuration && bytes >= Constants.TimeShift.minBytes
+    /// Audio waiting for Play, nil when too little to speak of (E4).
+    /// - Parameters:
+    ///   - pauses: earlier pauses, added up.
+    ///   - heldSince: when this pause began.
+    ///   - edge: when the newest stored audio went out.
+    static func saved(pauses: TimeInterval, heldSince: Date, edge: Date) -> TimeInterval? {
+        let saved = pauses + max(edge.timeIntervalSince(heldSince), 0)
+        return saved < Constants.TimeShift.minDuration ? nil : min(saved, Constants.TimeShift.maxDuration)
     }
 
     static func idleLimitReached(heldSince: Date, now: Date) -> Bool {
         now.timeIntervalSince(heldSince) >= Constants.TimeShift.idleLimit
     }
 
-    /// Seconds of buffer audio heard so far. VLC's own clock excludes its
-    /// start-up time, so trust it when it is plausible (slightly behind the
-    /// wall clock) and fall back to the wall clock otherwise.
-    static func heardDuration(vlcTimeMs: Int32, wallClock: TimeInterval) -> TimeInterval {
-        let played = TimeInterval(vlcTimeMs) / 1000
-        return played > 0 && played <= wallClock && wallClock - played < 10 ? played : max(wallClock, 0)
+    // MARK: Play after a pause
+
+    enum Resume: Equatable {
+        /// The player still holds the very next sample.
+        case unpause
+        /// The player is gone: start a new one where the listener stopped,
+        /// about here by arrival time.
+        case reopen(at: Date)
+        /// Paused past the cap: start a new one at the oldest audio allowed.
+        case reopenCapped(at: Date)
     }
 
-    // MARK: Formats
+    static func resume(pauses: TimeInterval, heldSince: Date, edge: Date, cushion: TimeInterval, playerAlive: Bool) -> Resume {
+        let max = Constants.TimeShift.maxDuration
+        if pauses + edge.timeIntervalSince(heldSince) > max { return .reopenCapped(at: edge.addingTimeInterval(-max - cushion)) }
+        return playerAlive ? .unpause : .reopen(at: heldSince.addingTimeInterval(-pauses - cushion))
+    }
 
-    /// Only self-synchronising streams (MP3, AAC/ADTS, MPEG-TS) can be cut at
-    /// an arbitrary byte and still play. Playlists (HLS, PLS) carry no audio,
-    /// and container formats need a header the rolling window would drop.
-    static func canBuffer(mimeType: String?, firstBytes: Data) -> Bool {
-        let mime = mimeType?.lowercased() ?? ""
-        let refused = ["mpegurl", "scpls", "dash+xml", "ogg", "opus", "flac", "mp4", "m4a", "webm", "matroska", "wav", "text/", "json"]
-        if refused.contains(where: mime.contains) { return false }
-        let head = [UInt8](firstBytes.prefix(12))
-        let magics = ["#EXT", "[pla", "OggS", "fLaC", "RIFF", "FLV", "<", "\u{1A}E"].map { Array($0.utf8) }
-        if magics.contains(where: head.starts(with:)) { return false }
-        return !(head.count >= 8 && Array(head[4..<8]) == Array("ftyp".utf8))
+    // MARK: Drops
+
+    static func stallLimit(segmentTarget: TimeInterval?) -> TimeInterval {
+        segmentTarget.map { $0 * 3 } ?? Constants.TimeShift.stallLimit
+    }
+
+    /// How long without data until a player that is behind would fall silent.
+    /// nil while live, where a stall only rebuffers.
+    static func starvationLimit(delay: TimeInterval, cushion: TimeInterval) -> TimeInterval? {
+        delay > 0 ? max(delay + cushion, 10) : nil
+    }
+
+    /// Wait before a dropped capture reconnects; nil = it's over. One retry per
+    /// drop: a retry that went on to receive real audio earns the next drop its
+    /// own.
+    /// - Parameter behind: paused, interrupted or behind live.
+    static func retryDelay(behind: Bool, connectedFor: TimeInterval, receivedSinceRetry: Int64?) -> TimeInterval? {
+        if let receivedSinceRetry, receivedSinceRetry < Constants.TimeShift.minRetryBytes { return nil }
+        // At once while live, as libVLC does. Not in a tight loop, though, with
+        // a server that keeps hanging up.
+        let wait = Constants.TimeShift.retryDelay
+        return behind || connectedFor < wait ? wait : 0
+    }
+
+    // MARK: Setting (Advanced)
+
+    /// Product owner wording. The only place it lives.
+    enum SettingCopy {
+        static let title = "Save audio when paused"
+        static let description = "Keeps up to 2 minutes of live radio when you pause, so you can pick up where you left off. Turn this off if a station won't play."
     }
 
     // MARK: Copy (spec §7, exact)

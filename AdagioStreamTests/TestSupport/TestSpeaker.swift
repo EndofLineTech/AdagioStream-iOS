@@ -1,0 +1,43 @@
+import Foundation
+@testable import AdagioStream
+
+/// Stands in for the audio hardware: takes samples out of the ring in real time
+/// and keeps what would have been heard, without the silence.
+final class TestSpeaker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+    private var isOpen = true
+    private var _lastSound: Date?
+
+    /// Left channel, 48 kHz.
+    var heard: [Float] { lock.withLock { samples } }
+    var seconds: Double { Double(lock.withLock { samples.count }) / 48_000 }
+    /// When the last sample came out.
+    var lastSound: Date? { lock.withLock { _lastSound } }
+
+    init() {
+        let thread = Thread { [self] in
+            var left = [Float](repeating: 0, count: 4800), right = left
+            let start = Date()
+            var due = 0
+            while lock.withLock({ isOpen }) {
+                let now = Int(Date().timeIntervalSince(start) * 48_000)
+                let wanted = min(now - due, left.count)
+                due = now
+                let got = VLCAudioCallbackBridge.pullFrames(intoLeft: &left, right: &right, maxFrames: wanted)
+                if got > 0 {
+                    lock.withLock {
+                        samples.append(contentsOf: left.prefix(got))
+                        _lastSound = Date()
+                    }
+                }
+                usleep(10_000)
+            }
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+
+    func clear() { lock.withLock { samples = [] } }
+    func close() { lock.withLock { isOpen = false } }
+}

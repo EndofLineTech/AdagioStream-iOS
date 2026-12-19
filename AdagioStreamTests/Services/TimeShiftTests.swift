@@ -1,37 +1,37 @@
 import XCTest
 @testable import AdagioStream
 
-/// Time-shift window, copy and store (docs/design/time-shift-buffer.md).
+/// Time-shift decisions, copy and store (docs/design/time-shift-buffer.md).
 /// Pure logic and a temp file: no player, no network.
 final class TimeShiftTests: XCTestCase {
     private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
     private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
 
-    // MARK: Window
+    // MARK: Delay
 
-    func testShortPauseResumesWhereItStopped() {
-        XCTAssertEqual(TimeShift.resumePosition(stoppedAt: t0, edge: at(30)), t0)
-        XCTAssertEqual(TimeShift.resumePosition(stoppedAt: t0, edge: at(120)), t0)
-        XCTAssertEqual(TimeShift.delay(from: t0, to: at(30)), 30)
+    func testDelayIsTheSumOfPausesUpToTheCap() {
+        XCTAssertEqual(TimeShift.delay(pauses: 1.9), 0, "a quick pause is still live (E18)")
+        XCTAssertEqual(TimeShift.delay(pauses: 90), 90)
+        XCTAssertEqual(TimeShift.delay(pauses: 180), 120)
     }
 
-    func testLongPauseResumesAtMostTwoMinutesBehind() {
-        XCTAssertEqual(TimeShift.resumePosition(stoppedAt: t0, edge: at(180)), at(60))
-        XCTAssertEqual(TimeShift.delay(from: t0, to: at(180)), 120)
+    func testSavedAudio() {
+        XCTAssertNil(TimeShift.saved(pauses: 0, heldSince: t0, edge: at(1.9)))
+        XCTAssertEqual(TimeShift.saved(pauses: 0, heldSince: t0, edge: at(45)), 45)
+        XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(30)), 90, "pausing again while behind adds up")
+        XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(90)), 120)
+        XCTAssertEqual(TimeShift.saved(pauses: 60, heldSince: t0, edge: at(-5)), 60, "capture died before this pause")
     }
 
-    /// AC5: 1:00 behind, pause 30 s → 1:30; pause 2 min more → 2:00.
-    func testPausingAgainWhileBehindAddsUpToTheCap() {
-        // Paused at 0, played at 60, listened 100 s: heard up to broadcast time 100 at wall time 160.
-        let heard = at(100)
-        XCTAssertEqual(TimeShift.delay(from: heard, to: at(190)), 90)
-        XCTAssertEqual(TimeShift.delay(from: at(150), to: at(150 + 90 + 120)), 120)
-    }
-
-    func testMinimumBuffer() {
-        XCTAssertFalse(TimeShift.isUsable(saved: 1.9, bytes: 100_000))
-        XCTAssertFalse(TimeShift.isUsable(saved: 30, bytes: 4095))
-        XCTAssertTrue(TimeShift.isUsable(saved: 2, bytes: 4096))
+    func testResume() {
+        func resume(pauses: TimeInterval, held: TimeInterval, alive: Bool = true) -> TimeShift.Resume {
+            TimeShift.resume(pauses: pauses, heldSince: t0, edge: at(held), cushion: 8, playerAlive: alive)
+        }
+        XCTAssertEqual(resume(pauses: 0, held: 110), .unpause)
+        XCTAssertEqual(resume(pauses: 60, held: 60), .unpause)
+        XCTAssertEqual(resume(pauses: 60, held: 61), .reopenCapped(at: at(61 - 128)))
+        XCTAssertEqual(resume(pauses: 0, held: 300, alive: false), .reopenCapped(at: at(300 - 128)))
+        XCTAssertEqual(resume(pauses: 20, held: 30, alive: false), .reopen(at: at(-28)), "player died: where the listener stopped")
     }
 
     func testIdleLimitIsFifteenMinutes() {
@@ -39,11 +39,23 @@ final class TimeShiftTests: XCTestCase {
         XCTAssertTrue(TimeShift.idleLimitReached(heldSince: t0, now: at(900)))
     }
 
-    func testHeardDurationTrustsOnlyAPlausibleVLCClock() {
-        XCTAssertEqual(TimeShift.heardDuration(vlcTimeMs: 9_200, wallClock: 10), 9.2)
-        XCTAssertEqual(TimeShift.heardDuration(vlcTimeMs: -1, wallClock: 10), 10)
-        XCTAssertEqual(TimeShift.heardDuration(vlcTimeMs: 50_000, wallClock: 10), 10, "ahead of real time")
-        XCTAssertEqual(TimeShift.heardDuration(vlcTimeMs: 1_000, wallClock: 60), 60, "stuck clock")
+    // MARK: Drops
+
+    func testStallAndStarvationLimits() {
+        XCTAssertEqual(TimeShift.stallLimit(segmentTarget: nil), 10)
+        XCTAssertEqual(TimeShift.stallLimit(segmentTarget: 6), 18)
+        XCTAssertNil(TimeShift.starvationLimit(delay: 0, cushion: 8), "live only rebuffers")
+        XCTAssertEqual(TimeShift.starvationLimit(delay: 30, cushion: 8), 38)
+        XCTAssertEqual(TimeShift.starvationLimit(delay: 3, cushion: 2), 10)
+    }
+
+    /// Finding 5: credit is earned by bytes received, not by what is stored.
+    func testOneRetryPerDropUnlessItDelivered() {
+        XCTAssertEqual(TimeShift.retryDelay(behind: true, connectedFor: 60, receivedSinceRetry: nil), 2)
+        XCTAssertEqual(TimeShift.retryDelay(behind: false, connectedFor: 60, receivedSinceRetry: nil), 0)
+        XCTAssertEqual(TimeShift.retryDelay(behind: false, connectedFor: 1, receivedSinceRetry: 5000), 2, "no tight loop")
+        XCTAssertNil(TimeShift.retryDelay(behind: true, connectedFor: 60, receivedSinceRetry: 4095))
+        XCTAssertEqual(TimeShift.retryDelay(behind: true, connectedFor: 60, receivedSinceRetry: 4096), 2)
     }
 
     // MARK: Copy (spec §7)
@@ -69,145 +81,191 @@ final class TimeShiftTests: XCTestCase {
         XCTAssertEqual(TimeShift.coarse(.behind(83)), .behind(83), "a fixed delay stays exact")
     }
 
-    // MARK: Formats
-
-    func testOnlySelfSynchronisingStreamsAreBuffered() {
-        let mp3 = Data([0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0])
-        XCTAssertTrue(TimeShift.canBuffer(mimeType: "audio/mpeg", firstBytes: mp3))
-        XCTAssertTrue(TimeShift.canBuffer(mimeType: "audio/aacp", firstBytes: mp3))
-        XCTAssertTrue(TimeShift.canBuffer(mimeType: "video/mp2t", firstBytes: Data([0x47, 0x40, 0x00])))
-        XCTAssertTrue(TimeShift.canBuffer(mimeType: nil, firstBytes: Data([0x12, 0x34])), "a live join can start mid-frame")
-        XCTAssertFalse(TimeShift.canBuffer(mimeType: "application/vnd.apple.mpegurl", firstBytes: mp3))
-        XCTAssertFalse(TimeShift.canBuffer(mimeType: "application/octet-stream", firstBytes: Data("#EXTM3U\n".utf8)))
-        XCTAssertFalse(TimeShift.canBuffer(mimeType: "application/ogg", firstBytes: mp3))
-        XCTAssertFalse(TimeShift.canBuffer(mimeType: nil, firstBytes: Data("OggS".utf8)))
-        XCTAssertFalse(TimeShift.canBuffer(mimeType: nil, firstBytes: Data([0, 0, 0, 24]) + Data("ftypisom".utf8)))
-    }
-
     // MARK: Store
 
     private let rate = 16_000  // bytes per second, 128 kbps
 
-    /// Second n of the broadcast is `rate` bytes of this value. Never 0, which
-    /// is what dropped audio reads as.
+    /// Second n of the broadcast is `rate` bytes of this value.
     private func value(_ second: Int) -> UInt8 { UInt8(second % 250 + 1) }
 
     private func fill(_ store: TimeShiftStore, seconds: Range<Int>) {
         for second in seconds {
-            let half = Data(repeating: value(second), count: rate / 2)
-            XCTAssertTrue(store.append(half, at: at(Double(second) + 0.5)))
-            XCTAssertTrue(store.append(half, at: at(Double(second) + 1)))
+            for half in 1...2 {
+                let result = store.append(Data(repeating: value(second), count: rate / 2), at: at(Double(second) + Double(half) / 2))
+                XCTAssertEqual(result, .stored)
+            }
         }
     }
 
-    // Positions below sit mid-second: the mapping may start up to one network
-    // packet early (here 0.5 s), so nothing is lost.
-
-    private func read(_ stream: InputStream, _ count: Int) -> [UInt8] {
-        var buffer = [UInt8](repeating: 0, count: count), got = 0
-        while got < count {
-            let n = buffer.withUnsafeMutableBufferPointer { stream.read($0.baseAddress! + got, maxLength: count - got) }
-            guard n > 0 else { break }
-            got += n
-        }
-        return Array(buffer.prefix(got))
+    private func makeStore(buffer: TimeInterval = 8, directory: URL = FileManager.default.temporaryDirectory) -> TimeShiftStore {
+        TimeShiftStore(buffer: buffer, directory: directory, now: t0)
     }
 
-    func testStoreLeavesNoFileBehind() throws {
+    private func read(_ store: TimeShiftStore, _ offset: Int64, isFirst: Bool = false) -> Data? {
+        if case .data(let data) = store.read(at: offset, isFirst: isFirst, isOpen: { true }) { return data }
+        return nil
+    }
+
+    /// Reads everything, as a live player would.
+    private func drain(_ store: TimeShiftStore) {
+        var offset = store.snapshot.received - store.snapshot.stored
+        while offset < store.snapshot.received, let data = read(store, offset) { offset += Int64(data.count) }
+    }
+
+    func testLiveListeningStaysInMemoryAndKeepsOnlyTheCushion() {
+        let store = makeStore()
+        for second in 0..<120 {
+            fill(store, seconds: second..<second + 1)
+            drain(store)
+        }
+        XCTAssertFalse(store.snapshot.isOnDisk)
+        XCTAssertLessThan(store.snapshot.stored, Int64(21 * rate))
+        XCTAssertGreaterThanOrEqual(store.snapshot.stored, Int64(17 * rate), "cushion plus slack")
+        XCTAssertEqual(store.snapshot.received, Int64(120 * rate))
+    }
+
+    func testUnreadAudioIsNeverDroppedWhileLive() {
+        let store = makeStore()
+        fill(store, seconds: 0..<60)
+        XCTAssertEqual(read(store, 0)?.first, value(0))
+    }
+
+    func testPausingMovesToAnUnlinkedFile() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try XCTUnwrap(TimeShiftStore(start: t0, directory: dir))
-        fill(store, seconds: 0..<2)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
-        XCTAssertEqual(store.snapshot.bytes, Int64(2 * rate))
+        let store = makeStore(directory: dir)
+        fill(store, seconds: 0..<5)
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 5..<8)
+        XCTAssertTrue(store.snapshot.isOnDisk)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [], "nothing left behind after a crash")
+        XCTAssertEqual(read(store, Int64(2 * rate))?.first, value(2))
+        XCTAssertEqual(read(store, Int64(6 * rate))?.first, value(6))
     }
 
-    func testStoreCannotOpenReportsNoBuffer() {
-        XCTAssertNil(TimeShiftStore(start: t0, directory: URL(fileURLWithPath: "/nonexistent-dir")))
+    /// E17.
+    func testNoRoomForAFileReportsNoBuffer() {
+        let store = makeStore(directory: URL(fileURLWithPath: "/nonexistent-dir"))
+        fill(store, seconds: 0..<5)
+        XCTAssertFalse(store.keep())
     }
 
-    func testReadsFromTheRequestedPosition() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        fill(store, seconds: 0..<30)
-        let stream = try XCTUnwrap(store.makeStream(from: at(10.6)))
-        XCTAssertEqual(read(stream, 100), [UInt8](repeating: value(10), count: 100))
+    /// Ten minutes paused must occupy about two minutes of disk, and the oldest
+    /// two minutes plus cushion must still be there.
+    func testWindowRollsWhilePaused() {
+        let store = makeStore()
+        fill(store, seconds: 0..<1)
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 1..<600)
+        XCTAssertLessThan(store.allocatedBytes, Int64(138 * rate) + 400_000)
+        let offset = store.startOffset(at: at(600 - 128 + 0.6))  // a position may map up to one packet early
+        XCTAssertEqual(read(store, offset)?.first, value(472))
+        XCTAssertFalse(store.canPlay(from: 0), "rolled away")
     }
 
-    /// Ten minutes of audio must occupy about two minutes of disk, and the
-    /// oldest two minutes must still be there.
-    func testWindowRolls() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        fill(store, seconds: 0..<600)
-        let window = Int64(135 * rate)
-        XCTAssertLessThan(store.allocatedBytes, window + 200_000)
-        XCTAssertGreaterThanOrEqual(store.snapshot.bytes, Int64(120 * rate))
-        let stream = try XCTUnwrap(store.makeStream(from: at(480.6)))
-        XCTAssertEqual(read(stream, 100), [UInt8](repeating: value(480), count: 100))
-    }
-
-    /// Nothing the reader still needs is dropped while it plays behind live.
-    func testHeadNeverPassesTheReader() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
+    /// Finding 6.
+    func testDiscardFreesTheDiskAtOnceWhoeverHoldsTheStore() {
+        let store = makeStore()
+        XCTAssertTrue(store.keep())
         fill(store, seconds: 0..<60)
-        let stream = try XCTUnwrap(store.makeStream(from: t0))
-        fill(store, seconds: 60..<300)
-        XCTAssertEqual(read(stream, rate), [UInt8](repeating: value(0), count: rate))
-        stream.close()
-        fill(store, seconds: 300..<310)
-        XCTAssertLessThan(store.allocatedBytes, Int64(135 * rate) + 200_000, "closing the reader lets the window roll")
+        XCTAssertGreaterThan(store.allocatedBytes, 900_000)
+        store.discard()
+        XCTAssertEqual(store.allocatedBytes, 0)
+        XCTAssertEqual(store.append(Data(count: 10), at: at(61)), .full)
+    }
+
+    /// Finding 3: the clock runs on while iOS has the app suspended, the stored
+    /// audio doesn't.
+    func testEdgeStopsAtTheLastByteAndAStartIsNeverPastIt() {
+        let store = makeStore()
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 0..<30)
+        XCTAssertEqual(store.edge(now: at(39)), at(39), "data flows")
+        XCTAssertEqual(store.edge(now: at(400)), at(30))
+        XCTAssertLessThanOrEqual(store.startOffset(at: at(400)), store.snapshot.received)
+        XCTAssertEqual(store.append(Data(count: 100), at: at(400)), .full, "a hole in the broadcast ends the recording")
+        XCTAssertEqual(store.snapshot.received, Int64(30 * rate))
+        XCTAssertTrue(store.canPlay(from: 0), "what was saved still plays (E9)")
+    }
+
+    /// Finding 1: the old limit was 5 s, a hole of 20 s froze the buffer.
+    func testAReconnectPauseDoesNotEndTheRecording() {
+        let store = makeStore()
+        XCTAssertTrue(store.keep())
+        fill(store, seconds: 0..<30)
+        XCTAssertEqual(store.append(Data(count: 100), at: at(60)), .stored)
+    }
+
+    func testFasterThanRealTimeIsNotLive() {
+        let store = makeStore()
+        let chunk = Data(count: 4 << 20)
+        var results: [TimeShiftStore.AppendResult] = []
+        for _ in 0..<9 { results.append(store.append(chunk, at: t0)) }
+        XCTAssertEqual(results.last, .notLive)
+        XCTAssertTrue(store.snapshot.isOnDisk, "more than 4 MB doesn't stay in memory")
     }
 
     /// A relay that delivers 10 s at a time: positions inside a burst map to
     /// the matching byte, not to the start of the next burst.
-    func testBurstyArrivalIsInterpolated() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        for burst in 0..<4 { XCTAssertTrue(store.append(Data(count: 10 * rate), at: at(Double(burst) * 10))) }
-        XCTAssertEqual(Double(store.byteOffset(at: at(15))), Double(15 * rate), accuracy: Double(rate))
+    func testBurstyArrivalIsInterpolated() {
+        let store = makeStore()
+        for burst in 0..<4 { _ = store.append(Data(count: 10 * rate), at: at(Double(burst) * 10)) }
+        XCTAssertEqual(Double(store.startOffset(at: at(15))), Double(15 * rate), accuracy: Double(rate))
     }
 
-    func testReaderDrainsThenEndsWhenCaptureIsOver() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        fill(store, seconds: 0..<3)
-        let stream = try XCTUnwrap(store.makeStream(from: t0))
-        store.finish()
-        XCTAssertEqual(read(stream, 10 * rate).count, 3 * rate)
-        XCTAssertFalse(store.append(Data(count: 1), at: at(4)))
-    }
-
-    /// VLC's stop() joins the thread that sits in read().
-    func testCloseUnblocksAWaitingRead() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
+    func testReaderStopsAtADiscontinuityAndTheNextOneStartsThere() {
+        let store = makeStore()
         fill(store, seconds: 0..<1)
-        let stream = try XCTUnwrap(store.makeStream(from: t0))
-        XCTAssertEqual(read(stream, rate).count, rate)
-        let ended = expectation(description: "read returned")
-        let started = Date()
-        Thread.detachNewThread { [self] in
-            XCTAssertEqual(read(stream, 1).count, 0)
-            ended.fulfill()
+        _ = store.append(Data(repeating: 9, count: 100), at: at(2), discontinuity: true)
+        store.finish()
+        guard case .data(let data) = store.read(at: 0, isFirst: true, isOpen: { true }) else { return XCTFail("no data") }
+        XCTAssertEqual(data.count, rate)
+        guard case .discontinuity = store.read(at: Int64(rate), isFirst: false, isOpen: { true }) else { return XCTFail("no break") }
+        XCTAssertEqual(read(store, Int64(rate), isFirst: true), Data(repeating: 9, count: 100))
+        guard case .over = store.read(at: Int64(rate + 100), isFirst: false, isOpen: { true }) else { return XCTFail("not over") }
+    }
+
+    func testStarvationEndsAReaderOnlyWhenALimitIsSet() {
+        let store = TimeShiftStore(buffer: 2)
+        _ = store.append(Data(count: 10), at: Date())
+        let ended = expectation(description: "reader gave up")
+        Thread.detachNewThread {
+            if case .starved = store.read(at: 10, isFirst: false, isOpen: { true }) { ended.fulfill() }
         }
-        Thread.sleep(forTimeInterval: 0.2)
-        stream.close()
+        Thread.sleep(forTimeInterval: 0.5)
+        store.starvationLimit = 1
         wait(for: [ended], timeout: 2)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 
-    func testLateCloseOfAnOldReaderKeepsTheNewOne() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        fill(store, seconds: 0..<10)
-        let old = try XCTUnwrap(store.makeStream(from: t0))
-        old.close()
-        let new = try XCTUnwrap(store.makeStream(from: at(5.6)))
-        old.close()
-        XCTAssertEqual(read(new, 1), [value(5)])
+    // MARK: Pipe
+
+    private func readAll(_ fd: Int32) -> Data {
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 65_536)
+        while case let count = Darwin.read(fd, &buffer, buffer.count), count > 0 { data.append(contentsOf: buffer.prefix(count)) }
+        return data
     }
 
-    func testABroadcastHoleFreezesTheBuffer() throws {
-        let store = try XCTUnwrap(TimeShiftStore(start: t0))
-        fill(store, seconds: 0..<30)
-        XCTAssertFalse(store.append(Data(count: 100), at: at(300)), "app was suspended for minutes")
-        XCTAssertTrue(store.snapshot.finished)
-        XCTAssertEqual(store.snapshot.lastArrival, at(30))
+    func testPipeDeliversEverythingThenEnds() throws {
+        let store = makeStore()
+        fill(store, seconds: 0..<20)
+        store.finish()
+        let pipe = try XCTUnwrap(LivePipe(store: store, from: Int64(rate)))
+        let data = readAll(pipe.readEnd.fd)
+        XCTAssertEqual(data.count, 19 * rate)
+        XCTAssertEqual(data.first, value(1))
+        XCTAssertEqual(pipe.end, .over)
+    }
+
+    /// A paused player doesn't read. Closing must not wait for it.
+    func testClosingAFullPipe() throws {
+        let store = makeStore()
+        fill(store, seconds: 0..<20)
+        let full = try XCTUnwrap(LivePipe(store: store, from: 0))
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertNil(full.end)
+        full.close()
+        for _ in 0..<100 where full.end == nil { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertEqual(full.end, .over)
     }
 }

@@ -254,24 +254,6 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertFalse(service.isBuffering)
     }
 
-    func testRadioEndedTimeShiftBufferTakesBufferPathNotNeverPlayed() {
-        activateRadio(decodedSoFar: 0)
-        let store = TimeShiftStore(start: Date())!
-        _ = store.append(Data(count: 10), at: Date())
-        service.behindLive = .init(stream: store.makeStream(from: .distantPast)!, position: Date(), startedAt: Date(), delay: 30)
-        vlc(.ended, readBytes: 907_986, playedBuffers: 0, timeMs: 0, decoded: 0)
-
-        service.syncState()
-
-        XCTAssertNil(service.error, "Buffer file end must not be reported as never-played")
-        XCTAssertNil(service.behindLive, "Buffer over: time-shift state cleared")
-        XCTAssertTrue(service.rejoiningLive, "Back to live toast is pending")
-        // Only play() schedules this (debounced: the stub had media, so play()
-        // stamped lastTeardownTime). tearDown cancels it before it can fire.
-        XCTAssertNotNil(service.pendingPlayWorkItem, "Reconnects live via play()")
-        XCTAssertTrue(service.isBuffering, "play() raises the spinner")
-    }
-
     /// An Icecast server at its listener cap closes with an empty body: VLC
     /// reaches .ended with 0 bytes.  Treat it like a 0-byte .stopped — probe
     /// and retry — instead of failing immediately.

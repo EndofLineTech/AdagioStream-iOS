@@ -159,7 +159,7 @@ extension AudioPlayerService {
                             self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
                             return
                         }
-                        self.reactivateAndPlay(channel: channel)
+                        self.resumeAfterInterruption(channel)
                     }
                 case .library(let queue, let index):
                     // beads_mobilemusic-crr: a stop() in the 0.5s gap (e.g.
@@ -477,7 +477,7 @@ extension AudioPlayerService {
                                 self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
                                 return
                             }
-                            self.reactivateAndPlay(channel: channel)
+                            self.resumeAfterInterruption(channel)
                         }
 
                     case .library(let queue, let index, let api, let elapsed):
@@ -574,10 +574,21 @@ extension AudioPlayerService {
         }
     }
 
+    /// Automatic resume of radio: from its buffer if it has one, else live.
+    /// Waits while another app or a call owns the session (beads_mobilemusic-lfn).
+    internal func resumeAfterInterruption(_ channel: Channel) {
+        if isOtherAudioPlaying {
+            log.log("Radio resume deferred — other audio owns the session", category: .interruption)
+            scheduleDeferredReconnect(for: channel)
+        } else {
+            reactivateAndPlay(channel: channel)
+        }
+    }
+
     private func reactivateAndPlay(channel: Channel) {
         let session = AVAudioSession.sharedInstance()
         let outputs = session.currentRoute.outputs.map { "\($0.portName) (\($0.portType.rawValue))" }.joined(separator: ", ")
-        log.log("reactivateAndPlay: channel=\"\(channel.name)\", buffer=\(timeShiftBuffer.store != nil), outputs=[\(outputs)]", category: .audioSession)
+        log.log("reactivateAndPlay: channel=\"\(channel.name)\", buffer=\(liveStream != nil), outputs=[\(outputs)]", category: .audioSession)
 
         // Unconditionally cycle deactivate→activate to release the stale
         // audio route (CarPlay/Siri/phone-call interruptions leave VLC

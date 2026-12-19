@@ -480,6 +480,8 @@ extension AudioPlayerService {
                 self.error = "Could not build audiobook stream URL."
                 return
             }
+            // Something else was started meanwhile.
+            guard self.audiobookSession === session else { return }
             session.currentFile = file
             self.startAudiobookStream(url: url, seekTo: fileOffset)
         }

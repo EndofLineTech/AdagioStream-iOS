@@ -727,12 +727,12 @@ final class AudioPlayerServiceInterruptionStateTests: XCTestCase {
         service.stop()
         simulateBegan(service, source: .radio(channel))
         service.interruptionTime = Date()
-        service.timeShiftBuffer.startCapture(for: channel)
-        XCTAssertNotNil(service.timeShiftBuffer.store, "Precondition")
+        service.openBuffered(channel.streamURL, bufferSeconds: 2)
+        XCTAssertNotNil(service.liveStream, "Precondition")
 
         try await postInterruption(.began)  // nothing capturable → drop
         XCTAssertNil(service.interruptedChannel)
-        XCTAssertNil(service.timeShiftBuffer.store, "time-shift must be cancelled")
+        XCTAssertNil(service.liveStream, "time-shift must be cancelled")
         XCTAssertNil(service.interruptionTime)
         try await postInterruption(.ended)  // rebalance counts + 46u gate
     }

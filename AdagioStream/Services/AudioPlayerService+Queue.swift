@@ -490,6 +490,7 @@ extension AudioPlayerService {
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
         discardTimeShift()
+        stopAudiobook()
         interruptionTime = nil
         lastLoggedVLCState = nil
         stateTimer?.invalidate()

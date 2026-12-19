@@ -143,40 +143,50 @@ extension AudioPlayerService {
         DebugLogger.shared.log("Media metadata changed: nowPlaying=\(nowPlaying ?? "nil"), title=\(metaTitle ?? "nil"), artist=\(metaArtist ?? "nil")", category: .vlcState)
 
         Task { @MainActor [weak self] in
-            // A time-shift buffer carries no titles worth showing (Q3).
-            guard let self, self.behindLive == nil else { return }
-            var title: String?
-            var artist: String?
-
-            if let nowPlaying, !nowPlaying.isEmpty {
-                // ICY streams typically send "Artist - Title"
-                let parts = nowPlaying.components(separatedBy: " - ")
-                if parts.count >= 2 {
-                    artist = parts[0].trimmingCharacters(in: .whitespaces)
-                    title = parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespaces)
-                } else {
-                    title = nowPlaying
-                }
-            }
+            // While behind live, song info shows what's airing (Q3), not this.
+            guard let self, self.radioDelay == 0 else { return }
+            var (title, artist) = nowPlaying.map(Self.splitStreamTitle) ?? (nil, nil)
 
             // ID3 tags take precedence if available. VLC reports the URL's last
             // path component as the title for raw TS streams with no embedded
             // tags — that's a filename, not metadata (cxa).
             if let metaTitle, !metaTitle.isEmpty,
                metaTitle != self.currentChannel?.name,
-               metaTitle != aMedia.url?.lastPathComponent {
+               metaTitle != aMedia.url?.lastPathComponent,
+               !metaTitle.hasPrefix("fd://") {
                 title = metaTitle
             }
             if let metaArtist, !metaArtist.isEmpty {
                 artist = metaArtist
             }
 
-            let changed = title != self.streamTitle || artist != self.streamArtist
-            guard changed else { return }
-            self.streamTitle = title
-            self.streamArtist = artist
-            self.updateNowPlayingInfo()
+            // On the buffered path in-band titles come from the capture, and
+            // "nothing in the pipe" must not clear them.
+            if self.liveStream != nil, title == nil, artist == nil { return }
+            self.setStreamTitle(title, artist: artist)
         }
+    }
+
+    /// ICY streams typically send "Artist - Title".
+    static func splitStreamTitle(_ text: String) -> (title: String?, artist: String?) {
+        guard !text.isEmpty else { return (nil, nil) }
+        let parts = text.components(separatedBy: " - ")
+        guard parts.count >= 2 else { return (text, nil) }
+        return (parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespaces),
+                parts[0].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// A title our own capture took out of the stream.
+    internal func applyStreamTitle(_ text: String) {
+        let (title, artist) = Self.splitStreamTitle(text)
+        setStreamTitle(title, artist: artist)
+    }
+
+    private func setStreamTitle(_ title: String?, artist: String?) {
+        guard title != streamTitle || artist != streamArtist else { return }
+        streamTitle = title
+        streamArtist = artist
+        updateNowPlayingInfo()
     }
 
 }

@@ -97,6 +97,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// playback continues at the exact next sample when released.
 + (void)setOutputHeld:(BOOL)held;
 
+/// Ignores the attached player from now on and empties the ring.
++ (void)detachPlayer;
+
+/// Until the next attach, only `flushBuffer` empties the ring, not the
+/// player.  For live radio: it never seeks, and everything queued is wanted.
++ (void)ignorePlayerFlush;
+
 /// Drop everything currently buffered.  Call between streams (after
 /// mediaPlayer.stop, before the next mediaPlayer.play) so the tail of
 /// the previous channel doesn't leak into the new one.

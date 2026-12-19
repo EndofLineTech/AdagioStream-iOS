@@ -55,14 +55,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public internal(set) var listeningStartDate: Date?
     public internal(set) var accumulatedListeningTime: TimeInterval = 0
 
-    public let timeShiftBuffer = TimeShiftBufferService.shared
     public let sxmService = SXMMetadataService.shared
 
     /// Placeholder player that exists only so `mediaPlayer` is non-optional.
     /// It never plays: every play path (radio `startStream`, library
     /// `startTrackStream`, audiobook `startAudiobookStream`) swaps it out via
     /// `retirePlayer(options:)` with its caching options before setting media,
-    /// as does `resumeFromBuffer`. So it carries only the
+    /// as does the buffered radio path. So it carries only the
     /// audio-only flags and no caching options. Like every creation site, it
     /// goes through `VLCPlayerOptions.make` (guarded by VLCPlayerOptionsTests).
     internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
@@ -293,10 +292,20 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var lastTeardownTime: Date = .distantPast
     // MARK: - Time shift (see AudioPlayerService+TimeShift)
     /// Set while radio is paused or interrupted with its station still loaded.
-    internal var radioHold: RadioHold?
-    /// Set while VLC plays the time-shift buffer instead of the live stream.
-    internal var behindLive: BehindLive?
-    /// Whether LIVE is offered: behind live, or a usable buffer is held.
+    internal var radioHold: RadioHold? {
+        didSet { VLCAudioCallbackBridge.setOutputHeld(radioHold != nil) }
+    }
+    /// Set while a station plays through our own capture.
+    internal var liveStream: LiveStream?
+    /// Tells late events of a closed stream from the current one's.
+    internal var liveStreamID = UUID()
+    /// The last capture started. The next one waits until it has hung up.
+    internal var closingCapture: LiveCapture?
+    /// Stations libVLC has to open itself, for this session.
+    internal var directStations: Set<URL> = []
+    /// Stations that ran dry behind live once; the second time they go direct.
+    internal var starvedStations: Set<URL> = []
+    /// Whether LIVE is offered: behind live, or saved audio is held.
     @Published public internal(set) var isTimeShifted = false
     /// Drives `statusText`, its spoken form and the lock-screen subtitle. nil when live.
     @Published internal var timeShiftStatus: TimeShift.Status?
@@ -365,6 +374,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal let remoteCommands = RemoteCommandConfigurator()
     /// Test seam: replaces the play() call a path-transition reconnect makes.
     internal var pathReconnectPlayHook: ((Channel) -> Void)?
+    /// Test seam: what `isOtherAudioPlaying` answers.
+    internal var otherAudioPlayingOverride: Bool?
+    /// Whether another app, or a call, owns the audio session.
+    internal var isOtherAudioPlaying: Bool {
+        otherAudioPlayingOverride ?? AVAudioSession.sharedInstance().isOtherAudioPlaying
+    }
     internal var lastPathReconnectTime: Date = .distantPast
     /// Minimum interval between path-monitor-triggered reconnects.  A subway
     /// or tower handoff can fire several path events in quick succession;
@@ -461,6 +476,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         configureAudioSession()
         remoteCommands.configure(target: self)
         configureNetworkPathMonitor()
+        TimeShiftStore.removeLegacyFiles()
         // Live Activity disabled — system Now Playing widget is sufficient
 
         sxmCancellable = sxmService.$currentTrack
@@ -515,7 +531,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // or re-selecting the same station must rebuild the stream rather
         // than be swallowed here — otherwise the only recovery is switching
         // to a different channel.
-        let vlcLooksAlive = mediaPlayer.isPlaying
+        let vlcLooksAlive = (liveStream != nil && liveStream?.pipe == nil)  // our capture is still connecting
+            || mediaPlayer.isPlaying
             || mediaPlayer.state == .buffering
             || mediaPlayer.state == .opening
         if channel.id == currentChannel?.id, isActiveSession,
@@ -531,6 +548,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
 
         log.log("play() channel=\"\(channel.name)\" group=\"\(channel.group)\" url=\(channel.streamURL.redactedForLog)", category: .player)
+
+        // Closes its session. Left open, pause, play and interruptions would
+        // act on the book instead of this station.
+        stopAudiobook()
 
         // Cancel any pending stream start from a previous rapid channel tap.
         // If that pending start was a reconnect path's debounced play, this
@@ -591,7 +612,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // incoming call's cellular-path flap can fire a reconnect, and seizing
         // the session would deactivate the call's audio.  Defer the takeover to
         // startStream's guard, which re-checks after the debounce.
-        if userInitiated || !AVAudioSession.sharedInstance().isOtherAudioPlaying {
+        if userInitiated || !isOtherAudioPlaying {
             assertSessionOwnership(context: "play(): takeover")
         } else {
             log.log("play(): takeover skipped — automatic play while other audio active", category: .audioSession)
@@ -709,7 +730,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // (isOtherAudioPlaying becomes true ~1s after the path flap that
         // triggered the reconnect).  Seizing here is exactly what played music
         // over a live call (beads_mobilemusic-lfn).  Defer and retry instead.
-        if !userInitiated, AVAudioSession.sharedInstance().isOtherAudioPlaying {
+        if !userInitiated, isOtherAudioPlaying {
             log.log("startStream deferred: other audio owns the session during an automatic reconnect for \"\(channel.name)\" — not seizing", category: .audioSession)
             isActiveSession = false
             isBuffering = false
@@ -744,6 +765,22 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
         #endif
 
+        let effectiveBuffer = isReducedBufferRetry ? reducedBufferDuration : bufferDuration
+        isActiveSession = true
+        // Poll state as a reliable fallback since VLC delegate
+        // fires on a background thread that can miss MainActor updates
+        currentPollInterval = fastPollInterval
+        startStateTimer(interval: fastPollInterval)
+        if usesBufferedPath(channel.streamURL) {
+            AudioOutput.shared.start()
+            openBuffered(channel.streamURL, bufferSeconds: effectiveBuffer)
+        } else {
+            openDirect(channel.streamURL, bufferSeconds: effectiveBuffer)
+        }
+    }
+
+    /// libVLC opens the station itself.
+    internal func openDirect(_ url: URL, bufferSeconds: TimeInterval) {
         // Always create a fresh VLC player right before use.  During rapid
         // next/prev switching the player pre-created in play() may carry
         // stale libvlc state — it was allocated while the previous player's
@@ -755,8 +792,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // Caching options are set at the instance level because VLCKit's
         // per-media addOptions uses libvlc_media_add_option which silently
         // rejects network-caching and live-caching as "unsafe" options.
-        let effectiveBuffer = isReducedBufferRetry ? reducedBufferDuration : bufferDuration
-        let cacheMs = Int(effectiveBuffer * 1000)
+        closeLiveStream()
+        let cacheMs = Int(bufferSeconds * 1000)
         log.log("VLC instance options: network-caching=\(cacheMs)ms, live-caching=\(cacheMs)ms, http-reconnect", category: .player)
         retirePlayer(options: [
             "--network-caching=\(cacheMs)",
@@ -775,11 +812,15 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             "--http-reconnect",
         ])
 
-        let media = VLCMedia(url: channel.streamURL)
+        let media = VLCMedia(url: url)
         media.addOptions([
             "http-user-agent": "AdagioStream/1.0",
         ])
+        startPlayer(media)
+    }
 
+    /// Plays `media` on the fresh `mediaPlayer` through our audio output.
+    internal func startPlayer(_ media: VLCMedia) {
         media.delegate = self
         mediaPlayer.media = media
         mediaPlayer.audio?.volume = 100
@@ -808,14 +849,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         log.log("amem bridge: attached=\(attached), rate=\(AudioOutput.sampleRate), channels=\(AudioOutput.channelCount), priorPlayCount=\(preAttachPlay)", category: .audioSession)
 
         mediaPlayer.play()
-        isActiveSession = true
         log.log("play() started: playerState=\(vlcStateName(mediaPlayer.state)), willPlay=\(mediaPlayer.willPlay)", category: .player)
-
-        // Poll state as a reliable fallback since VLC delegate
-        // fires on a background thread that can miss MainActor updates
-        currentPollInterval = fastPollInterval
-        startStateTimer(interval: fastPollInterval)
     }
+
     /// End any active background task requested for buffering timeout.
     /// No-op on tvOS — the iOS background-task model doesn't apply there.
     internal func endBufferingBackgroundTask() {
@@ -941,7 +977,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
               elapsed > 30,
               !isPlaying, !isBuffering else { return }
         // Still interrupted (e.g. a call in progress): keep recording.
-        if radioHold != nil, AVAudioSession.sharedInstance().isOtherAudioPlaying { return }
+        if radioHold != nil, isOtherAudioPlaying { return }
 
         log.log("Stale interruption detected (\(Int(elapsed))s) for \"\(channel.name)\" — force-recovering", category: .interruption)
 
@@ -952,7 +988,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         clearInterruptionState()
         interruptionTime = nil
 
-        if !resumeFromBuffer() { play(channel: channel, userInitiated: false) }
+        resumeAfterInterruption(channel)
     }
 
     /// Reschedule the state timer at a new interval if it differs from the current one.
@@ -1220,8 +1256,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// at its listener cap closing with an empty body.  Probe the server with a
     /// lightweight HTTP request before retrying VLC, so we don't burn attempts
     /// on a dead network.
-    private func probeZeroByteRadio(vlcState: VLCMediaPlayerState) {
-        log.log("VLC \(vlcStateName(vlcState)) with 0 bytes — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+    internal func probeZeroByteRadio() {
+        log.log("Radio ended or got no data (VLC \(vlcStateName(mediaPlayer.state))) — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
@@ -1234,6 +1270,35 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             if let channel = currentChannel {
                 probeAndRetryStream(for: channel)
             }
+        }
+    }
+
+    /// Buffering too long with no meaningful data: retry with a smaller buffer
+    /// once, then give up.
+    internal func retryAfterBufferingTimeout() {
+        guard let start = streamStartTime, !hasReceivedData,
+              Date().timeIntervalSince(start) > bufferingTimeoutInterval,
+              let channel = currentChannel else { return }
+        if !isReducedBufferRetry {
+            if claimReconnectGuard(path: "watchdog-buffering-timeout") {
+                log.log("Buffering timeout (\(Int(bufferingTimeoutInterval))s with no data) — retrying with reduced buffer (\(Int(reducedBufferDuration))s), channel=\"\(channel.name)\"", category: .player)
+                isReducedBufferRetry = true
+                lastLoggedVLCState = nil
+                startStream(for: channel, userInitiated: false)
+                releaseReconnectGuard()
+            }
+        } else {
+            log.log("Reduced-buffer retry also timed out — giving up, channel=\"\(channel.name)\"", category: .player)
+            isActiveSession = false
+            stateTimer?.invalidate()
+            stateTimer = nil
+            endBufferingBackgroundTask()
+            discardTimeShift()
+            timed("giveup: mediaPlayer.stop()") { mediaPlayer.stop() }
+            timed("giveup: mediaPlayer.media=nil") { mediaPlayer.media = nil }
+            isPlaying = false
+            isBuffering = false
+            error = "Unable to connect — no data received after multiple attempts. Check your network or provider status."
         }
     }
 
@@ -1253,11 +1318,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         let vlcIsPlaying = mediaPlayer.isPlaying
         let vlcState = mediaPlayer.state
 
-        // The buffer ran dry or can't be played: go live. A fresh player also
-        // reports .stopped until it opens, so that one needs a grace period.
-        if let behindLive, vlcState == .ended || vlcState == .error
-            || (vlcState == .stopped && Date().timeIntervalSince(behindLive.startedAt) > 2) {
-            rejoinLive()
+        if superviseLiveStream() {
+            updateStreamStats()
+            updateNowPlayingInfo()
             return
         }
 
@@ -1276,7 +1339,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // Don't declare "playing" until audio frames are actually decoded.
         let audioDecoded = mediaPlayer.media?.statistics.decodedAudio ?? 0
         let awaitingInitialBuffer = streamStartTime != nil && audioDecoded == 0
-            && behindLive == nil
         // j41: nothing was ever heard from this source.  VLC can reach .playing
         // and then .ended/.stopped at time 0 with no audio output (an MP4 with
         // moov at the end on a server without Range support decodes 0–1 blocks,
@@ -1346,8 +1408,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 // (has received data, decoded audio frames) but data flow
                 // has now stopped without any VLC error or state change.
                 // Auto-reconnect after dataFlowStaleTimeout seconds.
-                // A starved time-shift buffer ends on its own (rejoinLive).
-                if behindLive == nil, hasReceivedData, lastActiveDecodedAudio > 0,
+                // On the buffered path LiveCapture does the reconnecting.
+                if liveStream == nil, hasReceivedData, lastActiveDecodedAudio > 0,
                    let lastFlow = lastDataFlowTime,
                    Date().timeIntervalSince(lastFlow) > dataFlowStaleTimeout,
                    let channel = currentChannel {
@@ -1359,32 +1421,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         releaseReconnectGuard()
                     }
                 }
-                // Timeout: if buffering too long with no meaningful data, retry with smaller buffer
-                else if let start = streamStartTime, !hasReceivedData,
-                   Date().timeIntervalSince(start) > bufferingTimeoutInterval,
-                   !isReducedBufferRetry,
-                   let channel = currentChannel {
-                    if claimReconnectGuard(path: "watchdog-buffering-timeout") {
-                        log.log("Buffering timeout (\(Int(bufferingTimeoutInterval))s with no data) — retrying with reduced buffer (\(Int(reducedBufferDuration))s), channel=\"\(channel.name)\"", category: .player)
-                        isReducedBufferRetry = true
-                        lastLoggedVLCState = nil
-                        startStream(for: channel, userInitiated: false)
-                        releaseReconnectGuard()
-                    }
-                } else if let start = streamStartTime, !hasReceivedData,
-                          isReducedBufferRetry,
-                          Date().timeIntervalSince(start) > bufferingTimeoutInterval,
-                          currentChannel != nil {
-                    log.log("Reduced-buffer retry also timed out — giving up, channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
-                    isActiveSession = false
-                    stateTimer?.invalidate()
-                    stateTimer = nil
-                    endBufferingBackgroundTask()
-                    timed("giveup: mediaPlayer.stop()") { mediaPlayer.stop() }
-                    timed("giveup: mediaPlayer.media=nil") { mediaPlayer.media = nil }
-                    isPlaying = false
-                    isBuffering = false
-                    error = "Unable to connect — no data received after multiple attempts. Check your network or provider status."
+                else {
+                    retryAfterBufferingTimeout()
                 }
             case .paused:
                 isPlaying = false
@@ -1399,7 +1437,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     if isActiveSession {
                         let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
                         if bytesRead == 0 {
-                            probeZeroByteRadio(vlcState: vlcState)
+                            probeZeroByteRadio()
                         } else {
                             isBuffering = false
                             log.log("VLC stopped unexpectedly after \(bytesRead) bytes, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
@@ -1425,7 +1463,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // cap closes with an empty body) — same as a 0-byte .stopped.
                     // isPlaying/isBuffering were reset above; the probe re-raises
                     // the spinner.
-                    probeZeroByteRadio(vlcState: vlcState)
+                    probeZeroByteRadio()
                 } else if neverPlayedAudio {
                     // j41: a source "ended" without ever playing — report it
                     // instead of silently skipping ahead (or, for radio, going

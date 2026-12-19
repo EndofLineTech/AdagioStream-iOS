@@ -53,6 +53,10 @@ static _Atomic uint64_t adg_ring_tail = 0;  // consumer reads from here
 // so a pause is immediate and loses nothing.
 static _Atomic bool adg_output_held = false;
 
+// Whether a flush by the player is ignored.  libVLC also flushes when a
+// stream ends, which would cut off the seconds still queued here.
+static _Atomic bool adg_ignore_player_flush = false;
+
 // Which attached player may use the ring.  stop() is asynchronous in this
 // MobileVLCKit, so a replaced player can still deliver samples, or a flush,
 // after its successor has started.
@@ -178,7 +182,7 @@ static void adg_audio_pause_cb(void *data, int64_t pts) {
 static void adg_audio_resume_cb(void *data, int64_t pts) { }
 
 static void adg_audio_flush_cb(void *data, int64_t pts) {
-    if (adg_is_current(data)) { adg_ring_flush(); }
+    if (adg_is_current(data) && !atomic_load_explicit(&adg_ignore_player_flush, memory_order_acquire)) { adg_ring_flush(); }
 }
 
 static void adg_audio_drain_cb(void *data) {
@@ -257,6 +261,7 @@ static void adg_audio_drain_cb(void *data) {
     libvlc_audio_set_format(mp, "FL32", sampleRate, channels);
     atomic_fetch_add_explicit(&adg_format_count, 1, memory_order_relaxed);
 
+    atomic_store_explicit(&adg_ignore_player_flush, false, memory_order_release);
     uintptr_t token = atomic_fetch_add_explicit(&adg_current_player, 1, memory_order_acq_rel) + 1;
     libvlc_audio_set_callbacks(mp,
                                adg_audio_play_cb,
@@ -277,6 +282,15 @@ static void adg_audio_drain_cb(void *data) {
 
 + (void)setOutputHeld:(BOOL)held {
     atomic_store_explicit(&adg_output_held, held, memory_order_release);
+}
+
++ (void)detachPlayer {
+    atomic_fetch_add_explicit(&adg_current_player, 1, memory_order_acq_rel);
+    adg_ring_flush();
+}
+
++ (void)ignorePlayerFlush {
+    atomic_store_explicit(&adg_ignore_player_flush, true, memory_order_release);
 }
 
 + (void)flushBuffer {

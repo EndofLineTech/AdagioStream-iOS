@@ -4,60 +4,272 @@ import UIKit
 #endif
 @preconcurrency import VLCKitSPM
 
-// Live-radio time shift (docs/design/time-shift-buffer.md). Radio is in one of
-// three situations, all with `currentChannel` still loaded:
-//   live         radioHold == nil, behindLive == nil
-//   held         radioHold != nil: paused or interrupted, recording if it can
-//   behind live  behindLive != nil: VLC plays the recording while it continues
-// Decisions and copy are the pure functions in TimeShift.swift.
+// Live-radio time shift (docs/design/time-shift-buffer.md). A station plays on
+// one of two paths:
+//   buffered  liveStream != nil: LiveCapture owns the connection and libVLC
+//             reads what it stores through a pipe. Pausing pauses libVLC, so
+//             nothing is lost; capture goes on.
+//   direct    liveStream == nil: libVLC opens the URL, pausing stops it.
+// On top of that radio is live, held (radioHold != nil: paused or interrupted)
+// or behind live (radioDelay > 0). Decisions and copy are in TimeShift.swift.
 extension AudioPlayerService {
     struct RadioHold {
         var kind: TimeShift.Hold
-        /// When sound stopped, for the idle limit.
         let since: Date
-        /// Broadcast time of the next audio the listener should hear.
-        let position: Date
     }
 
-    struct BehindLive {
-        let stream: TimeShiftInputStream
-        let position: Date
-        let startedAt: Date
-        let delay: TimeInterval
+    /// A station on the buffered path.
+    @MainActor
+    final class LiveStream {
+        let url: URL
+        let bufferSeconds: TimeInterval
+        let store: TimeShiftStore
+        let capture: LiveCapture
+        /// nil until the capture has recognised the stream.
+        var pipe: LivePipe?
+        var playerStarted = Date()
+        /// Where the current player started reading.
+        private var playerOffset: Int64 = 0
+        private var framesAtStart = 0
+        private var framesAtPlayerStart = 0
+        /// Finished pauses, added up.
+        var pauses: TimeInterval = 0
+
+        init(url: URL, bufferSeconds: TimeInterval, store: TimeShiftStore, capture: LiveCapture) {
+            self.url = url
+            self.bufferSeconds = bufferSeconds
+            self.store = store
+            self.capture = capture
+        }
+
+        var delay: TimeInterval { TimeShift.delay(pauses: pauses) }
+        var hasPlayedAudio: Bool { pipe != nil && VLCAudioCallbackBridge.totalReceivedFrames > framesAtStart }
+        var playerHasPlayedAudio: Bool { pipe != nil && VLCAudioCallbackBridge.totalReceivedFrames > framesAtPlayerStart }
+
+        /// Call once the previous player's callbacks are cut off.
+        func playerStarted(_ pipe: LivePipe, at offset: Int64) {
+            let frames = VLCAudioCallbackBridge.totalReceivedFrames
+            if self.pipe == nil { framesAtStart = frames }
+            framesAtPlayerStart = frames
+            self.pipe = pipe
+            playerOffset = offset
+            playerStarted = Date()
+        }
+
+        /// Where to go on when the player can't be un-paused but the spot is
+        /// known exactly: it never made a sound, or it stopped at a break.
+        var exactOffset: Int64? {
+            if !playerHasPlayedAudio { return playerOffset }
+            if case .discontinuity(let offset) = pipe?.end { return offset }
+            return nil
+        }
+
+        func close() {
+            pipe?.close()
+            capture.cancel()
+            store.discard()
+        }
+    }
+
+    /// How far behind live the listener is, 0 when live.
+    internal var radioDelay: TimeInterval { liveStream?.delay ?? 0 }
+
+    // MARK: - Starting a station
+
+    /// Whether our own capture should open this station.
+    internal func usesBufferedPath(_ url: URL) -> Bool {
+        #if os(tvOS)
+        // The tvOS player has no LIVE control, so radio there pauses plainly.
+        return false
+        #else
+        return settingsViewModel?.settings.saveAudioWhenPaused ?? true
+            && HTTPStream.isHTTP(url) && !directStations.contains(url)
+        #endif
+    }
+
+    /// Opens the station through our capture. The player starts once the
+    /// stream is recognised; until then this shows as buffering.
+    internal func openBuffered(_ url: URL, bufferSeconds: TimeInterval) {
+        closeLiveStream()
+        retirePlayer()  // closes the old connection
+        let store = TimeShiftStore(buffer: bufferSeconds)
+        let id = UUID()
+        let capture = LiveCapture(url: url, store: store) { [weak self] event in
+            Task { @MainActor in self?.handleCapture(event, streamID: id) }
+        }
+        liveStream = LiveStream(url: url, bufferSeconds: bufferSeconds, store: store, capture: capture)
+        liveStreamID = id
+        capture.start(after: closingCapture)
+        closingCapture = capture
+    }
+
+    private func handleCapture(_ event: LiveCapture.Event, streamID: UUID) {
+        guard let stream = liveStream, streamID == liveStreamID else { return }
+        switch event {
+        case .playable:
+            if !startPipe(stream, at: 0) { playDirect(stream, reason: "no pipe") }
+        case .direct(let reason):
+            playDirect(stream, reason: reason)
+        case .failed(let reason):
+            log.log("Live capture couldn't connect (\(reason))", category: .timeShift)
+            closeLiveStream()
+            probeZeroByteRadio()
+        case .title(let title):
+            if radioHold == nil, stream.delay == 0 { applyStreamTitle(title) }
+        }
+    }
+
+    /// Hands the station to libVLC, now and for the rest of the session.
+    private func playDirect(_ stream: LiveStream, reason: String) {
+        log.log("Playing directly, without a time-shift buffer: \(reason)", category: .timeShift)
+        directStations.insert(stream.url)
+        closeLiveStream()
+        let id = UUID()
+        liveStreamID = id  // changes when another station starts meanwhile
+        stream.capture.afterClosing { [weak self] in
+            Task { @MainActor in
+                guard let self, self.liveStreamID == id, self.isActiveSession, self.currentChannel != nil else { return }
+                self.openDirect(stream.url, bufferSeconds: stream.bufferSeconds)
+            }
+        }
+    }
+
+    /// Gives libVLC a fresh pipe that starts at `offset` of the store.
+    private func startPipe(_ stream: LiveStream, at offset: Int64) -> Bool {
+        guard stream.store.canPlay(from: offset), let pipe = LivePipe(store: stream.store, from: offset),
+              let url = URL(string: "fd://\(pipe.readEnd.fd)") else { return false }
+        stream.pipe?.close()
+        // A pipe is cached by file-caching, so this is the user's setting.
+        retirePlayer(options: ["--file-caching=\(Int(stream.bufferSeconds * 1000))"])
+        startPlayer(VLCMedia(url: url))
+        VLCAudioCallbackBridge.ignorePlayerFlush()
+        objc_setAssociatedObject(mediaPlayer, &Self.readEndKey, pipe.readEnd, .OBJC_ASSOCIATION_RETAIN)
+        VLCAudioCallbackBridge.flushBuffer()  // after attaching: the old player can't add to it any more
+        stream.playerStarted(pipe, at: offset)
+        return true
+    }
+
+    private static var readEndKey: UInt8 = 0
+
+    internal func closeLiveStream() {
+        guard let stream = liveStream else { return }
+        stream.close()
+        VLCAudioCallbackBridge.detachPlayer()  // nothing of it may be heard any more
+        liveStream = nil
+    }
+
+    /// Watches the buffered path from `syncState()`. Returns true when there is
+    /// nothing more for syncState to look at.
+    internal func superviseLiveStream() -> Bool {
+        guard let stream = liveStream else { return false }
+        guard let pipe = stream.pipe else {
+            isBuffering = true
+            isPlaying = false
+            retryAfterBufferingTimeout()
+            return true
+        }
+        let state = mediaPlayer.state
+        // A fresh player also reports .stopped until it opens.
+        if state == .ended || state == .error
+            || (state == .stopped && Date().timeIntervalSince(stream.playerStarted) > 2) {
+            playerRanOut(stream, pipe)
+            return true
+        }
+        if !stream.playerHasPlayedAudio, let fed = pipe.firstFed,
+           Date().timeIntervalSince(fed) > stream.bufferSeconds + Constants.TimeShift.silentStartAllowance {
+            if stream.hasPlayedAudio {
+                noteStarved(stream)  // reopened, and no sound since
+                rejoinLive()
+            } else {
+                playDirect(stream, reason: "fed but silent")
+            }
+            return true
+        }
+        return false
+    }
+
+    /// libVLC played everything the pipe gave it.
+    private func playerRanOut(_ stream: LiveStream, _ pipe: LivePipe) {
+        // The last of it is still on its way to the speaker.
+        let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
+        if unheard > 0, AudioOutput.shared.isRunning {
+            DispatchQueue.main.asyncAfter(deadline: .now() + unheard) { [weak self] in self?.syncState() }
+            return
+        }
+        if case .discontinuity(let offset) = pipe.end, startPipe(stream, at: offset) { return }
+        if pipe.end == .starved { noteStarved(stream) }
+        if stream.delay > 0 {
+            rejoinLive()
+        } else if !stream.hasPlayedAudio {
+            playDirect(stream, reason: "ended without a sound")
+        } else {
+            log.log("Live capture over while live, probing", category: .timeShift)
+            closeLiveStream()
+            probeZeroByteRadio()
+        }
+    }
+
+    private func noteStarved(_ stream: LiveStream) {
+        log.log("Live capture can't keep up", category: .timeShift)
+        if !starvedStations.insert(stream.url).inserted { directStations.insert(stream.url) }
     }
 
     // MARK: - Hold (pause / interruption)
 
-    /// Stops radio output but keeps the station loaded. With `buffering`, the
-    /// broadcast is recorded from here on; without, any buffer is dropped and
-    /// the next play is live.
+    /// Silences radio but keeps the station loaded. With `buffering`, the
+    /// broadcast is kept from here on; without, the next play is live.
     internal func holdRadio(_ kind: TimeShift.Hold, buffering: Bool) {
-        guard let channel = currentChannel else { return }
+        guard currentChannel != nil else { return }
+        cancelPendingStarts()
         if radioHold == nil {
-            let now = Date()
-            let wasPlaying = isActiveSession || isPlaying || isBuffering
-            let position = behindLive.map {
-                $0.position.addingTimeInterval(TimeShift.heardDuration(
-                    vlcTimeMs: mediaPlayer.time.intValue, wallClock: now.timeIntervalSince($0.startedAt)))
-            } ?? now
-            let isRecording = behindLive != nil
-            stopRadioOutput()
-            radioHold = RadioHold(kind: kind, since: now, position: position)
-            if buffering, wasPlaying, !isRecording { timeShiftBuffer.startCapture(for: channel, from: now) }
+            radioHold = RadioHold(kind: kind, since: Date())  // closes the output gate: silent now
+            isActiveSession = false
+            rejoiningLive = false
+            stateTimer?.invalidate()
+            stateTimer = nil
+            endBufferingBackgroundTask()
+            bankListeningTime()
+            isPlaying = false
+            isBuffering = false
+            sxmService.stopPolling()
+            if buffering, let stream = liveStream, stream.pipe != nil, stream.hasPlayedAudio, stream.store.keep() {
+                if stream.playerHasPlayedAudio {
+                    timed("holdRadio: mediaPlayer.pause()") { mediaPlayer.pause() }
+                } else {
+                    // Just reopened and still silent: libVLC can't reliably
+                    // pause while opening. Play starts over from the same spot.
+                    stream.pipe?.close()
+                    timed("holdRadio: mediaPlayer.stop()") { mediaPlayer.stop() }
+                }
+                stream.store.isBehind = true
+                stream.store.starvationLimit = nil
+            } else {
+                dropHeldAudio()
+            }
         } else {
             radioHold?.kind = kind
+            if !buffering { dropHeldAudio() }
         }
-        if !buffering { timeShiftBuffer.discard() }
-        if timeShiftBuffer.store != nil {
+        if liveStream != nil {
             if kind == .interrupted { beginHoldBackgroundTask() }
             startHoldTimer()
         }
         refreshTimeShiftStatus()
     }
 
-    private func stopRadioOutput() {
-        // A start still waiting (debounce, deferred reconnect, probe) must not
-        // bring the station back under a pause.
+    /// Stays paused with nothing kept: the next play is live.
+    private func dropHeldAudio() {
+        closeLiveStream()
+        timed("holdRadio: mediaPlayer.stop()") { mediaPlayer.stop() }
+        VLCAudioCallbackBridge.flushBuffer()
+        holdTimer?.invalidate()
+        holdTimer = nil
+        endHoldBackgroundTask()
+    }
+
+    /// A start still waiting (debounce, deferred reconnect, probe) must not
+    /// bring the station back under a pause.
+    private func cancelPendingStarts() {
         pendingPlayWorkItem?.cancel()
         pendingPlayWorkItem = nil
         pendingPlayOwnsReconnectGuard = false
@@ -67,22 +279,6 @@ extension AudioPlayerService {
         streamProbeTask = nil
         probeStartTime = nil
         releaseReconnectGuard()
-
-        isActiveSession = false
-        rejoiningLive = false
-        stateTimer?.invalidate()
-        stateTimer = nil
-        endBufferingBackgroundTask()
-        bankListeningTime()
-        behindLive?.stream.close()  // before stop(): unblocks VLC's input thread
-        behindLive = nil
-        timed("holdRadio: mediaPlayer.stop()") { mediaPlayer.stop() }
-        // Drop anything still in the ring buffer so resuming doesn't
-        // splash out the tail of pre-pause audio.
-        VLCAudioCallbackBridge.flushBuffer()
-        isPlaying = false
-        isBuffering = false
-        sxmService.stopPolling()
     }
 
     private func startHoldTimer() {
@@ -92,82 +288,79 @@ extension AudioPlayerService {
         }
     }
 
-    /// Once a second while a buffer is held: advances the status line and
+    /// Once a second while audio is kept: advances the status line and
     /// enforces the idle limit.
     internal func tickHold(now: Date = Date()) {
-        guard let hold = radioHold else { return }
+        guard let hold = radioHold, let stream = liveStream else { return }
         if TimeShift.idleLimitReached(heldSince: hold.since, now: now) {
             log.log("Time-shift idle limit reached, next play is live", category: .timeShift)
-            timeShiftBuffer.discard()
-        } else if timeShiftBuffer.store?.snapshot.finished == true, usableSaved(now: now) == nil {
-            timeShiftBuffer.discard()  // capture failed with nothing worth playing
-        }
-        if timeShiftBuffer.store == nil {
-            holdTimer?.invalidate()
-            holdTimer = nil
-            endHoldBackgroundTask()
+            dropHeldAudio()
+        } else if stream.store.snapshot.finished, savedAudio(now: now) == nil {
+            dropHeldAudio()  // the capture died with nothing worth playing
         }
         refreshTimeShiftStatus(now: now)
     }
 
-    /// Seconds Play would resume from, nil if it would go live.
-    private func usableSaved(now: Date) -> TimeInterval? {
-        guard let hold = radioHold, let store = timeShiftBuffer.store, let edge = timeShiftBuffer.edge(now: now),
+    /// What the status line offers, nil when there's nothing to speak of.
+    private func savedAudio(now: Date) -> TimeInterval? {
+        guard let hold = radioHold, let stream = liveStream,
               !TimeShift.idleLimitReached(heldSince: hold.since, now: now) else { return nil }
-        let saved = TimeShift.delay(from: hold.position, to: edge)
-        return TimeShift.isUsable(saved: saved, bytes: store.snapshot.bytes) ? saved : nil
+        return TimeShift.saved(pauses: stream.pauses, heldSince: hold.since, edge: stream.store.edge(now: now))
     }
 
     // MARK: - Behind live
 
-    /// Plays the held buffer from where the listener stopped. Returns false,
-    /// changing nothing, when there is no usable buffer and Play means live.
+    /// Continues the held station where the listener stopped, or at most two
+    /// minutes back. Returns false, changing nothing, when no audio was kept
+    /// and Play means live.
+    ///
+    /// Automatic callers must have checked that no other app, or a call, owns
+    /// the audio session: see `resumeAfterInterruption`.
     internal func resumeFromBuffer() -> Bool {
         let now = Date()
-        guard let channel = currentChannel, let hold = radioHold, usableSaved(now: now) != nil,
-              let edge = timeShiftBuffer.edge(now: now) else { return false }
-        let position = TimeShift.resumePosition(stoppedAt: hold.position, edge: edge)
-        guard let stream = timeShiftBuffer.store?.makeStream(from: position) else { return false }
-        let delay = TimeShift.delay(from: position, to: now)
-        log.log("Resuming \"\(channel.name)\" \(Int(delay))s behind live", category: .timeShift)
+        guard let channel = currentChannel, let hold = radioHold, let stream = liveStream,
+              !TimeShift.idleLimitReached(heldSince: hold.since, now: now) else { return false }
+        let store = stream.store
+        let plan = TimeShift.resume(
+            pauses: stream.pauses, heldSince: hold.since, edge: store.edge(now: now), cushion: store.cushion,
+            playerAlive: stream.playerHasPlayedAudio && ![.stopped, .ended, .error].contains(mediaPlayer.state))
+        switch plan {
+        case .unpause: break
+        case .reopen(let position):
+            guard startPipe(stream, at: stream.exactOffset ?? store.startOffset(at: position)) else { return false }
+        case .reopenCapped(let position):
+            guard startPipe(stream, at: store.startOffset(at: position)) else { return false }
+        }
 
-        endHold()
+        stream.pauses = min(stream.pauses + now.timeIntervalSince(hold.since), Constants.TimeShift.maxDuration)
+        let delay = stream.delay
+        store.isBehind = delay > 0
+        store.starvationLimit = TimeShift.starvationLimit(delay: delay, cushion: store.cushion)
+        log.log("Resuming \"\(channel.name)\" \(Int(delay))s behind live (\(plan == .unpause ? "same player" : "reopened"))", category: .timeShift)
+
         clearInterruptionState()
         interruptionTime = nil
-        behindLive = BehindLive(stream: stream, position: position, startedAt: now, delay: delay)
         lastLoggedVLCState = nil
-        // nil: the live-connect watchdogs don't apply to a local file.
-        streamStartTime = nil
-        hasReceivedData = false
         lastDataFlowTime = nil
-        lastActiveDecodedAudio = 0
-        lastLoggedLostAudioBuffers = 0
-        lastLoggedDiscontinuity = 0
         error = nil
-        isBuffering = true
         listeningStartDate = now
-        // The capture carries no in-band titles, and the old one is out of date.
-        streamTitle = nil
-        streamArtist = nil
-
+        if delay > 0 {
+            // Titles aren't followed while behind, so this one would go stale.
+            streamTitle = nil
+            streamArtist = nil
+        }
         assertSessionOwnership(context: "resumeFromBuffer")
-        // Local data, so a short cache: with the live setting a small delay
-        // would spend seconds waiting for the cache to fill.
-        retirePlayer(options: ["--network-caching=1000"])
-        let media = VLCMedia(stream: stream)
-        media.delegate = self
-        mediaPlayer.media = media
-        mediaPlayer.audio?.volume = 100
         VLCAudioCallbackBridge.resetRenderCounters()
-        _ = VLCAudioCallbackBridge.attachAudioCallbacks(
-            to: mediaPlayer, sampleRate: AudioOutput.sampleRate, channels: AudioOutput.channelCount)
-        mediaPlayer.play()
         isActiveSession = true
+        isBuffering = plan != .unpause
+        isPlaying = plan == .unpause
+        mediaPlayer.play()
+        endHold()  // opens the output gate
         sxmService.channelChanged(to: channel)  // song info shows what's airing (Q3)
         currentPollInterval = fastPollInterval
         startStateTimer(interval: fastPollInterval)
         refreshTimeShiftStatus(now: now)
-        announce("Playing \(TimeShift.spokenStatus(.behind(delay)))")
+        if delay > 0 { announce("Playing \(TimeShift.spokenStatus(.behind(delay)))") }
         return true
     }
 
@@ -207,12 +400,11 @@ extension AudioPlayerService {
     // MARK: - Teardown and status
 
     /// Forgets the buffer and every time-shift state. For a new source or stop.
+    /// The caller stops the player.
     internal func discardTimeShift() {
-        behindLive?.stream.close()
-        behindLive = nil
+        closeLiveStream()
         rejoiningLive = false
         endHold()
-        timeShiftBuffer.discard()
         if isTimeShifted { isTimeShifted = false }
         if timeShiftStatus != nil {
             timeShiftStatus = nil
@@ -235,9 +427,9 @@ extension AudioPlayerService {
     internal func refreshTimeShiftStatus(now: Date = Date()) {
         let status: TimeShift.Status?
         if let hold = radioHold {
-            status = .held(hold.kind, saved: usableSaved(now: now))
+            status = .held(hold.kind, saved: savedAudio(now: now))
         } else {
-            status = behindLive.map { .behind($0.delay) }
+            status = radioDelay > 0 ? .behind(radioDelay) : nil
         }
         let shifted: Bool
         switch status {
@@ -249,6 +441,8 @@ extension AudioPlayerService {
         if let status {
             let text = TimeShift.statusLine(status)
             if statusText != text { statusText = text }
+        } else if !statusText.isEmpty {
+            statusText = ""  // live again after a quick pause; syncState fills it in
         }
         updateNowPlayingInfo()
     }
