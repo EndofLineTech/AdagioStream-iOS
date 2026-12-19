@@ -172,6 +172,8 @@ static bool adg_is_current(void *data) {
 static void adg_audio_play_cb(void *data, const void *samples,
                               unsigned count, int64_t pts) {
     if (!adg_is_current(data)) { return; }
+    // More after a drain: it wasn't the end, and the next flush is a seek's.
+    atomic_store_explicit(&adg_drained, false, memory_order_release);
     atomic_fetch_add_explicit(&adg_play_count, 1, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_count, (long)count, memory_order_relaxed);
     atomic_store_explicit(&adg_last_cb_pts, (int_least64_t)pts, memory_order_relaxed);

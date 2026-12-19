@@ -281,3 +281,6 @@ point names one.
   position can be opened again.
 - iOS: End of chapter follows the player's position, which can be up to 0.4 s
   behind what is heard (1× speed).
+- Until a book or episode plays from its place (it is opening, or a seek is under
+  way), that place is its position, for the menu and the timer as for what is
+  shown and saved.

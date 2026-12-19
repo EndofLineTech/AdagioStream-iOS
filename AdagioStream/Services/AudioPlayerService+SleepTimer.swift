@@ -17,7 +17,7 @@ extension AudioPlayerService {
 
     internal func makeSleepTimer() -> SleepTimerRunner {
         SleepTimerRunner(player: .init(
-            heard: { Double(VLCAudioCallbackBridge.totalRenderedFrames) / Double(AudioOutput.sampleRate) },
+            heard: { [unowned self] in soundHeard },
             bookPosition: { [unowned self] in sleepBookPosition },
             systemVolume: {
                 let session = AVAudioSession.sharedInstance()
@@ -27,6 +27,9 @@ extension AudioPlayerService {
             pause: { [unowned self] in sleepPause($0) },
             toast: { [unowned self] in showToast($0) }))
     }
+
+    /// Seconds of sound that have come out since launch.
+    internal var soundHeard: TimeInterval { Double(VLCAudioCallbackBridge.totalRenderedFrames) / Double(AudioOutput.sampleRate) }
 
     // MARK: Menu
 
@@ -39,7 +42,8 @@ extension AudioPlayerService {
             guard let session = audiobookSession else { return nil }
             if case .podcast = session.kind { return ("End of episode", .endOfEpisode) }
             guard !session.timeline.chapters.isEmpty else { return nil }
-            return ("End of chapter", sleepBookPosition.flatMap(chapterEnd(after:)).map { .endOfChapter(end: $0) })
+            guard let position = sleepBookPosition, let end = chapterEnd(after: position) else { return ("End of chapter", nil) }
+            return ("End of chapter", .endOfChapter(end: end))
         case .radio, nil: return nil  // radio has no reliable track boundary
         }
     }
@@ -52,8 +56,8 @@ extension AudioPlayerService {
 
     private var sleepBookPosition: Double? {
         guard let session = audiobookSession, case .audiobook(let book) = playbackSource, book.id == session.book.id else { return nil }
-        // Paused, or still opening: the player doesn't know the place.
-        return isActiveSession && pendingAudiobookSeekMs == nil ? audiobookCurrentGlobalTime : audiobookGlobalTime
+        // Paused: the player doesn't know the place.
+        return isActiveSession ? audiobookCurrentGlobalTime : audiobookGlobalTime
     }
 
     // MARK: Firing
@@ -63,11 +67,10 @@ extension AudioPlayerService {
     internal func sleepPause(_ fired: SleepTimer) {
         log.log("Sleep timer fired: \(fired)", category: .player)
         if let session = audiobookSession, let position = sleepBookPosition {
-            if case .endOfChapter(let end) = fired {
-                holdForSleep(at: end, end: session.currentFile.endOffset)
-            } else {
-                holdForSleep(at: position, end: session.currentFile.endOffset)
-            }
+            var place = position
+            // Far past it, the end was the wrong one, and would lose the place.
+            if case .endOfChapter(let end) = fired, position < end + 5 { place = end }
+            holdForSleep(at: place, end: session.currentFile.endOffset)
         } else if case .library = playbackSource {
             holdForSleep(at: NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue), end: trackDuration)
         }
@@ -96,6 +99,7 @@ extension AudioPlayerService {
     internal func sleepTimerTakesEndOfItem() -> Bool {
         let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
         let timer = sleepTimer.timer
+        if case .radio = playbackSource { return false }  // nothing would follow
         switch timer {
         case .off: return false
         case .countdown(let remaining, _):

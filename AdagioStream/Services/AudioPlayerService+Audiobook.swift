@@ -229,6 +229,7 @@ extension AudioPlayerService {
                 self.currentAudiobook = book
                 self.audiobookDuration = timeline.totalDuration
                 self.audiobookGlobalTime = resume
+                self.audiobookTarget = .init(position: resume)  // not the last player's
                 self.currentChapter = timeline.chapter(at: resume)
                 // Resolve cover art for the in-app player + lock screen.
                 self.currentTrackArtwork = nil
@@ -334,9 +335,12 @@ extension AudioPlayerService {
             return
         }
 
+        // Paused or stopped while it opens: it must not start by itself.
+        let generation = playbackGeneration
         Task { @MainActor in
             do {
                 let session = try await api.openPlaybackSession(itemID: context.libraryItemId, episodeID: episode.id, deviceID: AudioPlayerService.absDeviceID)
+                guard self.playbackGeneration == generation else { return await api.closeSession(sessionID: session.id) }
                 let timeline = AudiobookTimeline(session: session, bookId: context.libraryItemId)
                 guard !timeline.files.isEmpty else {
                     self.error = "This episode has no playable audio."
@@ -376,12 +380,15 @@ extension AudioPlayerService {
                 self.currentAudiobook = episodeRecord
                 self.audiobookDuration = timeline.totalDuration
                 self.audiobookGlobalTime = resume
+                self.audiobookTarget = .init(position: resume)  // not the last player's
                 self.currentChapter = nil // podcast episodes carry no chapters (E2 scope)
                 self.currentTrackArtwork = nil
                 self.nowPlayingArtworkURL = await api.coverURL(itemID: context.libraryItemId)
                 self.loadAudiobookArtwork(itemID: context.libraryItemId, api: api)
+                guard self.playbackGeneration == generation else { return }  // play loads it
                 self.loadAudiobookFile(located.file, fileOffset: located.fileOffset)
             } catch {
+                guard self.playbackGeneration == generation else { return }
                 // Server unreachable but we have a local copy → play offline.
                 if let downloaded {
                     self.log.log("playPodcastEpisode: server failed, falling back to offline", category: .player)
@@ -423,8 +430,10 @@ extension AudioPlayerService {
             self.error = "This download is incomplete."
             return
         }
+        let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id)
+            guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
                 sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
@@ -469,6 +478,9 @@ extension AudioPlayerService {
     /// / probe / interruption-fallback machinery.
     internal func loadAudiobookFile(_ file: AudiobookTimeline.File, fileOffset: Double) {
         guard let session = audiobookSession else { return }
+        audiobookGlobalTime = file.startOffset + fileOffset
+        audiobookTarget = .init(position: audiobookGlobalTime)
+        pendingAudiobookSeekMs = nil  // the last file's
         // Offline: contentPath is an absolute local file path → play it directly.
         if session.isOffline {
             session.currentFile = file
@@ -565,6 +577,7 @@ extension AudioPlayerService {
             pendingAudiobookSeekMs = nil
             pendingAudiobookSeekDeadline = nil
         }
+        audiobookTarget?.armedAt = soundHeard
         isActiveSession = true
         updateNowPlayingInfoForAudiobook()
 
@@ -583,9 +596,32 @@ extension AudioPlayerService {
     internal var audiobookCurrentGlobalTime: Double {
         guard let session = audiobookSession else { return 0 }
         if let sleepHoldPosition { return sleepHoldPosition }
+        if let audiobookTarget { return audiobookTarget.position }
+        return playerGlobalTime(in: session)
+    }
+
+    private func playerGlobalTime(in session: AudiobookSession) -> Double {
         let vlcMs = mediaPlayer.time.intValue
         let fileSeconds = vlcMs > 0 ? Double(vlcMs) / 1000.0 : 0
         return session.timeline.globalTime(file: session.currentFile, fileOffset: fileSeconds)
+    }
+
+    struct AudiobookTarget {
+        let position: Double
+        /// `soundHeard` when the player was last told to go there (or started,
+        /// with the seek still to come). nil: it hasn't been told yet.
+        var armedAt: TimeInterval?
+    }
+
+    /// Lets go of the target once the player is there. If it isn't after 3 s of
+    /// sound, more than was queued before the seek, the seek has failed, and
+    /// what is heard is the place.
+    private func settleAudiobookTarget() {
+        guard let target = audiobookTarget, let armedAt = target.armedAt, pendingAudiobookSeekMs == nil,
+              let session = audiobookSession else { return }
+        let heard = soundHeard - armedAt
+        let isThere = abs(playerGlobalTime(in: session) - target.position) < 1.5
+        if heard > 3 || (isThere && heard > 0.2) { audiobookTarget = nil }
     }
 
     /// Called each timer tick while an audiobook plays: publishes global time,
@@ -629,8 +665,13 @@ extension AudioPlayerService {
                 DownloadManager.shared.deleteEpisodeDownload(showID: context.libraryItemId, episodeID: episodeId)
             }
             let behavior = settingsViewModel?.settings.podcastEpisodeEndBehavior ?? .nextUnplayed
+            let generation = playbackGeneration
             Task { @MainActor in
-                if let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api) {
+                let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api)
+                // Paused or something else started meanwhile. By episode: an
+                // expired session may have been replaced.
+                guard self.playbackGeneration == generation, self.audiobookSession?.book.id == session.book.id else { return }
+                if let next {
                     self.log.log("podcast: episode \(episodeId) ended — auto-playing next episode \(next.id)", category: .player)
                     self.playPodcastEpisode(next, via: api, context: context)
                 } else {
@@ -722,15 +763,18 @@ extension AudioPlayerService {
     /// initial per-file seek once VLC is ready (or the fallback fires), then
     /// disarms it. No-op when nothing is pending.
     internal func applyPendingAudiobookSeek() {
+        defer { settleAudiobookTarget() }
         guard let ms = pendingAudiobookSeekMs, let deadline = pendingAudiobookSeekDeadline else { return }
         let hasLength = mediaPlayer.media?.length.intValue ?? 0 > 0
         guard AudioPlayerService.shouldApplyAudiobookSeek(
             isSeekable: mediaPlayer.isSeekable,
             hasLength: hasLength,
             now: Date(),
-            deadline: deadline
+            // Time without sound, with the app suspended say, isn't a stuck seek.
+            deadline: soundHeard > audiobookTarget?.armedAt ?? 0 ? deadline : .distantFuture
         ) else { return }
         mediaPlayer.time = VLCTime(int: ms)
+        audiobookTarget?.armedAt = soundHeard
         pendingAudiobookSeekMs = nil
         pendingAudiobookSeekDeadline = nil
         log.log("audiobook: applied initial seek to \(ms)ms (seekable=\(mediaPlayer.isSeekable))", category: .player)
@@ -744,6 +788,7 @@ extension AudioPlayerService {
     public func seekAudiobook(toGlobal t: Double) {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
+        audiobookTarget = .init(position: audiobookGlobalTime, armedAt: soundHeard)
         currentChapter = session.timeline.chapter(at: audiobookGlobalTime)
         sleepTimer.retargetChapter(end: chapterEnd(after: audiobookGlobalTime))
         if sleepHold != nil {
@@ -752,7 +797,11 @@ extension AudioPlayerService {
         }
         if located.file.index == session.currentFile.index {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
-            mediaPlayer.time = VLCTime(int: ms)
+            if pendingAudiobookSeekMs != nil {
+                pendingAudiobookSeekMs = ms  // still opening: go here instead
+            } else {
+                mediaPlayer.time = VLCTime(int: ms)
+            }
             updateNowPlayingInfoForAudiobook()
         } else {
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
@@ -862,6 +911,8 @@ extension AudioPlayerService {
                 book: book, sessionID: fresh.id, timeline: timeline, api: api,
                 startFile: located.file, startGlobalTime: global, kind: kind
             )
+            // A hold at the end of the last file is at the start of this one.
+            if abs.currentFile.index != self.audiobookSession?.currentFile.index { self.sleepHold?.atEnd = false }
             self.audiobookSession = abs
             // VLC keeps playing the same file if it matches; only the session id
             // changes for future syncs.
@@ -886,6 +937,7 @@ extension AudioPlayerService {
             Task { await api.closeSession(sessionID: sessionID) }
         }
         audiobookSession = nil
+        audiobookTarget = nil
         currentAudiobook = nil
         audiobookDuration = nil
         audiobookGlobalTime = 0
