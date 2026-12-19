@@ -246,6 +246,66 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertTrue(manager.favoriteGroupOrder.isEmpty)
     }
 
+    /// Playlists are on screen long before an account with a slow server.
+    func testAStarTappedWhileAccountsLoadKeepsTheStoredFavorites() async throws {
+        try await persistence.save(["c", "x"], to: Keys.favorites)
+        let playlists = CustomPlaylistManager(
+            playlistLoader: { [CustomPlaylist(name: "Mine", groups: [self.group("P")])] }, playlistSaver: { _ in }
+        )
+        await playlists.waitUntilHydrated()
+        let manager = makeManager(playlists: playlists)
+        let started = expectation(description: "account load started")
+        var account: CheckedContinuation<Void, Never>?
+        manager.providerChannelLoader = { _ in
+            await withCheckedContinuation { continuation in
+                account = continuation
+                started.fulfill()
+            }
+            return [Channel(id: "c", name: "c", streamURL: URL(string: "https://example.com/c")!, group: "G")]
+        }
+        let load = Task { await manager.loadChannels() }
+        await fulfillment(of: [started], timeout: 5)
+        manager.rebuildWithCustomPlaylists(from: playlists.playlists)
+        let tapped: Channel = try XCTUnwrap(manager.channels.first)
+        await manager.toggleFavorite(tapped)
+        let saved: [String] = try await persistence.load(from: Keys.favorites)
+        XCTAssertEqual(saved, ["c", "x", tapped.id])
+
+        account?.resume()
+        await load.value
+        XCTAssertEqual(manager.favoriteOrder, ["c", "x", tapped.id])
+        XCTAssertEqual(manager.channels.first { $0.id == "c" }?.isFavorite, true)
+    }
+
+    func testStarsShowBeforeTheAccountsHaveLoaded() async throws {
+        let playlist = CustomPlaylist(name: "Mine", groups: [group("P")])
+        let playlists = CustomPlaylistManager(playlistLoader: { [playlist] }, playlistSaver: { _ in })
+        await playlists.waitUntilHydrated()
+        let probe = makeManager(playlists: playlists)
+        probe.rebuildWithCustomPlaylists(from: [playlist])
+        let id: String = try XCTUnwrap(probe.channels.first?.id)
+        try await persistence.save(["x", id], to: Keys.favorites)
+        for playlistsFirst in [true, false] {
+            let manager = makeManager(playlists: playlists)
+            if playlistsFirst { manager.rebuildWithCustomPlaylists(from: [playlist]) }
+            await manager.loadPersistedSettings()
+            if !playlistsFirst { manager.rebuildWithCustomPlaylists(from: [playlist]) }
+            XCTAssertEqual(manager.channels.first?.isFavorite, true, "playlists first: \(playlistsFirst)")
+        }
+    }
+
+    /// Before the launch read has ended, "nothing hidden" is not what is stored.
+    func testAGroupHiddenRightAtTheStartKeepsTheStoredChoices() async throws {
+        try await persistence.save(["G", "Z9"], to: Keys.enabledGroups)
+        let manager = ProviderManager(
+            automaticallyLoad: true, settingsFilename: settingsFile,
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }), store: .inMemory()
+        )
+        await manager.toggleGroupEnabled("G")
+        let saved: [String] = try await persistence.load(from: Keys.enabledGroups)
+        XCTAssertEqual(saved, ["Z9"])
+    }
+
     func testHiddenGroupsOfALockedFileAreNotReplaced() async throws {
         try await persistence.save(["H"], to: Keys.enabledGroups)
         try await setReadable(false, Keys.enabledGroups)
@@ -308,6 +368,18 @@ final class UnreadableFilesTests: XCTestCase {
         await viewModel.updateOfflineMode(true)
         XCTAssertNil(viewModel.refusedChange)
         XCTAssertTrue(viewModel.settings.hasCompletedSetup && viewModel.settings.offlineMode)
+    }
+
+    func testAChangeRightAtTheStartKeepsTheStoredSettings() async throws {
+        var stored = AppSettings.default
+        stored.hasCompletedSetup = true
+        try await persistence.save(stored, to: settingsFile)
+        let viewModel = SettingsViewModel(
+            audioPlayer: .shared, providerManager: makeManager(), settingsFilename: settingsFile, automaticallyLoad: true
+        )
+        await viewModel.updateOfflineMode(true)
+        let saved: AppSettings = try await persistence.load(from: settingsFile)
+        XCTAssertTrue(saved.hasCompletedSetup && saved.offlineMode)
     }
 
     func testASettingThatCannotBeSavedIsNotChanged() async throws {

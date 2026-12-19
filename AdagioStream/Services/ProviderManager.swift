@@ -120,6 +120,7 @@ public final class ProviderManager: ObservableObject {
     /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
     /// Every save writes them back.
     private var undecodableProviders: [Any] = []
+    var hasUnknownAccounts: Bool { !undecodableProviders.isEmpty }
     /// Why a favorite or group was not changed. Separate from `error`, which is about loading.
     @Published var refusedChange: String?
     /// Files of this class that are stored but not in memory. They are never saved over.
@@ -217,6 +218,7 @@ public final class ProviderManager: ObservableObject {
         carPlaySourceOrder = settings.carPlaySourceOrder
         selectedSXMGroupNames = settings.selectedSXMGroupNames
         // Before any channel loads: a toggle made meanwhile must not save over the stored list.
+        await loadFavoriteOrder()
         await loadFavoriteGroupOrder()
         savedEnabledGroups = await loadEnabledGroups()
     }
@@ -1182,10 +1184,7 @@ public final class ProviderManager: ObservableObject {
 
     /// False, with `refusedChange` set, while the stored favorites can't be read.
     private func canChangeFavorites() async -> Bool {
-        if unreadable[Constants.StorageKeys.favorites] == .locked {
-            await loadFavoriteOrder()
-            for id in favoriteOrder { setFavorite(true, forChannelID: id) }
-        }
+        await loadFavoriteOrder()
         return canSave(Constants.StorageKeys.favorites, "favorites")
     }
 
@@ -1286,11 +1285,15 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadFavoriteOrder() async {
-        if let stored = await readOnce(Constants.StorageKeys.favorites) { favoriteOrder = stored }
+        guard let stored = await readOnce(Constants.StorageKeys.favorites) else { return }
+        favoriteOrder = stored
+        guard !channels.isEmpty else { return }
+        for id in stored { setFavorite(true, forChannelID: id) }
+        rebuildVisibleGroups()
     }
 
     private func saveFavoriteOrder() async {
-        guard canSave(Constants.StorageKeys.favorites, "favorites") else { return }
+        guard loaded.contains(Constants.StorageKeys.favorites), canSave(Constants.StorageKeys.favorites, "favorites") else { return }
         do {
             try await persistence.save(favoriteOrder, to: Constants.StorageKeys.favorites)
         } catch {
@@ -1519,6 +1522,7 @@ public final class ProviderManager: ObservableObject {
 
     /// Before the user changes a group.
     private func canChangeEnabledGroups() async -> Bool {
+        await startup?.value // until then nothing seems to be hidden
         await retryUnreadableEnabledGroups()
         let file = Constants.StorageKeys.enabledGroups
         if unreadable[file] == .undecodable { unreadable[file] = nil }
@@ -1565,7 +1569,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func saveFavoriteGroupOrder() async {
-        guard canSave(Constants.StorageKeys.favoriteGroups, "favorite groups") else { return }
+        guard loaded.contains(Constants.StorageKeys.favoriteGroups), canSave(Constants.StorageKeys.favoriteGroups, "favorite groups") else { return }
         do {
             try await persistence.save(favoriteGroupOrder, to: Constants.StorageKeys.favoriteGroups)
         } catch {

@@ -67,17 +67,24 @@ public final class SettingsViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         if automaticallyLoad {
-            Task { await loadSettings() }
+            _ = startLoading()
         }
     }
 
     /// Does nothing once the settings are loaded: what was changed since must not be replaced.
     public func loadSettings() async {
         guard !hasLoadedSettings else { return }
-        let task = loading ?? Task { await readSettings() }
+        await startLoading().value
+    }
+
+    private func startLoading() -> Task<Void, Never> {
+        if let loading { return loading }
+        let task = Task {
+            await readSettings()
+            loading = nil
+        }
         loading = task
-        await task.value
-        loading = nil
+        return task
     }
 
     private func readSettings() async {
@@ -214,8 +221,10 @@ public final class SettingsViewModel: ObservableObject {
         return identifier.isEmpty ? "unknown" : identifier
     }
 
-    /// False while the stored settings can't be read. Tries once more.
+    /// Waits for a read that is running: a change saved before its end would replace what is
+    /// stored. False while the stored settings can't be read. Tries once more.
     private func canChangeSettings() async -> Bool {
+        await loading?.value
         if isLocked { await loadSettings() }
         if isLocked { settings = .default } // a control may have changed it already
         return !isLocked
@@ -236,12 +245,12 @@ public final class SettingsViewModel: ObservableObject {
     /// `change`: what was changed before the stored settings could be read is lost here.
     @discardableResult
     public func saveSettings() async -> Bool {
-        let wasLocked = isLocked
+        let wasUnread = isLocked || loading != nil
         guard await canChangeSettings() else {
             refusedChange = StoredDataProblem.locked.message(for: "settings")
             return false
         }
-        let isSaved = wasLocked ? false : await performOrderedSettingsPersistence {
+        let isSaved = wasUnread ? false : await performOrderedSettingsPersistence {
             let settingsToSave = self.settings
             do {
                 try await self.settingsSaver(settingsToSave, self.settingsFilename)
@@ -335,6 +344,10 @@ public final class SettingsViewModel: ObservableObject {
 
     @discardableResult
     public func updateSXMGroupSelection(_ groupNames: Set<String>) async -> Bool {
+        guard await canChangeSettings() else {
+            settingsError = StoredDataProblem.locked.message(for: "settings")
+            return false
+        }
         guard await persistSXMSettings({
             var candidate = self.settings
             candidate.selectedSXMGroupNames = groupNames
@@ -357,10 +370,6 @@ public final class SettingsViewModel: ObservableObject {
     private func persistSXMSettings(
         _ candidateProvider: @escaping @MainActor () -> AppSettings
     ) async -> AppSettings? {
-        guard await canChangeSettings() else {
-            settingsError = StoredDataProblem.locked.message(for: "settings")
-            return nil
-        }
         guard !isSXMSelectionPersistenceInFlight else { return nil }
         isSXMSelectionPersistenceInFlight = true
         defer { isSXMSelectionPersistenceInFlight = false }
