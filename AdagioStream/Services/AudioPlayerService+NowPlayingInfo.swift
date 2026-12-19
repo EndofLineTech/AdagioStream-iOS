@@ -139,8 +139,7 @@ extension AudioPlayerService {
             artist = streamArtist ?? channel.name
             artwork = currentArtwork
             source = "streamMetadata"
-        } else if channel.epgChannelID != nil,
-                  let epg = ProviderManager.shared.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring) {
+        } else if let epg = ProviderManager.shared.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring) {
             title = epg.title
             artist = channel.name
             artwork = currentArtwork

@@ -75,7 +75,17 @@ public struct Channel: Codable, Identifiable, Hashable {
 extension Channel {
     /// Key of this channel's own provider's entries in `ProviderManager.epgData`.
     var scopedEPGKey: String? {
-        providerID.map { "\($0.uuidString):\(epgChannelID ?? id)" }
+        providerID.map { "\($0.uuidString):\(epgKey)" }
+    }
+
+    static let streamEPGKeyPrefix = "stream:"
+
+    /// Guide id: the panel's `epg_channel_id`, or `stream:<id>` when it is
+    /// missing or empty (Xtream panels often send "" for channels without a guide).
+    /// The prefix keeps a stream id from matching an unrelated guide with the same
+    /// number; these keys are private to the account and never shared.
+    var epgKey: String {
+        epgChannelID.flatMap { $0.isEmpty ? nil : $0 } ?? Self.streamEPGKeyPrefix + id
     }
 }
 
@@ -84,7 +94,7 @@ extension Dictionary where Key == String, Value == [EPGEntry] {
     /// shared entries under the bare id (mirrors Android's `epgFor`).
     func entries(for channel: Channel) -> [EPGEntry]? {
         if let key = channel.scopedEPGKey, let own = self[key], !own.isEmpty { return own }
-        return self[channel.epgChannelID ?? channel.id]
+        return self[channel.epgKey]
     }
 }
 

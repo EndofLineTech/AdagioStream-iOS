@@ -55,6 +55,7 @@ struct EPGView: View {
         }
         .navigationTitle("Program Guide")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await ShortEPGLoader.shared.load(channel) }
     }
 
     private var entries: [EPGEntry] {
@@ -64,7 +65,8 @@ struct EPGView: View {
     /// EPG data is fetched inline as part of `ProviderManager.loadChannels()`
     /// (the same XMLTV/M3U-EPG parse that populates `epgData`), so its
     /// `isLoading`/`error` are the parent channel-load state (uxc.5) — this
-    /// view has no dedicated EPG fetch of its own to track loading/error for.
+    /// view tracks no fetch of its own: the short guide requested on open is
+    /// silent and simply fills in `epgData` when it lands.
     /// Distinguishes "still loading" and "failed" from "genuinely no guide
     /// data for this channel", which the bare `entries.isEmpty` check before
     /// this fix couldn't tell apart.

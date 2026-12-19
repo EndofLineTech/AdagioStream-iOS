@@ -298,8 +298,7 @@ struct ChannelListView: View {
     }
 
     private func currentEPG(for channel: Channel) -> EPGEntry? {
-        guard channel.epgChannelID != nil else { return nil }
-        return providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring)
+        providerManager.epgData.entries(for: channel)?.first(where: \.isCurrentlyAiring)
     }
 
     private var groups: [ChannelGroup] {
