@@ -27,6 +27,9 @@ large jumps that delay ASC processing.
   saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
   LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
   Advanced settings. Stations with several quality levels play as before.
+- **Now Playing widget** — A medium Home Screen widget with the name, the logo or
+  cover, the status and a play/pause button. Play also works when the app is closed
+  and picks up what was played last. Tap anywhere else to open the app.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)
@@ -63,6 +66,7 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- Delete All My Data also stops what is playing.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).

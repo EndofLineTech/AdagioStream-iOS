@@ -10,6 +10,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // cold launch that later crashes/wedges still leaves a marker (bd a14).
         CrashReporter.install()
         ShortEPGLoader.shared.start()
+        NowPlayingWidgetWriter.shared.start()
         return true
     }
 

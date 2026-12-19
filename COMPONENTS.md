@@ -26,6 +26,7 @@ At `startup` tier, the baseline expectations that are currently **unmet** (track
 | AdagioStream (iOS app) | `AdagioStream/` (target `AdagioStream`) | startup | Primary consumer app: IPTV/radio audio streaming, CarPlay/AirPlay/background. |
 | AdagioStream-tvOS | `AdagioStream-tvOS/` | startup | Apple TV app sharing the core. Currently blocked on Xcode Cloud device registration (`beads_mobilemusic-7u7`). |
 | ShareExtension | `ShareExtension/` | startup | Imports provider URLs from the share sheet; writes to the shared app group. |
+| NowPlayingWidget | `NowPlayingWidget/`, `AdagioStream/Widget/` | startup | Home Screen widget (iOS only). The app writes a snapshot without addresses or logins to the shared app group; the button runs in the app's process. |
 | CarPlay scene | `AdagioStream/CarPlay/` | startup | In-car browsing + playback. Safety-adjacent and historically the highest-bug surface. |
 | Audio pipeline | `AdagioStream/Services/Audio/`, `AudioPlayerService.swift`, `VLCAudioCallbackBridge.{h,m}` | startup | App-owned AVAudioEngine output via libvlc amem callbacks; reliability heart of the app. |
 | Credential storage | `KeychainService.swift` + iOS Keychain | startup | Stores provider credentials (Xtream user/pass, planned Navidrome). Security-critical. |
