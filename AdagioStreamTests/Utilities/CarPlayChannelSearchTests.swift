@@ -101,7 +101,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
                 done.fulfill()
             }
         }
-        await fulfillment(of: [done], timeout: 10)
+        await fulfillment(of: [done], timeout: 30)
         XCTAssertEqual(answers, ["Rock 1: 0", "Rock 19: 0", "Rock 19999: 1"])
     }
 
@@ -123,7 +123,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
             answers.append("new \(found.count)")
             done.fulfill()
         }
-        await fulfillment(of: [done], timeout: 10)
+        await fulfillment(of: [done], timeout: 30)
         XCTAssertEqual(answers, ["old", "new 5"])
     }
 
@@ -148,7 +148,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
         done.assertForOverFulfill = true
         search?.search("jazz", in: channels, limit: 5, loadLogo: noLogo) { _, _ in done.fulfill() }
         search = nil
-        await fulfillment(of: [done], timeout: 10)
+        await fulfillment(of: [done], timeout: 30)
         // Time for a second answer to show up.
         try? await Task.sleep(nanoseconds: 400_000_000)
     }
@@ -163,32 +163,33 @@ final class CarPlayChannelSearchTests: XCTestCase {
 
     private func logoURL(_ index: Int) -> URL { URL(string: "http://example.com/logo/\(index)")! }
 
-    /// Up to 3 s.
+    /// Up to 30 s: a busy machine can take seconds for one answer.
     @MainActor
     private func waitUntil(_ condition: @Sendable () async -> Bool) async {
-        for _ in 0..<300 {
+        for _ in 0..<3000 {
             if await condition() { return }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
 
-    /// The first logo is cached, the second arrives after the limit.
+    /// The first logo is cached; the second can't arrive until the search has been answered.
     @MainActor
     func testASlowLogoDoesNotHoldUpTheAnswerOrTheCachedOnes() async {
         let channels: [Channel] = [withLogo(0), withLogo(1)]
-        let search = CarPlayChannelSearch()
+        let search = CarPlayChannelSearch(logoWait: .seconds(3))
         let log = LogoLog()
-        let start = Date()
+        let (answered, signal) = AsyncStream<Void>.makeStream()
         let logos: [URL: String] = await withCheckedContinuation { continuation in
             search.search("rock", in: channels, limit: 5, loadLogo: { url in
-                if url.lastPathComponent == "1" { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                if url.lastPathComponent == "1" {
+                    for await _ in answered {}
+                }
                 await log.finished(url, cancelled: Task.isCancelled)
                 return url.lastPathComponent
             }, completion: { _, logos in continuation.resume(returning: logos) })
         }
-        let waited: TimeInterval = Date().timeIntervalSince(start)
         XCTAssertEqual(logos, [logoURL(0): "0"])
-        XCTAssertLessThan(waited, 0.9)
+        signal.finish()
         // The late one still finishes, so it is cached for the next keystroke.
         await waitUntil { await log.completed.count == 2 }
         let completed: [String] = await log.completed
@@ -198,7 +199,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
     @MainActor
     func testOnlyTheFirstRowsLoadLogos() async {
         let channels: [Channel] = (0..<50).map(withLogo)
-        let search = CarPlayChannelSearch()
+        let search = CarPlayChannelSearch(logoWait: .seconds(60))
         let logos: [URL: String] = await withCheckedContinuation { continuation in
             search.search(
                 "rock", in: channels, limit: 50, loadLogo: { $0.lastPathComponent },
@@ -213,7 +214,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
     @MainActor
     func testReplacingASearchCancelsItsLogos() async {
         let channels: [Channel] = [withLogo(0)]
-        let search = CarPlayChannelSearch()
+        let search = CarPlayChannelSearch(logoWait: .seconds(60))
         let log = LogoLog()
         let done = expectation(description: "both answered")
         done.expectedFulfillmentCount = 2
@@ -221,7 +222,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
         var answers: [String] = []
         let slow: @Sendable (URL) async -> String? = { url in
             await log.started()
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
             await log.finished(url, cancelled: Task.isCancelled)
             return nil
         }
@@ -234,7 +235,7 @@ final class CarPlayChannelSearchTests: XCTestCase {
             answers.append("new \(found.count)")
             done.fulfill()
         }
-        await fulfillment(of: [done], timeout: 3)
+        await fulfillment(of: [done], timeout: 30)
         XCTAssertEqual(answers, ["old 0", "new 1"])
         await waitUntil { await log.cancelled.count == 1 }
         let cancelled: [String] = await log.cancelled

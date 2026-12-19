@@ -7,10 +7,14 @@ final class CarPlayChannelSearch {
     /// Rows a driver sees first. Only these get a logo, so a keystroke never loads hundreds.
     private nonisolated static let logoRows = 12
     /// How long one answer waits for logos that are not cached.
-    private nonisolated static let logoWait: Duration = .milliseconds(300)
+    private let logoWait: Duration
 
     private var current: Task<Void, Never>?
     private var logoLoads: [Task<Void, Never>] = []
+
+    init(logoWait: Duration = .milliseconds(300)) {
+        self.logoWait = logoWait
+    }
 
     /// Calls `completion` exactly once. A search replaced by a newer one answers with
     /// nothing, and always before the newer one, so it can't overwrite its results.
@@ -50,7 +54,7 @@ final class CarPlayChannelSearch {
             Task { loaded.yield((url, await loadLogo(url))) }
         }
         let timeout = Task {
-            try? await Task.sleep(for: Self.logoWait)
+            try? await Task.sleep(for: logoWait)
             loaded.finish()
         }
         defer { timeout.cancel() }

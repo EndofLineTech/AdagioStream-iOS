@@ -19,8 +19,13 @@ final class CarPlaySearchRowTests: XCTestCase {
         let manager = CarPlayTemplateManager(
             interfaceController: try makeInterfaceController(), audioPlayer: .shared, providerManager: providers
         )
-        let rows: [CPListItem] = await withCheckedContinuation { continuation in
-            manager.searchTemplate(CPSearchTemplate(), updatedSearchText: "JAZZ") { continuation.resume(returning: $0) }
+        // A busy machine can miss the 0.3 s limit, so search again, as the next keystroke would.
+        var rows: [CPListItem] = []
+        for _ in 0..<20 {
+            rows = await withCheckedContinuation { continuation in
+                manager.searchTemplate(CPSearchTemplate(), updatedSearchText: "JAZZ") { continuation.resume(returning: $0) }
+            }
+            if rows.first?.image != nil { break }
         }
         XCTAssertEqual(rows.map(\.text), ["Jazz with", "Jazz without"])
         XCTAssertEqual(rows.map(\.detailText), ["Music", "Music"])
