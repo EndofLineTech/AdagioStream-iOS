@@ -582,17 +582,11 @@ struct WelcomeSetupView: View {
     }
 
     private var isXtreamCodesHTTP: Bool {
-        guard connectionType == .xtreamCodes,
-              let url = URL(string: xcHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        connectionType == .xtreamCodes && ProviderFormValidation.isCleartextHTTP(xcHost)
     }
 
     private var isAudiobookshelfHTTP: Bool {
-        guard connectionType == .audiobookshelf,
-              let url = URL(string: absHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        connectionType == .audiobookshelf && ProviderFormValidation.isCleartextHTTP(absHost)
     }
 
     // beads_mobilemusic-uxb.3: single source of truth for validation, shared
@@ -661,7 +655,7 @@ struct WelcomeSetupView: View {
                 return
             }
             let epg: URL? = {
-                guard let u = URL(string: epgURL),
+                guard let u = ProviderFormValidation.trimmedURL(epgURL),
                       let s = u.scheme?.lowercased(),
                       Self.allowedSchemes.contains(s) else { return nil }
                 return u

@@ -491,24 +491,18 @@ struct AddProviderView: View {
     }
 
     private var isXtreamCodesHTTP: Bool {
-        guard formProviderType == .xtreamCodes,
-              let url = URL(string: xcHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .xtreamCodes && ProviderFormValidation.isCleartextHTTP(xcHost)
     }
 
     private var isAudiobookshelfHTTP: Bool {
-        guard formProviderType == .audiobookshelf,
-              let url = URL(string: absHost),
-              let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http"
+        formProviderType == .audiobookshelf && ProviderFormValidation.isCleartextHTTP(absHost)
     }
 
     /// Valid HTTPS ABS host, or nil. SSO carries code/code_verifier/tokens, so
     /// the discovery + sign-in path is https-only (the password path still
     /// accepts http via `allowedSchemes`, unchanged).
     private var absSSOHost: URL? {
-        guard let url = URL(string: absHost),
+        guard let url = ProviderFormValidation.trimmedURL(absHost),
               url.scheme?.lowercased() == "https" else { return nil }
         return url
     }
@@ -741,7 +735,7 @@ struct AddProviderView: View {
                 return
             }
             let epg: URL? = {
-                guard let u = URL(string: epgURL),
+                guard let u = ProviderFormValidation.trimmedURL(epgURL),
                       let s = u.scheme?.lowercased(),
                       Self.allowedSchemes.contains(s) else { return nil }
                 return u

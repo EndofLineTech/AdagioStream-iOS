@@ -205,6 +205,16 @@ final class ProviderFormValidationTests: XCTestCase {
         XCTAssertEqual(ProviderFormValidation.trimmedURL("  http://nas.local:4533 ")?.absoluteString, "http://nas.local:4533")
     }
 
+    func testIsCleartextHTTPIgnoresWhitespaceForXtreamStyleHostWithPort() {
+        XCTAssertTrue(ProviderFormValidation.isCleartextHTTP(" http://xtream.example:8080"))
+        XCTAssertTrue(ProviderFormValidation.isCleartextHTTP("\nHTTP://xtream.example:8080 "))
+    }
+
+    func testTrimmedURLIsNilForEmptyAndWhitespaceOnly() {
+        XCTAssertNil(ProviderFormValidation.trimmedURL(""))
+        XCTAssertNil(ProviderFormValidation.trimmedURL("   "))
+    }
+
     func testCleartextWarningDoesNotClaimTokenAuthIsSafe() {
         let w = ProviderFormValidation.subsonicCleartextHTTPWarning
         XCTAssertFalse(w.localizedCaseInsensitiveContains("safe"))
