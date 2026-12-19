@@ -323,6 +323,13 @@ final class TimeShiftPlayerTests: XCTestCase {
         }
     }
 
+    /// The fixture has 8000 bytes a second.
+    func testBitrateIsInKilobits() async throws {
+        try await playLive()
+        try await wait(12, "for a steady bitrate") { abs(service.streamBitrateKbps - 64) < 10 }
+        XCTAssertTrue(service.statusText.hasSuffix(" kbps"), service.statusText)
+    }
+
     /// An audiobook opens over the network. Whatever is chosen meanwhile wins.
     func testABookThatOpensLateDoesNotReplaceRadio() async throws {
         let live = answer

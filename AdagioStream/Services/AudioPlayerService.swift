@@ -1421,7 +1421,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             let lostDelta = stats.lostAudioBuffers - lastLoggedLostAudioBuffers
             let discDelta = stats.demuxDiscontinuity - lastLoggedDiscontinuity
             if lostDelta > 0 || discDelta > 0 {
-                log.log("Buffer underrun: lostAudio=+\(lostDelta) (total=\(stats.lostAudioBuffers)), discontinuity=+\(discDelta) (total=\(stats.demuxDiscontinuity)), played=\(stats.playedAudioBuffers), in=\(String(format: "%.1f", stats.inputBitrate * 1000))kbps, demux=\(String(format: "%.1f", stats.demuxBitrate * 1000))kbps, read=\(stats.readBytes)B", category: .player)
+                log.log("Buffer underrun: lostAudio=+\(lostDelta) (total=\(stats.lostAudioBuffers)), discontinuity=+\(discDelta) (total=\(stats.demuxDiscontinuity)), played=\(stats.playedAudioBuffers), in=\(Self.kbps(stats.inputBitrate))kbps, demux=\(Self.kbps(stats.demuxBitrate))kbps, read=\(stats.readBytes)B", category: .player)
                 lastLoggedLostAudioBuffers = stats.lostAudioBuffers
                 lastLoggedDiscontinuity = stats.demuxDiscontinuity
             }
@@ -1620,6 +1620,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     // MARK: - Stream Stats
 
+    /// libVLC counts bytes per microsecond.
+    static func kbps(_ rate: Float) -> Double { (Double(rate) * 80_000).rounded() / 10 }
+
     private func updateStreamStats() {
         guard currentChannel != nil else {
             if !statusText.isEmpty { statusText = "" }
@@ -1629,7 +1632,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
         if let media = mediaPlayer.media {
             let stats = media.statistics
-            let currentKbps = Double(stats.demuxBitrate) * 1000
+            let currentKbps = Self.kbps(stats.demuxBitrate)
 
             if currentKbps > 1 {
                 // Smooth with EMA so initial buffer-fill spikes settle.
