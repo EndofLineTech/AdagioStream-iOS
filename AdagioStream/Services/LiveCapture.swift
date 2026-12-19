@@ -209,6 +209,8 @@ final class LiveCapture: @unchecked Sendable {
             data.append(more)
             if data.count > Constants.TimeShift.maxPlaylistBytes { throw Failure.notBufferable("playlist too large") }
         }
+        // A stray byte in a title must not make the playlist unreadable.
+        // swiftlint:disable:next optional_data_string_conversion
         return HLSPlaylist(String(decoding: data, as: UTF8.self))
     }
 
