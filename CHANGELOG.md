@@ -23,6 +23,9 @@ large jumps that delay ASC processing.
 
 ### Added
 
+- **Pause live radio** — Pausing a station, or a call or Siri interrupting it, now
+  records up to 2 minutes, and playback picks up where it stopped. LIVE jumps back
+  to the broadcast.
 - **SiriusXM group selection** — Choose exact channel groups for now-playing
   matching independently on iPhone, iPad, and Apple TV.
 - **Navidrome music library** — Connect a Navidrome (or any Subsonic-compatible)
