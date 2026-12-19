@@ -83,28 +83,49 @@ struct SavedSongRowView: View {
     }
 
     private func searchSpotify() {
-        guard let encoded = searchQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return }
-        let appURL = URL(string: "spotify:search:\(encoded)")!
+        guard let appURL = Self.spotifyAppURL(for: searchQuery),
+              let webURL = Self.spotifyWebURL(for: searchQuery) else { return }
         if UIApplication.shared.canOpenURL(appURL) {
             openURL(appURL)
         } else {
-            openURL(URL(string: "https://open.spotify.com/search/\(encoded)")!)
+            openURL(webURL)
         }
+    }
+
+    /// Percent-encodes everything outside RFC 3986 unreserved, like Android's
+    /// `Uri.encode`. Safe for both a path segment (Spotify) and a query value
+    /// (Apple Music, iTunes, YouTube Music): `&` `+` `=` `#` `?` `/` `%` all encode.
+    nonisolated static func encodeSearchTerm(_ query: String) -> String? {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return query.addingPercentEncoding(withAllowedCharacters: unreserved)
+    }
+
+    nonisolated static func spotifyAppURL(for query: String) -> URL? {
+        encodeSearchTerm(query).flatMap { URL(string: "spotify:search:\($0)") }
+    }
+
+    nonisolated static func spotifyWebURL(for query: String) -> URL? {
+        encodeSearchTerm(query).flatMap { URL(string: "https://open.spotify.com/search/\($0)") }
+    }
+
+    nonisolated static func appleMusicSearchURL(for query: String) -> URL? {
+        encodeSearchTerm(query).flatMap { URL(string: "https://music.apple.com/us/search?term=\($0)") }
+    }
+
+    nonisolated static func iTunesLookupURL(for query: String) -> URL? {
+        encodeSearchTerm(query).flatMap { URL(string: "https://itunes.apple.com/search?term=\($0)&media=music&limit=1") }
     }
 
     /// Matches Android's `https://music.youtube.com/search?q=${Uri.encode(query)}`:
     /// everything outside RFC 3986 unreserved is percent-encoded, so `&`/`+`/`=`
     /// in a title can't split the query.
     nonisolated static func youTubeMusicSearchURL(for query: String) -> URL? {
-        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
-        return URL(string: "https://music.youtube.com/search?q=\(encoded)")
+        encodeSearchTerm(query).flatMap { URL(string: "https://music.youtube.com/search?q=\($0)") }
     }
 
     private func searchAppleMusic() async {
-        guard let encoded = searchQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return }
         // Use iTunes Search API to get a direct link to the song in Apple Music
-        if let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&media=music&limit=1"),
+        if let url = Self.iTunesLookupURL(for: searchQuery),
            let (data, _) = try? await APISession.itunes.data(from: url),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let results = json["results"] as? [[String: Any]],
@@ -114,7 +135,7 @@ struct SavedSongRowView: View {
             openURL(directURL)
         } else {
             // Fallback to search page
-            openURL(URL(string: "https://music.apple.com/us/search?term=\(encoded)")!)
+            if let url = Self.appleMusicSearchURL(for: searchQuery) { openURL(url) }
         }
     }
 }

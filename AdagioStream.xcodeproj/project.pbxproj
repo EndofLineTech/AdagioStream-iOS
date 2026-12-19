@@ -172,6 +172,7 @@
 		81DB215FE5B2ADE2812244B3 /* NavidromeLibraryViewModel+Search.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDDBBEF041B221D7F5989B92 /* NavidromeLibraryViewModel+Search.swift */; };
 		820E29811BA7C70BB58A791D /* CrashReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B7473223A3E7D4A8A7C63A3 /* CrashReporter.swift */; };
 		822CBD96D23302FB5AF7A3F8 /* SavedSong.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7713A3C47F3B23E57849347 /* SavedSong.swift */; };
+		828A4802CB62CE35367BAD74 /* MusicServiceSearchURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7331940FD77C36CB210DB33 /* MusicServiceSearchURLTests.swift */; };
 		82A5C121CA11C3EADAB8D94F /* PodcastLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CD0AB33DF196CE170D8ACC1 /* PodcastLibraryView.swift */; };
 		840B6B3CBCCD32E7362FD0B0 /* LGPL-2.1.txt in Resources */ = {isa = PBXBuildFile; fileRef = CBE71EE57338E91114F4A789 /* LGPL-2.1.txt */; };
 		8432DCB7AEC1149AD0CE3B16 /* CarPlayMusicBrowseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 625B0047A466E4C6BA6ACCFA /* CarPlayMusicBrowseTests.swift */; };
@@ -571,6 +572,7 @@
 		D317808303BD060CB0340505 /* DataExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataExportService.swift; sourceTree = "<group>"; };
 		D663E9B0E8D477B2AB96374E /* BrowseAlbumsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseAlbumsView.swift; sourceTree = "<group>"; };
 		D6DF8068974307878A687DB0 /* KeychainServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainServiceTests.swift; sourceTree = "<group>"; };
+		D7331940FD77C36CB210DB33 /* MusicServiceSearchURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServiceSearchURLTests.swift; sourceTree = "<group>"; };
 		D745754F18FA2018BD379BFC /* CarPlayPlaybackErrorAlertTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayPlaybackErrorAlertTests.swift; sourceTree = "<group>"; };
 		D903CA55661DD9736AA33128 /* AddManualEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddManualEntryView.swift; sourceTree = "<group>"; };
 		DA065964186B0E7C83D9191E /* AudiobookshelfOIDCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookshelfOIDCTests.swift; sourceTree = "<group>"; };
@@ -837,6 +839,7 @@
 			isa = PBXGroup;
 			children = (
 				43AA12E2DAEBA402214A0046 /* ChannelRowViewAccessibilityTests.swift */,
+				D7331940FD77C36CB210DB33 /* MusicServiceSearchURLTests.swift */,
 				5C264750549FF1F8269553E3 /* YouTubeMusicSearchURLTests.swift */,
 			);
 			path = Views;
@@ -1415,6 +1418,7 @@
 				32AE6256E2119A2EBE65F266 /* LocalFirstPlaybackTests.swift in Sources */,
 				9FFB4202AD0D0777D1F2278F /* M3UParserTests.swift in Sources */,
 				68793F4B1C104F6CFE875053 /* MockURLProtocolHandler.swift in Sources */,
+				828A4802CB62CE35367BAD74 /* MusicServiceSearchURLTests.swift in Sources */,
 				5125632E411DA909494556AB /* NavidromeAPITests.swift in Sources */,
 				FF6D13D430C7F9050B72EBE0 /* NavidromeLibraryViewModelTests.swift in Sources */,
 				8A6DE48A3E9BDB70FFD4F13A /* NavidromeModelsTests.swift in Sources */,
