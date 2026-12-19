@@ -60,6 +60,7 @@ targets:
       - package: VLCKitSPM
       - package: GRDB
       - target: ShareExtension
+      - target: NowPlayingWidget
     info:
       path: AdagioStream/Info.plist
       properties:
@@ -99,7 +100,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: AdagioStream/AdagioStream.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.adagiostream.app
         MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "277"
+        CURRENT_PROJECT_VERSION: "281"
         SWIFT_OBJC_BRIDGING_HEADER: AdagioStream/AdagioStream-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(inherited)
@@ -136,7 +137,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.adagiostream.app.share
         DEVELOPMENT_TEAM: EWT2X7Q9ZJ
         GENERATE_INFOPLIST_FILE: true
-        CURRENT_PROJECT_VERSION: "277"
+        CURRENT_PROJECT_VERSION: "281"
         MARKETING_VERSION: "1.2"
         INFOPLIST_KEY_CFBundleDisplayName: Adagio Stream
         INFOPLIST_KEY_NSExtension_NSExtensionPointIdentifier: com.apple.share-services
@@ -155,6 +156,38 @@ targets:
         com.apple.security.application-groups:
           - group.com.adagiostream.app
 
+  # Home screen widget (docs/design/ios-now-playing-widget.md). Shares only the
+  # snapshot, the button's intent and the constants with the app: no VLCKit.
+  NowPlayingWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NowPlayingWidget
+      - path: AdagioStream/Constants.swift
+      - path: AdagioStream/Widget/NowPlayingSnapshot.swift
+      - path: AdagioStream/Widget/WidgetPlayPauseIntent.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.adagiostream.app.widget
+        DEVELOPMENT_TEAM: EWT2X7Q9ZJ
+        GENERATE_INFOPLIST_FILE: true
+        CURRENT_PROJECT_VERSION: "281"
+        MARKETING_VERSION: "1.2"
+        INFOPLIST_KEY_CFBundleDisplayName: Adagio Stream
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
+    info:
+      path: NowPlayingWidget/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: NowPlayingWidget/NowPlayingWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.adagiostream.app
+
   AdagioStream-tvOS:
     type: application
     platform: tvOS
@@ -165,6 +198,7 @@ targets:
           - AdagioStreamApp.swift
           - CarPlay
           - Views
+          - Widget
           - Assets.xcassets
           - LaunchScreen.storyboard
           - Info.plist
@@ -190,7 +224,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: AdagioStream-tvOS/AdagioStream-tvOS.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.adagiostream.app
         MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "277"
+        CURRENT_PROJECT_VERSION: "281"
         TARGETED_DEVICE_FAMILY: "3"
         SDKROOT: appletvos
         SUPPORTED_PLATFORMS: "appletvos appletvsimulator"

@@ -27,6 +27,9 @@ large jumps that delay ASC processing.
   saves up to 2 minutes, and playback picks up at the exact spot where it stopped.
   LIVE jumps back to the broadcast. Turn it off with "Save audio when paused" in
   Advanced settings. Stations with several quality levels play as before.
+- **Now Playing widget** — A medium Home Screen widget with the name, the logo or
+  cover, the status and a play/pause button. Play also works when the app is closed
+  and picks up what was played last. Tap anywhere else to open the app.
 - **Sleep timer** — Pause radio, music, audiobooks or podcasts after 5 to 60 minutes
   of listening, with the last 10 seconds fading out, or at the end of the chapter,
   episode or track. It's the moon button on Now Playing, and the time runs only while
@@ -67,6 +70,7 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- Delete All My Data also stops what is playing.
 - The startup channel no longer replaces a song or audiobook that is already loaded,
   playing or paused, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or

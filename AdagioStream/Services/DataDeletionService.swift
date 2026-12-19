@@ -11,6 +11,10 @@ struct DataDeletionService {
         providerManager: ProviderManager,
         sxmMetadataService: SXMMetadataService? = nil
     ) async {
+        // 0. Playback, which would go on with an account that is gone, and write
+        // what it plays to the widget and to the last-played item again
+        AudioPlayerService.shared.stopFromUser()
+
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
         KeychainService.deleteAll()
@@ -48,6 +52,11 @@ struct DataDeletionService {
         if let groupDefaults = UserDefaults(suiteName: Constants.AppGroup.identifier) {
             groupDefaults.removeObject(forKey: Constants.AppGroup.pendingSharedURLsKey)
         }
+
+        // 6b. What the Now Playing widget shows, with its image
+        #if os(iOS)
+        NowPlayingWidgetWriter.shared.clear()
+        #endif
 
         // 7. Time-shift temp files
         let tempDir = FileManager.default.temporaryDirectory

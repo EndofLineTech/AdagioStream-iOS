@@ -548,18 +548,8 @@ class CarPlayTemplateManager: NSObject {
         playCarPlayResumeTarget(target)
     }
 
-    /// What `resolveCarPlayResumeTarget()` found to resume. Channel
-    /// resolution is synchronous — the channel list is already loaded by the
-    /// time this fires. Audiobook and library-track resolution need a
-    /// network fetch (book/album detail), so those cases carry just the
-    /// id(s) needed to fetch; the fetch happens in
-    /// `playCarPlayResumeTarget(_:)`, AFTER the pure decision gate above has
-    /// already said to proceed.
-    private enum CarPlayResumeTarget {
-        case channel(Channel)
-        case audiobook(id: String)
-        case libraryTrack(id: String, albumId: String)
-        case podcastEpisode(showId: String, episodeId: String)
+    private var lastPlayedResume: LastPlayedResume {
+        LastPlayedResume(audioPlayer: audioPlayer, providerManager: providerManager)
     }
 
     /// Resolves what `carPlayReconnectResume` currently points at, against
@@ -567,35 +557,12 @@ class CarPlayTemplateManager: NSObject {
     /// Returns `nil` when there's no configured target, or the target no
     /// longer exists — both are silent no-ops to the caller, matching
     /// acceptance criterion 4.
-    private func resolveCarPlayResumeTarget() -> CarPlayResumeTarget? {
+    private func resolveCarPlayResumeTarget() -> LastPlayedResume.Target? {
         switch carPlayReconnectResume {
         case .off:
             return nil
         case .lastPlayed:
-            // Warn (cpr kickback): acceptance criterion 3 says "resumes the
-            // previously playing item" — not just channels. LastPlayedItem
-            // is the typed record written at all three play funnels
-            // (play(channel:), playAudiobook, startLibraryTrack); it
-            // supersedes the old channel-only lastPlayedChannelID key, which
-            // is kept as a fallback below for a user who reconnects before
-            // any new-format write has happened after upgrading.
-            switch LastPlayedItem.load() {
-            case .channel(let id, let providerName):
-                guard let channel = providerManager.visibleChannels.first(where: {
-                    $0.id == id && $0.providerName == providerName
-                }) else { return nil }
-                return .channel(channel)
-            case .audiobook(let id):
-                return .audiobook(id: id)
-            case .libraryTrack(let id, let albumId):
-                return .libraryTrack(id: id, albumId: albumId)
-            case .podcastEpisode(let showId, let episodeId):
-                return .podcastEpisode(showId: showId, episodeId: episodeId)
-            case nil:
-                guard let id = UserDefaults.standard.string(forKey: "lastPlayedChannelID") else { return nil }
-                guard let channel = providerManager.visibleChannels.first(where: { $0.id == id }) else { return nil }
-                return .channel(channel)
-            }
+            return lastPlayedResume.target()
         case .specific:
             guard let ref = carPlayReconnectSpecificChannel else { return nil }
             guard let channel = providerManager.visibleChannels.first(where: {
@@ -605,106 +572,26 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    /// Plays a resolved resume target. Channel playback is synchronous and
-    /// mirrors the pre-existing behavior exactly. Audiobook/library-track
-    /// playback needs a network fetch first, so `hasActivePlayback` is
-    /// re-checked right before actually starting playback — the fetch is a
-    /// real time window in which the user could have started something else.
-    private func playCarPlayResumeTarget(_ target: CarPlayResumeTarget) {
-        switch target {
-        case .channel(let channel):
-            log.log("CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): auto-playing channel \"\(channel.name)\"", category: .carplay)
-            // Route through play(channel:) — the same deliberate-play path a
-            // user tap uses. It clears AudioOutput's interruption gate itself
-            // (see the "Stuck-flag safety" note on AudioOutput.isInterrupted),
-            // exactly like the other automatic-resume call sites in
-            // AudioPlayerService+Interruption.swift and +Reconnect.swift, which
-            // also pass userInitiated: false rather than poking the engine
-            // directly.
-            audioPlayer.channels = providerManager.visibleChannels
-            audioPlayer.play(channel: channel, userInitiated: false)
-            updateRootSections()
-
-        case .audiobook(let id):
-            guard let api = providerManager.audiobookshelfAPI else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // Round-2 kickback (BLOCK): a network-only fetch here made
-                // offline resume dead in the exact scenario the feature exists
-                // for (no network at car start, or offlineMode on) — the guard
-                // returned before playAudiobook was ever called, so its own
-                // offline fallback never got a chance to run. Skip the network
-                // fetch entirely when offline mode is on (mirrors playAudiobook's
-                // own top-of-function branch); otherwise attempt it and fall
-                // back to the downloaded record on failure, exactly like
-                // `MusicLibraryView.playOfflineBook`'s minimal reconstruction.
-                let offlineMode = self.audioPlayer.settingsViewModel?.settings.offlineMode ?? false
-                let dto = offlineMode ? nil : try? await api.item(id: id)
-                let book: Audiobook?
-                if let dto {
-                    book = dto.toRecord(libraryIdFallback: "", updatedAt: Int(Date().timeIntervalSince1970))
-                } else if let downloaded = DownloadManager.shared.downloadedBook(itemID: id) {
-                    book = Audiobook(
-                        id: downloaded.id,
-                        libraryItemId: downloaded.id,
-                        libraryId: "",
-                        title: downloaded.title,
-                        author: downloaded.author,
-                        duration: downloaded.duration,
-                        updatedAt: downloaded.updatedAt
-                    )
-                } else {
-                    book = nil
-                }
-                guard let book else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
-                self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing audiobook \"\(book.title)\"", category: .carplay)
-                // playAudiobook owns resume-position math (server currentTime /
-                // offline pending / book record) — not reimplemented here.
-                self.audioPlayer.playAudiobook(book, via: api)
-            }
-
-        case .podcastEpisode(let showId, let episodeId):
-            guard let api = providerManager.audiobookshelfAPI else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // Same offline-first shape as the .audiobook case above: skip
-                // the network fetch when offline mode is on, otherwise attempt
-                // it and fall back to the downloaded episode record on failure.
-                let offlineMode = self.audioPlayer.settingsViewModel?.settings.offlineMode ?? false
-                let item = offlineMode ? nil : try? await api.item(id: showId)
-                let resolved: (episode: ABSEpisodeDTO, context: PodcastPlaybackContext)?
-                if let item, let episode = item.episodes().first(where: { $0.id == episodeId }) {
-                    let episodes = PodcastPlaybackContext.sortedEpisodes(item.episodes(), order: .newestFirst)
-                    let context = PodcastPlaybackContext(libraryItemId: showId, showTitle: item.showTitle, episodes: episodes, order: .newestFirst)
-                    resolved = (episode, context)
-                } else {
-                    // Offline fallback — reuses the same manifest reconstruction
-                    // MusicLibraryView.playOfflineEpisode uses, not duplicated here.
-                    resolved = DownloadManager.shared.downloadedEpisode(showID: showId, episodeID: episodeId)?.reconstructedEpisode()
-                }
-                guard let (episode, context) = resolved else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
-                self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing podcast episode \"\(episode.title ?? episode.id)\"", category: .carplay)
-                self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: episode.userMediaProgress?.currentTime)
-            }
-
-        case .libraryTrack(let id, let albumId):
-            guard let api = providerManager.subsonicAPI else { return }
-            Task { @MainActor [weak self] in
-                guard let self,
-                      let (_, tracks) = try? await api.getAlbum(id: albumId),
-                      let track = tracks.first(where: { $0.id == id }) else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
-                self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing track \"\(track.title)\"", category: .carplay)
-                // Single-track play, not full queue restoration — no clean
-                // way to recover "the rest of the queue" from a persisted id
-                // alone, and play(track:via:) is the existing single-track
-                // entry point (setQueue with a one-track queue) so this is
-                // not a new code path.
-                self.audioPlayer.play(track: track, via: api)
-            }
+    /// Plays a resolved resume target. A channel starts at once; the others need
+    /// a fetch first, see `LastPlayedResume.playOnDemand`.
+    private func playCarPlayResumeTarget(_ target: LastPlayedResume.Target) {
+        let reason = "CarPlay reconnect resume (\(carPlayReconnectResume.rawValue))"
+        guard case .channel(let channel) = target else {
+            let resume = lastPlayedResume
+            Task { await resume.playOnDemand(target, reason: reason) }
+            return
         }
+        log.log("\(reason): auto-playing channel \"\(channel.name)\"", category: .carplay)
+        // Route through play(channel:) — the same deliberate-play path a
+        // user tap uses. It clears AudioOutput's interruption gate itself
+        // (see the "Stuck-flag safety" note on AudioOutput.isInterrupted),
+        // exactly like the other automatic-resume call sites in
+        // AudioPlayerService+Interruption.swift and +Reconnect.swift, which
+        // also pass userInitiated: false rather than poking the engine
+        // directly.
+        audioPlayer.channels = providerManager.visibleChannels
+        audioPlayer.play(channel: channel, userInitiated: false)
+        updateRootSections()
     }
 
     /// Possible outcomes of `carPlayResumeDecision`. `.play` means the
