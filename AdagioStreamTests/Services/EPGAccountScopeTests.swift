@@ -77,12 +77,12 @@ final class EPGAccountScopeTests: XCTestCase {
             Provider(id: a, name: "A", type: .subsonic(host: URL(string: "http://h")!, username: "u", password: "p")),
             Provider(id: b, name: "B", type: .subsonic(host: URL(string: "http://h")!, username: "u", password: "p")),
         ]
-        manager.setEPG(["ch": [entry("A show")]], for: a)
-        manager.setEPG(["ch": [entry("B show")]], for: b)
+        manager.setEPG(["ch": [entry("A show")]], for: manager.providers[0])
+        manager.setEPG(["ch": [entry("B show")]], for: manager.providers[1])
         XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["A show"])
 
         // refresh replaces, never accumulates
-        manager.setEPG(["other": [entry("New")]], for: a)
+        manager.setEPG(["other": [entry("New")]], for: manager.providers[0])
         XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["B show"])
 
         manager.providers[1].isEnabled = false
@@ -97,8 +97,99 @@ final class EPGAccountScopeTests: XCTestCase {
     @MainActor
     func testEPGForUnknownProviderIsIgnored() {
         let manager = ProviderManager(automaticallyLoad: false)
-        manager.setEPG(["ch": [entry("x")]], for: UUID())
+        manager.setEPG(["ch": [entry("x")]], for: account(UUID()))
         XCTAssertTrue(manager.epgData.isEmpty)
+    }
+
+    // MARK: - Late, failed and empty downloads
+
+    private func account(_ id: UUID, host: String = "http://h") -> Provider {
+        Provider(id: id, name: "P", type: .subsonic(host: URL(string: host)!, username: "u", password: "p"))
+    }
+
+    @MainActor
+    private func managerWithA() -> ProviderManager {
+        let manager = ProviderManager(automaticallyLoad: false)
+        manager.providers = [account(a)]
+        return manager
+    }
+
+    @MainActor
+    func testLateDownloadForDisabledAccountIsIgnored() {
+        let manager = managerWithA()
+        let started = manager.providers[0]
+        manager.providers[0].isEnabled = false
+        manager.setEPG(["ch": [entry("late")]], for: started)
+        XCTAssertTrue(manager.epgData.isEmpty)
+    }
+
+    @MainActor
+    func testLateDownloadForDeletedAccountIsIgnored() {
+        let manager = managerWithA()
+        let started = manager.providers[0]
+        manager.providers = []
+        manager.setEPG(["ch": [entry("late")]], for: started)
+        XCTAssertTrue(manager.epgData.isEmpty)
+    }
+
+    @MainActor
+    func testLateDownloadStartedBeforeEditCannotReplaceNewerGuide() {
+        let manager = managerWithA()
+        let old = manager.providers[0]
+        manager.providers[0] = account(a, host: "http://new")
+        manager.setEPG(["ch": [entry("new")]], for: manager.providers[0])
+        manager.setEPG(["ch": [entry("stale")]], for: old)
+        XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["new"])
+    }
+
+    @MainActor
+    func testEmptyRefreshKeepsLastGoodGuide() {
+        let manager = managerWithA()
+        manager.setEPG(["ch": [entry("good")]], for: manager.providers[0])
+        manager.setEPG([:], for: manager.providers[0])
+        XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["good"])
+        manager.setEPG(["ch": []], for: manager.providers[0])
+        XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["good"])
+    }
+
+    @MainActor
+    func testFailedRefreshKeepsLastGoodGuide() async {
+        let manager = managerWithA()
+        manager.setEPG(["ch": [entry("good")]], for: manager.providers[0])
+        manager.providerChannelLoader = { _ in throw URLError(.notConnectedToInternet) }
+        await manager.loadChannels()
+        XCTAssertEqual(manager.epgData["ch"]?.map(\.title), ["good"])
+    }
+
+    @MainActor
+    func testEditingAccountDetailsDropsItsOldGuide() async {
+        let manager = managerWithA()
+        manager.subsonicPingValidator = { _, _, _ in }
+        manager.providerChannelLoader = { _ in [self.channel(provider: nil)] }
+        manager.setEPG(["ch": [entry("old")]], for: manager.providers[0])
+        await manager.updateProvider(account(a, host: "http://new"))
+        XCTAssertNil(manager.epgData["ch"])
+    }
+
+    @MainActor
+    func testLoadChannelsSetsProviderIDAndPrunesDisabledAccounts() async {
+        let manager = ProviderManager(automaticallyLoad: false)
+        manager.providers = [account(a), account(b)]
+        manager.providers[1].isEnabled = false
+        manager.setEPG(["ch": [entry("B show")]], for: manager.providers[1])
+        manager.providerChannelLoader = { _ in [self.channel(provider: nil)] }
+        await manager.loadChannels()
+        XCTAssertEqual(manager.channels.first?.providerID, a)
+        XCTAssertNil(manager.epgData["ch"])
+    }
+
+    @MainActor
+    func testLoadChannelsSetsProviderIDWhenStrippingStreamIDs() async {
+        let manager = managerWithA()
+        manager.providers[0].stripStreamIDs = true
+        manager.providerChannelLoader = { _ in [self.channel(provider: nil)] }
+        await manager.loadChannels()
+        XCTAssertEqual(manager.channels.first?.providerID, a)
     }
 
     // MARK: - Channel decoding
