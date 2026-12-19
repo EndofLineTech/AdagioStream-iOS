@@ -165,6 +165,8 @@ public final class ProviderManager: ObservableObject {
         channelGroupingMode = settings.channelGroupingMode
         carPlaySourceOrder = settings.carPlaySourceOrder
         selectedSXMGroupNames = settings.selectedSXMGroupNames
+        // Before any channel loads: a toggle made meanwhile must not save over the stored list.
+        favoriteGroupOrder = await loadFavoriteGroupOrder()
     }
 
     func setSXMGroupSelection(_ groupNames: Set<String>) {
@@ -1149,19 +1151,28 @@ public final class ProviderManager: ObservableObject {
         rebuildVisibleGroups()
     }
 
+    /// `source`/`destination` are offsets into the favorite groups on screen, which
+    /// leave out groups of accounts that aren't loaded; those keep their slots.
     public func moveGroupFavorite(from source: IndexSet, to destination: Int) {
-        favoriteGroupOrder.move(fromOffsets: source, toOffset: destination)
+        let visible = favoriteGroupOrder.filter { allGroupCounts[$0] != nil }
+        favoriteGroupOrder = Self.reorderedFavoriteOrder(
+            favoriteGroupOrder, groups: visible.map { [$0] },
+            from: source, to: destination
+        )
         rebuildVisibleGroups()
         Task { await saveFavoriteGroupOrder() }
     }
 
     private func reconcileGroupPreferences() async {
+        // Never pruned: a group missing here may belong to an account that is
+        // off, failing or not loaded yet. Only the user removes a favorite.
+        favoriteGroupOrder = await loadFavoriteGroupOrder()
+
         let allGroups = Set(rawChannels.map(\.group))
         guard !allGroups.isEmpty else { return }
 
         // Load persisted state
         var loaded: Set<String>? = await loadEnabledGroups()
-        var favOrder: [String] = await loadFavoriteGroupOrder()
 
         // Reconcile enabled groups: only prune stale groups that no longer exist
         if var enabled = loaded {
@@ -1171,13 +1182,8 @@ public final class ProviderManager: ObservableObject {
             loaded = enabled == allGroups ? nil : enabled
         }
 
-        // Prune stale favorite groups
-        favOrder = favOrder.filter { allGroups.contains($0) }
-
         enabledGroups = loaded
-        favoriteGroupOrder = favOrder
         await saveEnabledGroups()
-        await saveFavoriteGroupOrder()
     }
 
     private func saveEnabledGroups() async {
