@@ -301,7 +301,7 @@ struct AddProviderView: View {
                 case .audiobookshelf:
                     // URL-first: only the server URL shows until discovery reveals
                     // which auth methods the server offers. Discovery runs off the
-                    // committed URL via `.task(id:)` — SwiftUI cancels/restarts it
+                    // committed URL via the form's `.task(id:)` — SwiftUI cancels/restarts it
                     // on every edit, so there is no fragile self-referential
                     // "did the host change while I slept" re-check (bug 1e4).
                     Section {
@@ -311,7 +311,6 @@ struct AddProviderView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .accessibilityLabel("Audiobookshelf server URL")
-                            .task(id: AnyHashable([absHost, String(absDiscoveryToken)])) { await discoverABS() }
                             .onChange(of: absHost) { _, newValue in markTouched(.host, if: newValue) }
                         caption(fieldErrors.host, field: .host)
                     } header: {
@@ -438,6 +437,9 @@ struct AddProviderView: View {
                 }
             }
             .connectionTestLifecycle(model: connectionTest, inputs: connectionTestInputs)
+            // On the form, not the URL row: rows are built lazily, so scrolling the
+            // row away and back would restart discovery for the same URL.
+            .task(id: [String(describing: formProviderType), absHost, String(absDiscoveryToken)]) { await discoverABS() }
             .onAppear { populateFromEditing() }
             .onChange(of: formProviderType) { _, _ in
                 // beads_mobilemusic-uxb kickback finding 4: switching provider

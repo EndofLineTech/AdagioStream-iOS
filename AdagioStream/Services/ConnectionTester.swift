@@ -63,8 +63,6 @@ enum ConnectionTester {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }
 

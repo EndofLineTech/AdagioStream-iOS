@@ -164,8 +164,6 @@ final class ConnectionTesterTests: XCTestCase {
         XCTAssertEqual(config.timeoutIntervalForRequest, 15)
         XCTAssertEqual(config.timeoutIntervalForResource, 30)
         XCTAssertNil(config.urlCache, "a ping URL holds a salted token: it must not be cached")
-        XCTAssertFalse(config.httpShouldSetCookies)
-        XCTAssertNil(config.httpCookieStorage)
     }
 
     // MARK: - AC5 / AC6: the saved sign-in is never touched
