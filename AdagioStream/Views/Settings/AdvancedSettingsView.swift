@@ -70,7 +70,7 @@ struct AdvancedSettingsView: View {
                 }
                 .disabled(isExporting)
             } footer: {
-                Text("Exports your accounts (without passwords), favorites, saved songs, playlists, groups, and settings as a JSON file.")
+                Text("Exports your accounts (without passwords), favorites, loved songs, playlists, groups, and settings as a JSON file.")
             }
 
             Section {
@@ -130,7 +130,7 @@ struct AdvancedSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will permanently erase all your accounts, favorites, saved songs, playlists, settings, cached images, and logs. This cannot be undone.")
+            Text("This will permanently erase all your accounts, favorites, loved songs, playlists, settings, cached images, and logs. This cannot be undone.")
         }
         .alert("Are you sure?", isPresented: $showDeleteConfirmation) {
             Button("Delete Everything", role: .destructive) {

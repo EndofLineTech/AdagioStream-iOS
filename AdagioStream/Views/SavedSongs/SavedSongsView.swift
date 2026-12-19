@@ -9,9 +9,9 @@ struct SavedSongsView: View {
             Group {
                 if savedSongsManager.songs.isEmpty {
                     EmptyStateView(
-                        title: "No Saved Songs",
+                        title: "No Loved Songs",
                         systemImage: "heart",
-                        description: "Tap the heart in Now Playing to save songs."
+                        description: "Tap the heart in Now Playing to love songs."
                     )
                 } else {
                     List {
@@ -23,7 +23,7 @@ struct SavedSongsView: View {
                     }
                 }
             }
-            .navigationTitle("Saved")
+            .navigationTitle("Loved")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { EditButton() }
             .environment(\.editMode, $editMode)
