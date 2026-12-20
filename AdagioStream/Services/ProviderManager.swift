@@ -106,6 +106,13 @@ public final class ProviderManager: ObservableObject {
     /// complete inventory remains visible, but custom changes cannot refresh it.
     private var currentCompleteProviderRawGroupCounts: [String: Int]?
     private var channelLoad: Task<Void, Never>?
+    private var channelIndex = ChannelIndex()
+    private var idRecord = ChannelIDRecord()
+    /// What is stored of `idRecord`.
+    private var savedIDRecord = ChannelIDRecord()
+    /// True from the end of a load in which every M3U/Xtream account succeeded until the next
+    /// load. Only then is it known which account a saved ID without one belongs to.
+    @Published private(set) var canConvertSavedIDs = false
     private var cancellables = Set<AnyCancellable>()
 
     private let persistence = PersistenceService.shared
@@ -238,11 +245,11 @@ public final class ProviderManager: ObservableObject {
 
     /// Like `read`, but only until `file` could be read once: nil after that, because a change
     /// made during a later read would get lost.
-    private func readOnce(_ file: String) async -> [String]? {
+    private func readOnce<T: Decodable & Sendable>(_ file: String, default empty: T) async -> T? {
         guard !loaded.contains(file) else { return nil }
-        let stored: [String]? = await read(file)
+        let stored: T? = await read(file)
         guard unreadable[file] != .locked, loaded.insert(file).inserted else { return nil }
-        return stored ?? []
+        return stored ?? empty
     }
 
     /// Call before saving `file`. False, with `refusedChange` set, when that would replace
@@ -257,7 +264,10 @@ public final class ProviderManager: ObservableObject {
         favoriteOrder = []
         favoriteGroupOrder = []
         savedEnabledGroups = nil
-        loaded = [Constants.StorageKeys.favorites, Constants.StorageKeys.favoriteGroups]
+        loaded = [Constants.StorageKeys.favorites, Constants.StorageKeys.favoriteGroups, Constants.StorageKeys.channelIDs]
+        idRecord = ChannelIDRecord()
+        savedIDRecord = idRecord
+        canConvertSavedIDs = false
         unreadable = [:]
         refusedChange = nil
     }
@@ -555,6 +565,11 @@ public final class ProviderManager: ObservableObject {
         guard await canChangeProviders(),
               saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
+        if provider.id == idRecord.firstAccount, providers.contains(where: { $0.type == provider.type }) {
+            // Added twice: the saved channels are the other one's too.
+            idRecord.firstAccountIDs = []
+            await saveIDRecord()
+        }
         await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         if providers.isEmpty {
             providerRawChannels = []
@@ -858,6 +873,13 @@ public final class ProviderManager: ObservableObject {
         channelLoadError = nil
 
         pruneEPG()
+        canConvertSavedIDs = false
+        if let stored = await readOnce(Constants.StorageKeys.channelIDs, default: ChannelIDRecord()) {
+            idRecord = stored
+            savedIDRecord = stored
+        }
+        idRecord.chooseFirst(of: providers.filter(\.type.hasChannels).map(\.id))
+        let firstAccount = idRecord.firstAccount
         let m3uCount = enabled.filter { if case .m3u = $0.type { return true } else { return false } }.count
         let xcCount = enabled.filter { if case .xtreamCodes = $0.type { return true } else { return false } }.count
         let subsonicCount = enabled.filter { if case .subsonic = $0.type { return true } else { return false } }.count
@@ -884,23 +906,11 @@ public final class ProviderManager: ObservableObject {
                 category: .providers
             )
             do {
-                var loaded = try await loadChannelsWithRetry(from: provider, attempts: 2)
-                for i in loaded.indices {
-                    if provider.stripStreamIDs {
-                        let ch = loaded[i]
-                        loaded[i] = Channel(
-                            id: ch.id,
-                            name: Self.stripStreamIDPrefix(ch.name),
-                            streamURL: ch.streamURL,
-                            logoURL: ch.logoURL,
-                            group: ch.group,
-                            epgChannelID: ch.epgChannelID,
-                            isFavorite: ch.isFavorite
-                        )
-                    }
-                    loaded[i].providerName = provider.name
-                    loaded[i].providerID = provider.id
-                }
+                let sent = try await loadChannelsWithRetry(from: provider, attempts: 2)
+                let isScoped = provider.type.hasChannels && provider.id != firstAccount
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    Self.channels(sent, of: provider, isScoped: isScoped)
+                }.value
                 counts[provider.id] = loaded.count
                 allChannels.append(contentsOf: loaded)
                 DebugLogger.shared.log(
@@ -915,6 +925,7 @@ public final class ProviderManager: ObservableObject {
                 )
             }
         }
+        let index = await Task.detached(priority: .userInitiated) { [allChannels] in ChannelIndex(allChannels) }.value
         // Stopped: the accounts are gone, so publish nothing.
         guard !Task.isCancelled else { return }
         channelCountByProvider = counts
@@ -928,15 +939,12 @@ public final class ProviderManager: ObservableObject {
             self.channelLoadError = self.error
         }
 
-        // Deduplicate channels — first provider wins when IDs collide
-        // (e.g. user added the same provider twice)
-        var seenIDs = Set<String>()
-        allChannels = allChannels.filter { seenIDs.insert($0.id).inserted }
-
         // Restore favorites on full channel set
         await loadFavoriteOrder()
-        let favoriteSet = Set(favoriteOrder)
-        providerRawChannels = allChannels.map { channel in
+        channelIndex = index
+        noteFirstAccountIDs(favoriteOrder)
+        let favoriteSet = Set(favoriteOrder.map(channelID(savedAs:)))
+        providerRawChannels = index.channels.map { channel in
             var c = channel
             c.isFavorite = favoriteSet.contains(c.id)
             return c
@@ -959,6 +967,141 @@ public final class ProviderManager: ObservableObject {
 
         // Match sports channels to ESPN scoreboard for live scores
         ESPNScoreService.shared.matchChannels(channels)
+
+        if await saveIDRecord(), !Task.isCancelled, areAllChannelAccountsLoaded,
+           enabled == providers.filter(\.isEnabled) {
+            canConvertSavedIDs = true
+            convertLastPlayed()
+            await convertFavorites()
+        }
+    }
+
+    /// `sent` as the app shows it: with the account, and its ID in the channel's when `isScoped`.
+    nonisolated private static func channels(_ sent: [Channel], of provider: Provider, isScoped: Bool) -> [Channel] {
+        sent.map { channel in
+            Channel(
+                id: isScoped ? Channel.scopedID(channel.id, in: provider.id) : channel.id,
+                name: provider.stripStreamIDs ? stripStreamIDPrefix(channel.name) : channel.name,
+                streamURL: channel.streamURL,
+                logoURL: channel.logoURL,
+                group: channel.group,
+                epgChannelID: channel.epgChannelID,
+                isFavorite: channel.isFavorite,
+                providerName: provider.name,
+                providerID: provider.id
+            )
+        }
+    }
+
+    // MARK: - Saved Channel IDs (beads_mobilemusic-wejo)
+    //
+    // Versions before this one saved every ID without its account, and older builds still do.
+
+    /// The ID of the channel a saved ID stands for; `id` itself when there is none. An ID
+    /// without an account is the first account's. When that has no such channel, or isn't
+    /// loaded, it matches another account's, unless it is known to be the first one's.
+    func channelID(savedAs id: String) -> String {
+        if channelIndex.contains(id) { return channelIndex.shownID(id) }
+        let others = channelIndex.otherAccountsIDs(for: id)
+        guard !others.isEmpty else { return id }
+        let isFirstAccounts = idRecord.firstAccountIDs.contains(id)
+        let firstType = providers.first { $0.id == idRecord.firstAccount }?.type
+        let match = others.first { !isFirstAccounts || (firstType != nil && account(ofScoped: $0)?.type == firstType) }
+        return match.map(channelIndex.shownID) ?? id
+    }
+
+    func channel(savedAs id: String) -> Channel? {
+        let channelID = channelID(savedAs: id)
+        return visibleChannels.first { $0.id == channelID }
+    }
+
+    /// For data saved with the name of its account or custom playlist, which decides.
+    func channel(savedAs id: String, account name: String?) -> Channel? {
+        if let channel = visibleChannels.first(where: { $0.id == id && $0.providerName == name }) { return channel }
+        var match: String? = channelIndex.contains(id) && Channel.sourceID(ofSaved: id) != id ? id : nil
+        match = match ?? scopedIDs(for: id, account: name, where: { self.channelID(savedAs: id) == self.channelIndex.shownID($0) }).first
+        return match.map(channelIndex.shownID).flatMap { shown in visibleChannels.first { $0.id == shown } }
+    }
+
+    /// `id` in the other accounts called `name`. When the first account has that name too,
+    /// only those that pass `isAllowed`.
+    private func scopedIDs(for id: String, account name: String?, where isAllowed: (String) -> Bool) -> [String] {
+        let isFirstName = providers.contains { $0.id == idRecord.firstAccount && $0.name == name }
+        return channelIndex.otherAccountsIDs(for: id)
+            .filter { account(ofScoped: $0)?.name == name && (!isFirstName || isAllowed($0)) }
+    }
+
+    private func account(ofScoped id: String) -> Provider? {
+        providers.first { id.hasPrefix(Channel.scopedID("", in: $0.id)) }
+    }
+
+    /// What to save instead of `id` after a complete load: the ID with its account when exactly
+    /// one other account has it and the first one never did, otherwise `id`.
+    func convertedID(_ id: String) -> String {
+        guard canConvertSavedIDs, !channelIndex.contains(id), !idRecord.firstAccountIDs.contains(id) else { return id }
+        let matches = Set(channelIndex.otherAccountsIDs(for: id).map(channelIndex.shownID))
+        return matches.count == 1 ? matches.first ?? id : id
+    }
+
+    /// The same for data saved with an account name.
+    func convertedID(_ id: String, account name: String?) -> String {
+        guard canConvertSavedIDs else { return id }
+        let matches = scopedIDs(for: id, account: name, where: { _ in false })
+        return matches.count == 1 ? matches[0] : id
+    }
+
+    /// Call before `convertedID`, so a channel the first account drops later stays its own.
+    func rememberFirstAccountIDs(_ saved: [String]) async {
+        noteFirstAccountIDs(saved)
+        await saveIDRecord()
+    }
+
+    private func noteFirstAccountIDs(_ saved: [String]) {
+        // Only the first account's channels have an ID without an account.
+        idRecord.firstAccountIDs.formUnion(
+            saved.filter { channelIndex.contains($0) && Channel.sourceID(ofSaved: $0) == $0 }
+        )
+    }
+
+    /// False while the stored record can't be read or replaced. Nothing is converted then.
+    @discardableResult
+    private func saveIDRecord() async -> Bool {
+        let file = Constants.StorageKeys.channelIDs
+        guard loaded.contains(file), unreadable[file] != .locked else { return false }
+        guard idRecord != savedIDRecord else { return true }
+        let record = idRecord
+        do {
+            try await persistence.save(record, to: file)
+            savedIDRecord = record
+            return true
+        } catch {
+            DebugLogger.shared.log("The first account could not be stored", category: .providers)
+            return false
+        }
+    }
+
+    private func convertLastPlayed() {
+        guard case .channel(let id, let name) = LastPlayedItem.load() else { return }
+        let converted = convertedID(id, account: name)
+        if converted != id { LastPlayedItem.channel(id: converted, providerName: name).save() }
+    }
+
+    /// Silent when it fails: the old IDs still find their channels, and the next load tries again.
+    private func convertFavorites() async {
+        let file = Constants.StorageKeys.favorites
+        guard loaded.contains(file), unreadable[file] != .locked,
+              favoriteOrder.contains(where: { convertedID($0) != $0 }) else { return }
+        do {
+            try await persistence.keepCopy(of: file, as: Constants.StorageKeys.favoritesBeforeAccountIDs)
+            // Only now, so that a change made meanwhile is in it.
+            var seen = Set<String>()
+            let converted = favoriteOrder.map(convertedID).filter { seen.insert($0).inserted }
+            guard !Task.isCancelled, converted != favoriteOrder else { return }
+            favoriteOrder = converted
+            try await persistence.save(converted, to: file)
+        } catch {
+            DebugLogger.shared.log("Saved channel IDs could not be converted in the favorites", category: .providers)
+        }
     }
 
     func loadChannelsWithoutProviders() async {
@@ -1197,11 +1340,11 @@ public final class ProviderManager: ObservableObject {
         setFavorite(newValue, forChannelID: channel.id)
 
         if newValue {
-            if !favoriteOrder.contains(channel.id) { favoriteOrder.append(channel.id) }
+            if !favoriteOrder.contains(where: { channelID(savedAs: $0) == channel.id }) { favoriteOrder.append(channel.id) }
         } else {
             // Exact copies share one Favorites row: remove them all, or the row comes back.
-            let ids = favoriteRows().first { $0.ids.contains(channel.id) }?.ids ?? [channel.id]
-            for id in ids { setFavorite(false, forChannelID: id) }
+            let ids = favoriteRows().first { $0.ids.contains { channelID(savedAs: $0) == channel.id } }?.ids ?? [channel.id]
+            for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
             favoriteOrder.removeAll(where: ids.contains)
         }
         await saveFavoriteOrder()
@@ -1218,7 +1361,7 @@ public final class ProviderManager: ObservableObject {
         var urlToIndex: [URL: Int] = [:]
         var rows: [(channel: Channel, ids: [String])] = []
         for id in favoriteOrder {
-            guard let channel = channelMap[id] else { continue }
+            guard let channel = channelMap[channelID(savedAs: id)] else { continue }
             if let idx = urlToIndex[channel.streamURL] {
                 rows[idx].ids.append(id)
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
@@ -1235,7 +1378,7 @@ public final class ProviderManager: ObservableObject {
     public func clearFavorites() async {
         guard await canChangeFavorites() else { return }
         for id in favoriteOrder {
-            setFavorite(false, forChannelID: id)
+            setFavorite(false, forChannelID: channelID(savedAs: id))
         }
         favoriteOrder = []
         await saveFavoriteOrder()
@@ -1278,17 +1421,17 @@ public final class ProviderManager: ObservableObject {
             favoriteOrder.removeAll { $0 == id }
         }
         for id in idsToRemove {
-            setFavorite(false, forChannelID: id)
+            setFavorite(false, forChannelID: channelID(savedAs: id))
         }
         rebuildVisibleGroups()
         Task { await saveFavoriteOrder() }
     }
 
     private func loadFavoriteOrder() async {
-        guard let stored = await readOnce(Constants.StorageKeys.favorites) else { return }
+        guard let stored = await readOnce(Constants.StorageKeys.favorites, default: [String]()) else { return }
         favoriteOrder = stored
         guard !channels.isEmpty else { return }
-        for id in stored { setFavorite(true, forChannelID: id) }
+        for id in stored { setFavorite(true, forChannelID: channelID(savedAs: id)) }
         rebuildVisibleGroups()
     }
 
@@ -1502,12 +1645,7 @@ public final class ProviderManager: ObservableObject {
 
     /// Accounts with channels that are off, failing or not loaded yet.
     private var missingChannelAccounts: [Provider] {
-        providers.filter { provider in
-            switch provider.type {
-            case .subsonic, .audiobookshelf: return false
-            case .m3u, .xtreamCodes: return channelCountByProvider[provider.id, default: 0] == 0
-            }
-        }
+        providers.filter { $0.type.hasChannels && channelCountByProvider[$0.id, default: 0] == 0 }
     }
 
     /// Stored instead of an empty list when the user hides every group. An empty list
@@ -1578,6 +1716,6 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func loadFavoriteGroupOrder() async {
-        if let stored = await readOnce(Constants.StorageKeys.favoriteGroups) { favoriteGroupOrder = stored }
+        if let stored = await readOnce(Constants.StorageKeys.favoriteGroups, default: [String]()) { favoriteGroupOrder = stored }
     }
 }

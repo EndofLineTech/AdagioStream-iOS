@@ -24,6 +24,8 @@ struct DataDeletionService {
         for key in [
             Constants.StorageKeys.providers,
             Constants.StorageKeys.favorites,
+            Constants.StorageKeys.favoritesBeforeAccountIDs,
+            Constants.StorageKeys.channelIDs,
             Constants.StorageKeys.settings,
             Constants.StorageKeys.enabledGroups,
             Constants.StorageKeys.favoriteGroups,

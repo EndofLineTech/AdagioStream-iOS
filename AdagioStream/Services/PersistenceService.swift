@@ -128,6 +128,14 @@ public actor PersistenceService {
         try FileManager.default.copyItem(at: url, to: baseDirectory.appendingPathComponent(name))
     }
 
+    /// Copies `filename` to `copy`, unless that exists already or nothing is stored.
+    func keepCopy(of filename: String, as copy: String) throws {
+        guard fileExists(filename), !fileExists(copy) else { return }
+        try FileManager.default.copyItem(
+            at: baseDirectory.appendingPathComponent(filename), to: baseDirectory.appendingPathComponent(copy)
+        )
+    }
+
     /// Only for Delete All My Data.
     func deleteSetAsideFiles() {
         let files = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)
