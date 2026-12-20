@@ -950,7 +950,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // server has an up-to-date position if the app is suspended.
         if background, audiobookSession != nil { syncAudiobookProgress(force: true) }
         if background {
-            adjustPollRate(to: backgroundPollInterval)
+            if !isOpening { adjustPollRate(to: backgroundPollInterval) }
         } else {
             if isPlaying && !isBuffering && error == nil {
                 adjustPollRate(to: slowPollInterval)
@@ -1071,6 +1071,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
         resumeAfterInterruption(channel)
     }
+
+    /// Not playing from its place yet. libVLC doesn't report when it does, so
+    /// until then the timer stays fast in the background too. Otherwise a book
+    /// plays from the start of its file, and shows as loading, for up to 10 s.
+    private var isOpening: Bool { isActiveSession && (isBuffering || pendingAudiobookSeekMs != nil) }
 
     /// Reschedule the state timer at a new interval if it differs from the current one.
     private func adjustPollRate(to interval: TimeInterval) {
@@ -1687,11 +1692,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             updateNowPlayingInfo()
         }
 
-        // Adaptive timer: background → very slow, stable play → slow, transitions → fast.
+        // Adaptive timer: background → very slow once it plays, stable play → slow, transitions → fast.
         // Audiobooks keep the fast poll while foregrounded so the primary
         // elapsed-time + scrubber advance smoothly (bug 4xw.2) — the slow 3s
         // poll made audiobookGlobalTime jump only every few seconds.
-        if isInBackground {
+        if isInBackground, !isOpening {
             adjustPollRate(to: backgroundPollInterval)
         } else if audiobookSession != nil {
             adjustPollRate(to: fastPollInterval)

@@ -1023,6 +1023,28 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertLessThan(speaker.seconds, 6)
     }
 
+    /// Started from the lock screen or in the car, or locked right after. Until
+    /// it plays from its place, a look every 10 s would come far too late.
+    func testOpeningInTheBackground() async throws {
+        defer { service.setBackgroundMode(false) }
+        for way in ["book", "song", "locked right after"] {
+            service.stopFromUser()
+            service.setBackgroundMode(way != "locked right after")
+            if way == "song" {
+                service.setQueue([makeTrack(id: "a", title: "A")], startIndex: 0, via: NavidromeAPI(host: host, username: "u", password: "p"))
+            } else {
+                try openBook([], files: 1, at: 5)
+            }
+            service.setBackgroundMode(true)
+            service.syncState()
+            XCTAssertTrue(service.isBuffering, way)
+            XCTAssertEqual(service.currentPollInterval, service.fastPollInterval, way)
+            try await wait(8, "for \(way)") { service.isPlaying && service.pendingAudiobookSeekMs == nil }
+            service.syncState()
+            XCTAssertEqual(service.currentPollInterval, 10, way)
+        }
+    }
+
     func testASeekAtThreeTimesTheSpeed() async throws {
         let rate = AudioPlayerService.playbackRate
         service.setPlaybackRate(3)
