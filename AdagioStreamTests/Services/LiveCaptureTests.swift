@@ -140,7 +140,7 @@ final class LiveCaptureTests: XCTestCase {
     func testRedirectToAnotherHostDoesNotCarryCredentials() {
         let other = LocalStreamServer { $0.head("404 Not Found") }
         defer { other.stop() }
-        let target = "http://localhost:\(other.port)/x"
+        let target = "http://[::ffff:127.0.0.1]:\(other.port)/x"  // another host, without a name to look up
         server = LocalStreamServer { $0.head("302 Found", ["Location: \(target)", "Content-Length: 0"]) }
         capture("/", user: "me:secret")
         wait { !events.all.isEmpty }
@@ -256,10 +256,17 @@ final class LiveCaptureTests: XCTestCase {
         server = LocalStreamServer { $0.head("302 Found", ["Location: rtsp://example.invalid/x", "Content-Length: 0"]) }
         let url = server.url("/")
         let lock = NSLock()
-        var statuses = 0, isDone = false
-        // A busy machine, where the reader wakes up late.
+        var statuses = 0, refusals = 0, isDone = false
+        // A busy machine, where the reader wakes up late. Always busy, it wouldn't
+        // get its turn for seconds on a small one.
         for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
-            let thread = Thread { while !lock.withLock({ isDone }) { for _ in 0..<100_000 {} } }
+            let thread = Thread {
+                while !lock.withLock({ isDone }) {
+                    let end = Date().addingTimeInterval(0.005)
+                    while Date() < end {}
+                    usleep(5_000)
+                }
+            }
             thread.qualityOfService = .userInitiated
             thread.start()
         }
@@ -267,7 +274,12 @@ final class LiveCaptureTests: XCTestCase {
         let reader = Thread {
             for _ in 0..<10 {
                 let http = HTTPStream()
-                if (try? http.open(url, timeout: 5)) != nil { lock.withLock { statuses += 1 } }
+                do {
+                    _ = try http.open(url, timeout: 5)
+                    lock.withLock { statuses += 1 }
+                } catch HTTPStream.Failure.unusable {
+                    lock.withLock { refusals += 1 }
+                } catch {}  // too slow, which says nothing
                 http.cancel()
             }
             finished.fulfill()
@@ -277,6 +289,7 @@ final class LiveCaptureTests: XCTestCase {
         wait(for: [finished], timeout: 60)
         lock.withLock { isDone = true }
         XCTAssertEqual(lock.withLock { statuses }, 0)
+        XCTAssertGreaterThan(lock.withLock { refusals }, 0)
     }
 
     func testNewStationWaitsUntilTheOldConnectionIsClosed() {

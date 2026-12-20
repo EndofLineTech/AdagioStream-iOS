@@ -617,7 +617,7 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     /// AC7, AC8.
     func testEndOfChapterInTheMiddleOfAFile() async throws {
-        try await playBook([7, 12, length], files: 1)
+        try await playBook([7, 12, length])
         XCTAssertEqual(service.endOfItemSleepOption?.timer, .endOfChapter(end: 7))
         service.sleepTimer.choose(.endOfChapter(end: 7))
         service.seekAudiobook(toGlobal: 10)
@@ -631,8 +631,11 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await assertSilent(for: 0.5)
         speaker.clear()
         service.resume()
+        // The main thread hangs, as on CI. There the 2 s left in a book of one file were over by the next look.
+        try await Task.sleep(nanoseconds: 400_000_000)
+        Thread.sleep(forTimeInterval: 2.5)
         try await wait { service.isPlaying && service.audiobookGlobalTime > 12.2 }
-        XCTAssertLessThan(service.audiobookGlobalTime, 14 + speaker.seconds)
+        try await waitForPlace(from: 12, accuracy: 2)
     }
 
     func testEndOfChapterAtTheEndOfAFile() async throws {
