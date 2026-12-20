@@ -93,7 +93,8 @@ extension AudioPlayerService {
     /// Reconnect policy for a path transition NetworkPathMonitor reported
     /// (already logged there as "Path transition: ...").
     private func handlePathTransition(reason: String) {
-        guard let channel = currentChannel else {
+        // The station a book is being opened over isn't reconnected.
+        guard let channel = currentChannel, audiobookSession == nil else {
             // A book or show couldn't go on. Hours later nobody expects it to.
             if let since = movingOnSince, Date().timeIntervalSince(since) < 300,
                audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying, !isSessionRefused {

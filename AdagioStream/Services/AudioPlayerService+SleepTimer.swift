@@ -82,12 +82,13 @@ extension AudioPlayerService {
     }
 
     /// The player is done with the loaded item, to its end or not.
-    internal var isPlayerDone: Bool { hasPlayerEnded || audiobookSession?.hasFileEnded == true || audiobookSession?.isReopening == true }
+    internal var isPlayerDone: Bool { hasPlayerEnded || (audiobookSession?.phase ?? .ready) != .ready }
 
     /// It is done because the item has ended. When the connection is lost the
     /// player ends as well, after what it had received.
     internal var isAtEndOfItem: Bool {
-        if audiobookSession?.hasFileEnded == true { return true }
+        if audiobookSession?.phase == .ended { return true }
+        if audiobookSession?.isLoading == true { return false }
         guard hasPlayerEnded, !isSeekCutOff else { return false }
         if mediaPlayer.media?.url?.isFileURL == true { return true }
         func known(_ length: Double?) -> Double? { length.flatMap { $0 > 0 ? $0 : nil } }
@@ -201,7 +202,7 @@ extension AudioPlayerService {
     internal func resumeAfterEndOfItem() -> Bool {
         guard sleepHoldPosition != nil, sleepHold?.atEnd == true else { return false }
         if let session = audiobookSession {
-            session.hasFileEnded = false  // opening what follows may have failed before
+            session.phase = .ready  // opening what follows may have failed before
             isActiveSession = true  // so that a tap cancels it
             audiobookFileEnded()
             isActiveSession = audiobookSession != nil && isActiveSession

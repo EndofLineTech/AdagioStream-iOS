@@ -37,14 +37,29 @@ final class AudiobookSession {
     /// progress is queued via `ABSProgressSyncQueue` instead of `/session/sync`.
     let isOffline: Bool
 
-    /// The file currently loaded into VLC.
+    /// The file in the player, or the one being loaded.
     var currentFile: AudiobookTimeline.File {
         didSet { if currentFile.index != oldValue.index { lostAt = nil } }
     }
-    /// What follows `currentFile` is being opened, so its end counts only once.
-    var hasFileEnded = false
-    /// Set by `reopenAfterSeek()` until the new player is there.
-    var isReopening = false
+    /// Whether the player is this file's. Only in `.ready` do its state, time
+    /// and end count.
+    ///
+    /// Another book or episode can be opening in each of them
+    /// (`openingGeneration == playbackGeneration`): then a `.loading` file doesn't
+    /// start, and if the other one can't be opened, anything but `.ready` pauses.
+    /// `movingOnSince` goes with all of them too, until something is heard.
+    enum Phase: Equatable {
+        /// In the player, or paused.
+        case ready
+        /// Waiting for a token that works. The player may still have the last
+        /// item. Only the latest request starts the file.
+        case loading(UUID)
+        /// Heard to the end. The next episode, or the listener's choice, is
+        /// being opened.
+        case ended
+    }
+    var phase = Phase.ready
+    var isLoading: Bool { if case .loading = phase { true } else { false } }
     /// Where the current file was cut off last.
     var lostAt: Cut?
     struct Cut {
@@ -520,7 +535,7 @@ extension AudioPlayerService {
     /// follows, and so does the network when it comes back.
     private func openingFailed(_ message: String) {
         openingGeneration = nil
-        if audiobookSession?.hasFileEnded == true || audiobookSession?.isReopening == true {
+        if let session = audiobookSession, session.phase != .ready {
             let since = movingOnSince
             pause(bufferingRadio: false)
             movingOnSince = since
@@ -537,28 +552,37 @@ extension AudioPlayerService {
         audiobookTarget = .init(position: audiobookGlobalTime)
         pendingAudiobookSeekMs = nil  // the last file's
         audiobookSeek = nil
-        session.isReopening = false
+        sleepHold = nil
+        session.currentFile = file
+        // uxa.1: mirror into the PlaybackSource seam (matches d6q.7's radio/
+        // library mirroring) — this is what CarPlay's Now Playing button and
+        // root "Now Playing" shortcut key off of. Covers both audiobooks and
+        // podcast episodes (audiobookSession.book is the episode-shaped
+        // Audiobook record for a podcast — see AudiobookSessionKind).
+        playbackSource = .audiobook(session.book)
         // Offline: contentPath is an absolute local file path → play it directly.
         if session.isOffline {
-            session.currentFile = file
             startAudiobookStream(url: URL(fileURLWithPath: file.contentPath), seekTo: fileOffset)
             return
         }
-        let generation = playbackGeneration
+        let load = UUID(), generation = playbackGeneration
+        session.phase = .loading(load)
+        isPlaying = false
+        isBuffering = true
+        error = nil
+        updateNowPlayingInfoForAudiobook()
         Task { @MainActor in
             // After a pause the access token may have expired. The player can't
             // refresh it, so a small request of our own does.
             await session.api.checkToken(for: session.progressKey)
             let url = await session.api.streamURL(contentPath: file.contentPath)
-            // Something else was started meanwhile.
-            guard self.audiobookSession === session else { return }
-            // Paused meanwhile, perhaps by the sleep timer. Play loads it again.
-            guard self.playbackGeneration == generation else { return }
+            // Meanwhile something else was chosen, or another place in the book,
+            // or it was paused, perhaps by the sleep timer. Play loads it again.
+            guard self.audiobookSession === session, session.phase == .loading(load), self.playbackGeneration == generation else { return }
             guard let url else {
                 self.openingFailed("Could not build audiobook stream URL.")
                 return
             }
-            session.currentFile = file
             self.startAudiobookStream(url: url, seekTo: fileOffset)
         }
     }
@@ -576,20 +600,11 @@ extension AudioPlayerService {
         // track's stale position for the whole audiobook session.
         trackElapsed = 0.0
         trackDuration = nil
-        // uxa.1: mirror into the PlaybackSource seam (matches d6q.7's radio/
-        // library mirroring) — this is what CarPlay's Now Playing button and
-        // root "Now Playing" shortcut key off of. Covers both audiobooks and
-        // podcast episodes (audiobookSession.book is the episode-shaped
-        // Audiobook record for a podcast — see AudiobookSessionKind).
-        if let book = audiobookSession?.book {
-            playbackSource = .audiobook(book)
-        }
         if let file = audiobookSession?.currentFile {
             // Also the same book, opened somewhere else.
             sleepTimer.retargetChapter(end: chapterEnd(after: file.startOffset + fileOffset))
         }
-        audiobookSession?.hasFileEnded = false
-        audiobookSession?.isReopening = false
+        audiobookSession?.phase = .ready
         streamStartTime = Date()
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
@@ -714,8 +729,8 @@ extension AudioPlayerService {
     /// multi-file chaining path, so books are completely untouched. A book
     /// keeps its exact pre-72i.2 chain-next-file-or-stop behavior.
     internal func audiobookFileEnded() {
-        guard let session = audiobookSession, !session.hasFileEnded else { return }
-        session.hasFileEnded = true
+        guard let session = audiobookSession, session.phase == .ready else { return }
+        session.phase = .ended
         audiobookTarget = .init(position: session.currentFile.endOffset)  // the player's last time is a second or more early
         // Report the file/episode boundary as progress before chaining.
         syncAudiobookProgress(force: true)
@@ -877,7 +892,7 @@ extension AudioPlayerService {
         // Moved back at the end, when the player is already done: load it again.
         // That wins over a next episode which is being opened.
         if isPlayerDone { playbackGeneration += 1 }
-        if located.file.index == session.currentFile.index, !(isActiveSession && isPlayerDone) {
+        if located.file.index == session.currentFile.index, !session.isLoading, !(isActiveSession && isPlayerDone) {
             let ms = Int32(exactly: (located.fileOffset * 1000).rounded()) ?? 0
             if pendingAudiobookSeekMs != nil {
                 pendingAudiobookSeekMs = ms  // still opening: go here instead
@@ -887,8 +902,6 @@ extension AudioPlayerService {
             }
             updateNowPlayingInfoForAudiobook()
         } else {
-            // The old player has no say any more: neither its end nor a pause at it counts.
-            isActiveSession = false
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
         syncAudiobookProgress(force: true)
@@ -923,16 +936,11 @@ extension AudioPlayerService {
     /// stream ends there. Opens the file at the target with a fresh address,
     /// once for each seek. False when that isn't what happened.
     internal func reopenAfterSeek() -> Bool {
-        guard let session = audiobookSession, let seek = audiobookSeek, !seek.isSecondTry, isSeekCutOff,
-              openingGeneration != playbackGeneration, let located = session.timeline.locate(global: seek.place) else { return false }
+        guard let timeline = audiobookSession?.timeline, let seek = audiobookSeek, !seek.isSecondTry, isSeekCutOff,
+              openingGeneration != playbackGeneration, let located = timeline.locate(global: seek.place) else { return false }
         log.log("audiobook: nothing came after the seek, opening the file again", category: .player)
         loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         audiobookSeek = .init(place: seek.place, isSecondTry: true)
-        session.isReopening = true
-        isPlaying = false
-        isBuffering = true
-        error = nil
-        updateNowPlayingInfoForAudiobook()
         return true
     }
 
@@ -1050,7 +1058,9 @@ extension AudioPlayerService {
     /// Pauses an audiobook: keeps the session, flushes a progress sync.
     internal func pauseAudiobook() {
         syncAudiobookProgress(force: true)
-        if let session = audiobookSession { audiobookGlobalTime = session.lastSyncedGlobalTime }  // where Play goes on
+        guard let session = audiobookSession else { return }
+        audiobookGlobalTime = session.lastSyncedGlobalTime  // where Play goes on
+        if session.isLoading { session.phase = .ready }
     }
 
     /// Stops an audiobook, closing the server session (releases transcode

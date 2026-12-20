@@ -583,6 +583,18 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             deferredReconnectWorkItem = nil
             releaseReconnectGuard()
         }
+        // Closes its session. Left open, pause, play and interruptions would
+        // act on the book instead of this station.
+        if audiobookSession != nil {
+            stopAudiobook()
+            if channel.id == currentChannel?.id {
+                // The book hadn't started yet: the station is as it was.
+                playbackSource = .radio(channel)
+                LastPlayedItem.channel(id: channel.id, providerName: channel.providerName).save()
+                syncState()
+                refreshNowPlayingInfo()
+            }
+        }
         // Playing the paused station picks up from its buffer. LIVE and the
         // automatic paths clear the hold or pass userInitiated: false.
         if userInitiated, radioHold != nil, channel.id == currentChannel?.id, resumeFromBuffer() { return }
@@ -615,10 +627,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
 
         log.log("play() channel=\"\(channel.name)\" group=\"\(channel.group)\" url=\(channel.streamURL.redactedForLog)", category: .player)
-
-        // Closes its session. Left open, pause, play and interruptions would
-        // act on the book instead of this station.
-        stopAudiobook()
 
         // Cancel any pending stream start from a previous rapid channel tap.
         // If that pending start was a reconnect path's debounced play, this
@@ -1145,6 +1153,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // saved book-global position (pause() called mediaPlayer.stop()).
         if let session = audiobookSession,
            let located = session.timeline.locate(global: audiobookGlobalTime) {
+            if movingOnSince != nil { movingOnSince = Date() }
             log.log("resume() audiobook \"\(session.book.title)\" @\(String(format: "%.1f", audiobookGlobalTime))s", category: .player)
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
             return
@@ -1183,7 +1192,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         lastToggleTime = now
         log.log("togglePlayPause() isActive=\(isActiveSession)", category: .player)
 
-        if isActiveSession {
+        if isActiveSession || audiobookSession?.isLoading == true {
             pause()
         } else {
             resume()
@@ -1416,12 +1425,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     internal func syncState() {
         guard isActiveSession else { return }
+        // The player still has the last item, or is done, and the new one isn't there yet.
+        if audiobookSession?.isLoading == true { return }
 
         // Apply the armed initial audiobook seek once VLC reports it's seekable
         // (f0d). Cheap no-op when nothing is pending.
         if audiobookSession != nil { applyPendingAudiobookSeek() }
-        // The old player is done, and the new one isn't there yet.
-        if audiobookSession?.isReopening == true { return }
 
         // While riding out a short interruption, VLC's state may fluctuate
         // as iOS silences its audio output.  Don't react to state changes
@@ -1586,7 +1595,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false
-                isBuffering = audiobookSession?.hasFileEnded == true  // what follows is being opened
+                isBuffering = audiobookSession?.phase == .ended  // what follows is being opened
                 if currentChannel != nil, (mediaPlayer.media?.statistics.readBytes ?? 0) == 0 {
                     // Radio ended with 0 bytes (e.g. Icecast at its listener
                     // cap closes with an empty body) — same as a 0-byte .stopped.
