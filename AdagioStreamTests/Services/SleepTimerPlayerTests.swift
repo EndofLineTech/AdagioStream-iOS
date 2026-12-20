@@ -148,14 +148,26 @@ final class SleepTimerPlayerTests: XCTestCase {
     }
 
     private func wait(_ timeout: TimeInterval = 8, _ what: String = "", line: UInt = #line, until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !done(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        // Counted in looks, not by the clock. What the app has queued behind a
+        // main thread that hung for seconds still gets its turn before the end.
+        var left = timeout
+        while !done(), left > 0 {
+            let start = Date()
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left -= min(Date().timeIntervalSince(start), 0.1)
+        }
         XCTAssertTrue(done(), "timed out \(what); timer=\(timer) error=\(service.error ?? "none") player=\(service.mediaPlayer.state.rawValue) queued=\(VLCAudioCallbackBridge.bufferedFrames)", line: line)
     }
 
     private func waitForSound(line: UInt = #line) async throws {
         speaker.clear()
         try await wait(8, "for sound", line: line) { speaker.seconds > 0.3 && service.isPlaying }
+    }
+
+    /// The place is where the sound since `start` has got to. A moment after a
+    /// hang it may still be older.
+    private func waitForPlace(from start: Double, accuracy: Double, _ what: String = "", line: UInt = #line) async throws {
+        try await wait(2, "for the place, \(what)", line: line) { abs(service.audiobookGlobalTime - start - speaker.seconds) < accuracy }
     }
 
     private func assertSilent(for seconds: Double, _ what: String = "", line: UInt = #line) async throws {
@@ -617,9 +629,10 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(service.audiobookCurrentGlobalTime, 12)
         XCTAssertEqual(service.currentChapter?.title, "Chapter 3")
         try await assertSilent(for: 0.5)
+        speaker.clear()
         service.resume()
         try await wait { service.isPlaying && service.audiobookGlobalTime > 12.2 }
-        XCTAssertLessThan(service.audiobookGlobalTime, 14)
+        XCTAssertLessThan(service.audiobookGlobalTime, 14 + speaker.seconds)
     }
 
     func testEndOfChapterAtTheEndOfAFile() async throws {
@@ -809,9 +822,49 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker.clear()
         try await wait(10, "for the true position") { service.audiobookGlobalTime < 12 }
         XCTAssertGreaterThan(speaker.seconds, 2)
-        XCTAssertEqual(service.audiobookGlobalTime, speaker.seconds, accuracy: 1.5)
+        try await waitForPlace(from: 0, accuracy: 1.5)
         service.pause()
         XCTAssertLessThan(service.audiobookSession?.lastSyncedGlobalTime ?? 99, 12)
+    }
+
+    /// VLCKit's time is only as new as the main thread. Behind one that hung it
+    /// is still the place before the seek, or 0, however much was heard since.
+    func testAnOldTimeIsNeverThePlace() async throws {
+        func hang(line: UInt = #line) {
+            let heard = service.soundHeard, start = Date()
+            while service.soundHeard < heard + 3.2, Date().timeIntervalSince(start) < 60 { usleep(10_000) }
+            XCTAssertGreaterThan(service.soundHeard, heard + 3.2, line: line)
+        }
+        try await playBook([], files: 1, at: 2)
+        service.seekAudiobook(toGlobal: 8)
+        hang()
+        service.syncState()
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 7.5)
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 7.5)
+
+        service.stopFromUser()
+        try openBook([], files: 1, at: 13)
+        service.pendingAudiobookSeekMs = nil  // sent, and nothing came of it
+        hang()
+        service.syncState()
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 2)
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 2)
+        try await wait(8, "for the true position") { service.audiobookGlobalTime < 12 }
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 2)
+    }
+
+    /// The main thread hangs after the end has been seen, before the last sound
+    /// has come out.
+    func testEndOfEpisodeWhenTheMainThreadHangsAfterTheEnd() async throws {
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        try await playBook([], kind: .podcast(episodeId: "b", context: context), files: 1, at: 10)
+        service.sleepTimer.choose(.endOfEpisode)
+        try await wait { service.hasPlayerEnded }
+        DispatchQueue.main.async { Thread.sleep(forTimeInterval: 9) }  // longer than waitForFire() waits
+        try await waitForFire()
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, length, accuracy: 0.001)
     }
 
     func testAnEndFarBehindIsNeverThePlace() async throws {
@@ -943,7 +996,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await wait(5, "for the unused session to close") { server.requests.contains { $0.path.hasSuffix("/close") } }
         XCTAssertEqual(service.audiobookSession?.book.id, "b")
         XCTAssertTrue(service.isPlaying)
-        XCTAssertEqual(service.audiobookGlobalTime, 5 + speaker.seconds, accuracy: 2)
+        try await waitForPlace(from: 5, accuracy: 2)
     }
 
     /// Chosen in the half second before a song comes back after a call.
@@ -1170,7 +1223,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 XCTAssertEqual(service.audiobookSession?.book.id, "b", what)
                 XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
                 try await wait(12, "for the place, \(what)") { service.audiobookGlobalTime > place + 0.5 }
-                XCTAssertLessThan(service.audiobookGlobalTime, place + 4, what)
+                XCTAssertLessThan(service.audiobookGlobalTime, place + speaker.seconds + 3, what)
             }
         }
     }
@@ -1262,7 +1315,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             }
             try await waitForSound()
             XCTAssertNil(service.error, way)
-            if way != "next file" { XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 2, way) }
+            if way != "next file" { try await waitForPlace(from: place, accuracy: 2, way) }
             service.stopFromUser()
         }
     }
@@ -1285,7 +1338,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             service.seekAudiobook(toGlobal: target)
             if target < 420 {
                 try await wait(12, "for \(path) \(target)") { service.isPlaying && speaker.seconds > 0.5 }
-                XCTAssertEqual(service.audiobookGlobalTime, target + 1, accuracy: 1.5)
+                try await waitForPlace(from: target + 0.5, accuracy: 1.5)
                 XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
                 XCTAssertEqual(opensWithNewToken, 1, "opened again once, \(path) \(target)")
             } else {  // so close to the end it goes on to the next file
@@ -1365,7 +1418,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 XCTAssertEqual(service.currentChannel?.id, "live")
             default:
                 try await wait(12, "for 200") { service.audiobookTarget == nil && service.audiobookGlobalTime > 200.3 }
-                XCTAssertLessThan(service.audiobookGlobalTime, 206)
+                XCTAssertLessThan(service.audiobookGlobalTime, 203 + speaker.seconds)
             }
             service.stopFromUser()
             service.lastTeardownTime = .distantPast
@@ -1422,7 +1475,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             await releaseAll(session.api)
             try await waitForSound()
             try await wait(8, "for the place, \(way)") { service.audiobookTarget == nil && service.audiobookGlobalTime > 9.3 }
-            XCTAssertLessThan(service.audiobookGlobalTime, 12, way)
+            XCTAssertLessThan(service.audiobookGlobalTime, 11.5 + speaker.seconds, way)
             XCTAssertGreaterThan(lowest, 8.5, way)
             XCTAssertEqual(session.currentFile.index, 0, way)
         }
@@ -1803,7 +1856,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             try await waitForSound()
             XCTAssertEqual(service.audiobookSession?.book.id, "b", way)
             try await wait(12, "for the place, \(way)") { service.audiobookGlobalTime > 5.3 }
-            XCTAssertLessThan(service.audiobookGlobalTime, 9, way)
+            XCTAssertLessThan(service.audiobookGlobalTime, 8 + speaker.seconds, way)
         }
     }
 

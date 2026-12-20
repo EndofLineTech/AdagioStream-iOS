@@ -288,6 +288,12 @@ static void adg_audio_drain_cb(void *data) {
     return YES;
 }
 
++ (int64_t)timeOfPlayer:(VLCMediaPlayer *)player {
+    if (![player respondsToSelector:@selector(playerInstance)]) { return -1; }
+    libvlc_media_player_t *mp = [player playerInstance];
+    return mp ? libvlc_media_player_get_time(mp) : -1;
+}
+
 + (NSInteger)pullFramesIntoLeft:(float *)left
                           right:(float *)right
                       maxFrames:(NSInteger)maxFrames {

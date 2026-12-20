@@ -678,8 +678,14 @@ extension AudioPlayerService {
         return playerGlobalTime(in: session)
     }
 
+    /// Asks libVLC. Behind a main thread that hung, VLCKit's `time` is still the
+    /// one from before, even from before a seek, or 0, and would be saved.
     private func playerGlobalTime(in session: AudiobookSession) -> Double {
-        let vlcMs = mediaPlayer.time.intValue
+        let time = VLCAudioCallbackBridge.time(of: mediaPlayer)
+        return globalTime(atPlayerTime: time >= 0 ? time : Int64(mediaPlayer.time.intValue), in: session)
+    }
+
+    private func globalTime(atPlayerTime vlcMs: Int64, in session: AudiobookSession) -> Double {
         let fileSeconds = vlcMs > 0 ? Double(vlcMs) / 1000.0 : 0
         return session.timeline.globalTime(file: session.currentFile, fileOffset: fileSeconds)
     }
@@ -698,7 +704,8 @@ extension AudioPlayerService {
         guard let target = audiobookTarget, let armedAt = target.armedAt, pendingAudiobookSeekMs == nil,
               let session = audiobookSession else { return }
         let heard = soundHeard - armedAt
-        let ahead = playerGlobalTime(in: session) - target.position
+        // Not libVLC's own time, which is the target as soon as it is told to go there.
+        let ahead = globalTime(atPlayerTime: Int64(mediaPlayer.time.intValue), in: session) - target.position
         let isThere = ahead > -1.5 && ahead < heard * Double(AudioPlayerService.playbackRate) + 1.5
         if heard > 3 || (isThere && heard > 0.2) { audiobookTarget = nil }
     }
