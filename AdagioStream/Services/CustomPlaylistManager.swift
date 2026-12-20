@@ -1,36 +1,54 @@
+import Combine
 import Foundation
 
 @MainActor
 public final class CustomPlaylistManager: ObservableObject {
     public static let shared = CustomPlaylistManager()
-    typealias PlaylistLoader = @MainActor () async -> [CustomPlaylist]
-    typealias PlaylistSaver = @MainActor ([CustomPlaylist]) async -> Void
+    typealias PlaylistLoader = @MainActor () async throws -> [CustomPlaylist]
+    typealias PlaylistSaver = @MainActor ([CustomPlaylist]) async throws -> Void
 
     @Published public private(set) var playlists: [CustomPlaylist] = []
+    /// Set while `playlists` is empty because the stored ones can't be used.
+    @Published public private(set) var problem: StoredDataProblem?
+    @Published var saveError: String?
+    /// Why `createPlaylist` was refused.
+    var refusedMessage: String? { problem?.message(for: "playlists") }
 
     private let playlistLoader: PlaylistLoader
     private let playlistSaver: PlaylistSaver
     private var hydrationTask: Task<Void, Never>?
+    /// The stored playlists are in memory, so saving can't lose any.
+    private var isLoaded = false
+    private var rereads = Set<AnyCancellable>()
     private var persistenceTask: Task<Void, Never>?
 
     init(playlistLoader: PlaylistLoader? = nil, playlistSaver: PlaylistSaver? = nil) {
         self.playlistLoader = playlistLoader ?? {
-            await PersistenceService.shared.loadOrDefault(
-                from: Constants.StorageKeys.customPlaylists,
-                default: []
-            )
+            try await PersistenceService.shared.stored(in: Constants.StorageKeys.customPlaylists) ?? []
         }
         self.playlistSaver = playlistSaver ?? { playlists in
-            try? await PersistenceService.shared.save(playlists, to: Constants.StorageKeys.customPlaylists)
+            try await PersistenceService.shared.save(playlists, to: Constants.StorageKeys.customPlaylists)
         }
         hydrationTask = Task { @MainActor [weak self] in
             await self?.loadPlaylists()
         }
+        NotificationCenter.storedDataMayBeReadable
+            .sink { [weak self] _ in Task { @MainActor in await self?.waitUntilHydrated() } }
+            .store(in: &rereads)
+        NotificationCenter.default.publisher(for: .didDeleteAllData)
+            .sink { [weak self] _ in Task { @MainActor in self?.show([]) } }
+            .store(in: &rereads)
     }
 
     // MARK: - Playlist CRUD
 
-    public func createPlaylist(name: String) -> CustomPlaylist {
+    /// Nil, see `refusedMessage`, while the stored playlists can't be read. All other changes
+    /// need a playlist from the list, which is empty then.
+    public func createPlaylist(name: String) -> CustomPlaylist? {
+        guard isLoaded else {
+            Task { await waitUntilHydrated() } // so the next try can work
+            return nil
+        }
         let playlist = CustomPlaylist(name: name)
         playlists.append(playlist)
         persist()
@@ -123,11 +141,25 @@ public final class CustomPlaylistManager: ObservableObject {
     // MARK: - Persistence
 
     private func loadPlaylists() async {
-        playlists = await playlistLoader()
+        do {
+            let stored = try await playlistLoader()
+            // Another read was faster: what it loaded may have been changed since.
+            if !isLoaded { show(stored) }
+        } catch {
+            if !isLoaded { problem = StoredDataProblem(error) }
+        }
     }
 
+    private func show(_ stored: [CustomPlaylist]) {
+        isLoaded = true
+        problem = nil
+        playlists = stored
+    }
+
+    /// Also reads again what could not be read before.
     func waitUntilHydrated() async {
         await hydrationTask?.value
+        if problem != nil { await loadPlaylists() }
     }
 
     func waitUntilPersisted() async {
@@ -135,11 +167,16 @@ public final class CustomPlaylistManager: ObservableObject {
     }
 
     private func persist() {
+        guard isLoaded else { return }
         let playlists = playlists
         let precedingTask = persistenceTask
-        persistenceTask = Task { @MainActor [playlistSaver] in
+        persistenceTask = Task { @MainActor [weak self, playlistSaver] in
             await precedingTask?.value
-            await playlistSaver(playlists)
+            do {
+                try await playlistSaver(playlists)
+            } catch {
+                self?.saveError = "Failed to save playlists: \(error.localizedDescription)"
+            }
         }
     }
 }

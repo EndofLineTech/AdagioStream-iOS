@@ -23,12 +23,13 @@ final class AudiobookshelfAuthTests: XCTestCase {
     }
 
     private func makeAuth(seed: AudiobookshelfAuth.Tokens? = nil,
-                          host: String = "https://abs.example.com") -> AudiobookshelfAuth {
+                          host: String = "https://abs.example.com",
+                          username: String = "alice", password: String = "sesame") -> AudiobookshelfAuth {
         if let seed { stored["k"] = seed }
         return AudiobookshelfAuth(
             host: URL(string: host)!,
-            username: "alice",
-            password: "sesame",
+            username: username,
+            password: password,
             providerID: "PID",
             session: session,
             loadTokens: { _ in self.stored["k"] },
@@ -293,6 +294,204 @@ final class AudiobookshelfAuthTests: XCTestCase {
             XCTAssertEqual(statuses, Array(repeating: 200, count: count))
             let refreshes = MockURLProtocolHandler.capturedRequests.filter { $0.url?.path.hasSuffix("/auth/refresh") == true }
             XCTAssertEqual(refreshes.count, 1)
+        }
+    }
+
+    /// Refused before the other client has stored its new tokens: the next request finds them.
+    func testAnotherClientStoresItsTokensAfterTheRefusal() async throws {
+        let player = makeAuth(seed: .init(accessToken: "STALE", refreshToken: "R1"), password: "")
+        MockURLProtocolHandler.responder = { req in
+            .init(json: "{}", statusCode: req.value(forHTTPHeaderField: "Authorization") == "Bearer FRESH" ? 200 : 401)
+        }
+        let refused = await status(player)
+        XCTAssertNil(refused)
+        stored["k"] = .init(accessToken: "FRESH", refreshToken: "R2")
+        let next = await status(player)
+        XCTAssertEqual(next, 200)
+    }
+
+    // MARK: - Whose tokens (beads_mobilemusic-9san with -yf64)
+
+    /// Takes each refresh token once, as the real one does.
+    private final class Server {
+        var users: [String: String] = [:]  // by refresh token that still works
+        var access: Set<String> = []
+        var sent: [String] = []            // refresh tokens
+        var isOffline = false
+        private var count = 0
+
+        func signIn(_ user: String) -> AudiobookshelfAuth.Tokens {
+            count += 1
+            users["R\(count)"] = user
+            access.insert("A\(count)")
+            return .init(accessToken: "A\(count)", refreshToken: "R\(count)")
+        }
+
+        func answer(_ req: URLRequest) -> MockURLProtocolHandler.Response {
+            if isOffline { return .init(json: "", statusCode: -1) }
+            guard req.url?.path == "/auth/refresh" else {
+                let token = req.value(forHTTPHeaderField: "Authorization")?.dropFirst("Bearer ".count)
+                return .init(json: "{}", statusCode: access.contains(String(token ?? "")) ? 200 : 401)
+            }
+            let token = req.value(forHTTPHeaderField: "x-refresh-token") ?? ""
+            sent.append(token)
+            guard let user = users.removeValue(forKey: token) else { return .init(json: "{}", statusCode: 401) }
+            let pair = signIn(user)
+            return .init(json: "{\"user\":{\"accessToken\":\"\(pair.accessToken)\"},\"refreshToken\":\"\(pair.refreshToken)\"}")
+        }
+    }
+
+    private func startServer() -> Server {
+        let server = Server()
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = server.answer
+        return server
+    }
+
+    /// nil: it failed.
+    private func status(_ auth: AudiobookshelfAuth) async -> Int? {
+        try? await auth.authorizedData(for: URLRequest(url: URL(string: "https://abs.example.com/api/me")!)).1.statusCode
+    }
+
+    private func assertWorks(_ auth: AudiobookshelfAuth, _ what: String, line: UInt = #line) async {
+        let status = await status(auth)
+        XCTAssertEqual(status, 200, what, line: line)
+    }
+
+    func testTheLibraryAndThePlayerRefreshInTurn() async {
+        let server = startServer()
+        let library = makeAuth(seed: server.signIn("a"), password: ""), player = makeAuth(password: "")
+        for (index, client) in [library, player, player, library, player].enumerated() {
+            server.access = []
+            await assertWorks(client, "\(index)")
+        }
+        XCTAssertEqual(server.sent.count, 5)
+        XCTAssertEqual(server.users[stored["k"]?.refreshToken ?? ""], "a")
+    }
+
+    func testTheLibraryAndThePlayerRefreshAtOnce() async {
+        for round in 0..<30 {
+            let server = startServer()
+            let clients = [makeAuth(seed: server.signIn("a"), password: ""), makeAuth(password: "")]
+            server.access = []
+            // Two requests each.
+            await withTaskGroup(of: Void.self) { group in
+                for client in clients + clients { group.addTask { _ = await self.status(client) } }
+            }
+            for client in clients { await assertWorks(client, "round \(round)") }
+            XCTAssertEqual(server.users[stored["k"]?.refreshToken ?? ""], "a", "round \(round)")
+        }
+    }
+
+    private enum SignIn: CaseIterable { case sameUser, otherUser, otherServer, sso }
+
+    /// A book is open, the library has refreshed since, and then the account is signed in to
+    /// again. Only the same user's player goes on with the new tokens, and the new sign-in
+    /// works in each case, whoever refreshes first.
+    func testASignInWhileABookIsOpen() async throws {
+        for signIn in SignIn.allCases {
+            for isPlayerFirst in [true, false] {
+                let what = "\(signIn), player first: \(isPlayerFirst)"
+                let server = startServer()
+                let password = signIn == .sso ? "" : "p", name = signIn == .sso ? "" : "a"
+                let player = makeAuth(seed: server.signIn("a"), username: name, password: password)
+                let library = makeAuth(username: name, password: password)
+                server.access = []
+                await assertWorks(library, what)
+
+                let new = makeAuth(host: signIn == .otherServer ? "https://other.example.com" : "https://abs.example.com",
+                                   username: signIn == .otherUser ? "b" : name, password: password)
+                let pair = server.signIn("new")
+                await new.startUnsaved(with: pair)
+                try await new.storeTokens()
+                server.access = []
+                if !isPlayerFirst { await assertWorks(new, what) }
+                let playerStatus = await status(player)
+                XCTAssertEqual(playerStatus, signIn == .sameUser ? 200 : nil, what)
+                XCTAssertEqual(server.users[stored["k"]?.refreshToken ?? ""], "new", what)
+                if signIn != .sameUser { XCTAssertFalse(isPlayerFirst && server.sent.contains(pair.refreshToken), what) }
+                for client in signIn == .sameUser ? [new, player, player, new] : [new, new] {
+                    server.access = []
+                    await assertWorks(client, what)
+                }
+                XCTAssertEqual(server.users[stored["k"]?.refreshToken ?? ""], "new", what)
+            }
+        }
+    }
+
+    /// The player has its own tokens, which still work: it goes on with them.
+    func testAPlayerWithWorkingTokensGoesOnAfterAnotherUsersSignIn() async throws {
+        let server = startServer()
+        let player = makeAuth(seed: server.signIn("a"))
+        let new = makeAuth(username: "b")
+        let pair = server.signIn("b")
+        await new.startUnsaved(with: pair)
+        try await new.storeTokens()
+        for _ in 0..<2 {
+            server.access = []
+            await assertWorks(player, "player")
+            XCTAssertEqual(stored["k"], pair)
+        }
+        await assertWorks(new, "new")
+    }
+
+    /// The account could not be saved, so the sign-in is taken back.
+    func testAnUndoneSignInWhileABookIsOpen() async throws {
+        for user in ["a", "b"] {
+            let server = startServer()
+            let player = makeAuth(seed: server.signIn("a"), username: "a"), library = makeAuth(username: "a")
+            let new = makeAuth(username: user)
+            await new.startUnsaved(with: server.signIn("new"))
+            try await new.storeTokens()
+            await new.undoStoreTokens()
+            for client in [library, player, library] {
+                server.access = []
+                await assertWorks(client, user)
+            }
+            XCTAssertEqual(server.users[stored["k"]?.refreshToken ?? ""], "a", user)
+        }
+    }
+
+    /// No signal while the player refreshes: nothing is lost, and it works again afterwards.
+    func testNoNetworkDuringTheRefresh() async throws {
+        for change in ["none", "library refreshed", "same user", "other user", "undone", "delete all"] {
+            let server = startServer()
+            let player = makeAuth(seed: server.signIn("a"), username: "a", password: "")
+            let new = makeAuth(username: change == "other user" ? "b" : "a", password: "")
+            switch change {
+            case "none": break
+            case "library refreshed":
+                server.access = []
+                await assertWorks(new, change)
+            case "delete all": AudiobookshelfAuth.deleteAllTokens { self.stored["k"] = nil }
+            default:
+                await new.startUnsaved(with: server.signIn("new"))
+                try await new.storeTokens()
+                if change == "undone" { await new.undoStoreTokens() }
+            }
+            server.access = []
+            let before = stored["k"]
+            server.isOffline = true
+            let offline = await status(player)
+            XCTAssertNil(offline, change)
+            XCTAssertEqual(stored["k"], before, change)
+            server.isOffline = false
+            await assertWorks(player, change)
+            if change == "delete all" { XCTAssertNil(stored["k"]) } else { await assertWorks(new, change) }
+        }
+    }
+
+    /// Whatever the server answers, or if it doesn't.
+    func testDeleteAllDuringARefresh() async {
+        for status in [200, 401, 500, -1] {
+            MockURLProtocolHandler.reset()
+            let player = makeAuth(seed: .init(accessToken: "A1", refreshToken: "R1"))
+            MockURLProtocolHandler.responder = { _ in
+                AudiobookshelfAuth.deleteAllTokens { self.stored["k"] = nil }
+                return .init(json: #"{"user":{"accessToken":"A2"},"refreshToken":"R2"}"#, statusCode: status)
+            }
+            try? await player.refresh()
+            XCTAssertNil(stored["k"], "\(status)")
         }
     }
 

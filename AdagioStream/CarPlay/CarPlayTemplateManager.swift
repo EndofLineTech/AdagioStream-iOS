@@ -62,7 +62,8 @@ class CarPlayTemplateManager: NSObject {
     private var itemChannelMap: [ObjectIdentifier: String] = [:]
     private let channelSearch = CarPlayChannelSearch()
     private var sortPrefixes: [String] = AppSettings.default.sortPrefixes
-    private var startupStreamID: String?
+    private var settingsReread: AnyCancellable?
+    private(set) var startupStreamID: String?
     private var hasAttemptedStartupStream = false
     /// Reentrancy guard: a rapid double-tap on the Music setup hint row would
     /// call presentTemplate a second time while the alert is already up.
@@ -73,7 +74,7 @@ class CarPlayTemplateManager: NSObject {
     // same silent-no-op-if-never-found behavior. See
     // `attemptCarPlayReconnectResume()` for why this reuses that shape
     // instead of inventing a new bounded-wait mechanism.
-    private var carPlayReconnectResume: CarPlayReconnectResume = .off
+    private(set) var carPlayReconnectResume: CarPlayReconnectResume = .off
     private var carPlayReconnectSpecificChannel: CarPlayResumeChannel?
     private var hasAttemptedCarPlayReconnectResume = false
     private var providerRecoveryAttempts = 0
@@ -106,16 +107,7 @@ class CarPlayTemplateManager: NSObject {
         // there along with the rest of the music-browse push stack).
         // Only one observer can be active at a time; adding again is a no-op.
         CPNowPlayingTemplate.shared.add(musicBrowser)
-        Task {
-            let settings: AppSettings = await PersistenceService.shared.loadOrDefault(
-                from: Constants.StorageKeys.settings, default: .default
-            )
-            sortPrefixes = settings.sortPrefixes
-            startupStreamID = settings.startupStreamID
-            carPlayReconnectResume = settings.carPlayReconnectResume
-            carPlayReconnectSpecificChannel = settings.carPlayReconnectSpecificChannel
-            log.log("Settings loaded: startupStream=\(settings.startupStreamID ?? "none"), carPlayReconnectResume=\(settings.carPlayReconnectResume.rawValue)", category: .carplay)
-        }
+        Task { await loadSettings() }
         updateNowPlayingButtons()
         setRootTemplate()
 
@@ -325,7 +317,7 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    private func presentPlaybackErrorAlert(_ message: String) {
+    private func presentPlaybackErrorAlert(_ message: String, short: String = "Playback Error") {
         // The OK button owns its own alert: it dismisses whenever that alert is
         // the presented modal, whatever the manager's state says (like the
         // "Set Up Music" hint), so an orphaned alert can never have a dead OK.
@@ -340,7 +332,7 @@ class CarPlayTemplateManager: NSObject {
                 self.shownPlaybackError = nil
             }
         }
-        let alert = CPAlertTemplate(titleVariants: [message, "Playback Error"], actions: [ok])
+        let alert = CPAlertTemplate(titleVariants: [message, short], actions: [ok])
         weakAlert = alert
         playbackErrorAlert = alert
         shownPlaybackError = message
@@ -453,6 +445,25 @@ class CarPlayTemplateManager: NSObject {
             await self.providerManager.loadChannels()
             self.scheduleProviderRecoveryCheck(after: 30)
         }
+    }
+
+    func loadSettings() async {
+        var settings = AppSettings.default
+        do {
+            settings = try await PersistenceService.shared.stored(in: Constants.StorageKeys.settings) ?? settings
+        } catch {
+            settingsReread = NotificationCenter.storedDataMayBeReadable.first()
+                .sink { [weak self] _ in Task { @MainActor in await self?.loadSettings() } }
+            return
+        }
+        sortPrefixes = settings.sortPrefixes
+        startupStreamID = settings.startupStreamID
+        carPlayReconnectResume = settings.carPlayReconnectResume
+        carPlayReconnectSpecificChannel = settings.carPlayReconnectSpecificChannel
+        log.log("Settings loaded: startupStream=\(settings.startupStreamID ?? "none"), carPlayReconnectResume=\(settings.carPlayReconnectResume.rawValue)", category: .carplay)
+        // The channels may have loaded first. Each of these runs once.
+        attemptStartupStream()
+        attemptCarPlayReconnectResume()
     }
 
     private func attemptStartupStream() {
@@ -847,6 +858,9 @@ class CarPlayTemplateManager: NSObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.savedSongsManager.toggleSave(track: currentTrack, channel: self.audioPlayer.currentChannel)
+                    if let message = self.savedSongsManager.refusedMessage {
+                        self.presentPlaybackErrorAlert(message, short: "Can't Read Loved Songs")
+                    }
                     self.updateNowPlayingButtons()
                 }
             }

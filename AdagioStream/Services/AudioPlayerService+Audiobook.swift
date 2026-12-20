@@ -1007,7 +1007,10 @@ extension AudioPlayerService {
                 duration: duration,
                 isFinished: duration > 0 && global >= duration - 1.0
             )
-            Task { await ABSProgressSyncQueue.shared.enqueue(update) }
+            progressEnqueue = Task { [progressEnqueue] in
+                await progressEnqueue?.value
+                await ABSProgressSyncQueue.shared.enqueue(update)
+            }
             _ = force
             return
         }

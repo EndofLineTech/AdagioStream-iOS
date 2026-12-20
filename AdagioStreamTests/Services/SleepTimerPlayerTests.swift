@@ -1731,6 +1731,58 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertFalse(service.isSecondEnd(at: 5))
     }
 
+    /// beads_mobilemusic-zzfn: nothing that was on its way starts or queues a place afterwards.
+    func testNothingGoesOnAfterDeleteAllMyData() async throws {
+        for way in ["file loading", "book opening", "next episode", "connection lost", "downloaded book"] {
+            service.stopFromUser()
+            service.error = nil
+            service.lastTeardownTime = .distantPast
+            service.updateBufferDuration(1)
+            let opened = server.requests.filter { $0.path.contains("/play") }.count
+            switch way {
+            case "file loading":
+                holdChecks()
+                try openBook([], path: "/file")
+                try await waitForChecks(1, way)
+            case "book opening", "next episode":
+                try await playLastSeconds(ofEpisodeIn: "slow")
+                if way == "next episode" {
+                    service.audiobookFileEnded()
+                } else {
+                    let api = try XCTUnwrap(service.audiobookSession?.api)
+                    service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Slow", updatedAt: 0), via: api)
+                }
+                try await wait(3, "for the request, \(way)") { server.requests.filter { $0.path.contains("/play") }.count > opened }
+            case "connection lost":
+                try await playLastSeconds(ofEpisodeIn: "item")
+                noSignal.withLock { $0 = true }
+                defer { noSignal.withLock { $0 = false } }
+                try await wait(15, "for the error") { service.error != nil && !service.isActiveSession }
+                XCTAssertNotNil(service.movingOnSince)
+            default:
+                try await playBook([], at: 5)
+            }
+            let providers = ProviderManager(
+                automaticallyLoad: false,
+                customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }), store: .inMemory())
+            let settings = SettingsViewModel(
+                audioPlayer: service, providerManager: providers,
+                settingsFilename: Constants.StorageKeys.settings, automaticallyLoad: false)
+            await DataDeletionService.deleteAllData(settingsViewModel: settings, providerManager: providers)
+            release()
+            service.lastPathReconnectTime = .distantPast
+            service.networkPathMonitor.onTransition?("test")
+            service.syncState()
+            try await assertSilent(for: 2, way)
+            XCTAssertNil(service.audiobookSession, way)
+            XCTAssertNil(service.movingOnSince, way)
+            XCTAssertNil(LastPlayedItem.load(), way)
+            await service.progressEnqueue?.value
+            let isEmpty = await ABSProgressSyncQueue.shared.isEmpty
+            XCTAssertTrue(isEmpty, way)
+        }
+    }
+
     func testASyncRemovesOlderQueuedPlaces() async throws {
         let queue = ABSProgressSyncQueue.shared
         let hourAgo = Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000

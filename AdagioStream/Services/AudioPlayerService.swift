@@ -153,6 +153,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             if audiobookSession == nil { movingOnSince = nil }  // radio or music, say
         }
     }
+    /// Progress on its way to the offline queue. Delete All My Data waits for it.
+    internal var progressEnqueue: Task<Void, Never>?
 
     /// Pending initial per-file seek (f0d). VLCKit ignores a seek issued before
     /// the media is opened, and has no "ready to seek" callback, so the seek is

@@ -53,6 +53,78 @@ private extension CharacterSet {
     }()
 }
 
+/// Which `AudiobookshelfAuth` may use and change the stored tokens: none from before the account
+/// was deleted or signed in to again, unless that was the same user on the same server. Another
+/// one, the player's say, goes on with the tokens it has: a refresh token works once, so sending
+/// the new sign-in's would end that.
+private final class TokenOwners: @unchecked Sendable {
+    static let shared = TokenOwners()
+    private let lock = NSLock()
+    private var count = 0
+    /// `account`: who signed in; nil: deleted, or SSO, which doesn't say who.
+    typealias Change = (count: Int, account: String?)
+    private var lastByKey: [String: Change] = [:]
+    private var lastOfAll = 0
+
+    var now: Int { lock.withLock { count } }
+
+    /// Deletes the tokens under `key`; nil: all of them.
+    func delete(_ key: String?, _ clear: () -> Void) {
+        lock.withLock {
+            count += 1
+            if let key { lastByKey[key] = (count, nil) } else { lastOfAll = count }
+            clear()
+        }
+    }
+
+    /// The stored tokens if the caller may use them, and then also replace them: `now` is for its `since`.
+    func stored<Tokens>(
+        _ key: String, since start: Int, account: String?, _ load: () -> Tokens?
+    ) -> (tokens: Tokens, now: Int)? {
+        lock.withLock {
+            let last = last(key)
+            guard last.count <= start || (account != nil && account == last.account), let tokens = load() else { return nil }
+            return (tokens, count)
+        }
+    }
+
+    /// Runs `change` if nothing happened to `key` after `start`.
+    func ifCurrent(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
+        try lock.withLock {
+            if last(key).count <= start { try change() }
+        }
+    }
+
+    /// Like `ifCurrent`; a change that worked makes the caller the only owner. The result is for
+    /// its `since` and for `undo`.
+    func takeOver(
+        _ key: String, since start: Int, account: String?, _ change: () throws -> Void
+    ) rethrows -> (now: Int, before: Change)? {
+        try lock.withLock {
+            let before = last(key)
+            guard before.count <= start else { return nil }
+            try change()
+            count += 1
+            lastByKey[key] = (count, account)
+            return (count, before)
+        }
+    }
+
+    /// Makes the owners from before `takeOver` current again, unless something happened since.
+    func undo(_ key: String, _ taken: (now: Int, before: Change), _ change: () -> Void) {
+        lock.withLock {
+            guard last(key).count == taken.now else { return }
+            lastByKey[key] = taken.before
+            change()
+        }
+    }
+
+    private func last(_ key: String) -> Change {
+        guard let last = lastByKey[key], last.count > lastOfAll else { return (lastOfAll, nil) }
+        return last
+    }
+}
+
 /// Audiobookshelf JWT auth: login, refresh with token rotation, and a
 /// 401 → refresh → retry wrapper. JWT-only (min server 2.26.0); no legacy
 /// static-token fallback per PO decision.
@@ -123,13 +195,17 @@ public actor AudiobookshelfAuth {
     private let session: URLSession
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
+    /// See `TokenOwners`.
+    private var ownerSince = TokenOwners.shared.now
 
     private var tokens: Tokens?
     /// True while an account is checked before it is saved: tokens stay in memory.
     private var isUnsaved = false
     /// What `storeTokens()` replaced, for `undoStoreTokens()`.
     private var replacedTokens: Tokens?
-    private var didStoreTokens = false
+    private var taken: (now: Int, before: TokenOwners.Change)?
+    /// See `TokenOwners.Change`.
+    private var account: String? { username.isEmpty ? nil : "\(host.absoluteString) \(username)" }
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -228,6 +304,7 @@ public actor AudiobookshelfAuth {
     ///   is already `endpoint` resolved against `host`. Callers set method,
     ///   query, and body; auth headers are added here.
     public func authorizedData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if tokens == nil { tokens = storedTokens() }
         if tokens == nil {
             _ = try await login()
         }
@@ -283,33 +360,42 @@ public actor AudiobookshelfAuth {
     /// the account must not be saved.
     public func storeTokens() throws {
         guard isUnsaved, let tokens else { return }
-        replacedTokens = loadTokens(tokenStoreKey)
         do {
-            try saveTokens(tokens, tokenStoreKey)
+            taken = try TokenOwners.shared.takeOver(tokenStoreKey, since: ownerSince, account: account) {
+                replacedTokens = loadTokens(tokenStoreKey)
+                try saveTokens(tokens, tokenStoreKey)
+            }
         } catch {
             throw AuthError.tokensNotStored
         }
         isUnsaved = false
-        didStoreTokens = true
+        if let taken { ownerSince = taken.now }
     }
 
     /// The account itself could not be saved: the stored tokens are again what they were
     /// before `storeTokens()`.
     func undoStoreTokens() {
-        guard didStoreTokens else { return }
-        didStoreTokens = false
+        guard let taken else { return }
+        self.taken = nil
         isUnsaved = true
-        if let replacedTokens {
-            try? saveTokens(replacedTokens, tokenStoreKey)
-        } else {
-            clearTokens(tokenStoreKey)
+        TokenOwners.shared.undo(tokenStoreKey, taken) {
+            if let replacedTokens {
+                try? saveTokens(replacedTokens, tokenStoreKey)
+            } else {
+                clearTokens(tokenStoreKey)
+            }
         }
     }
 
     /// The account was deleted.
     func deleteTokens() {
         tokens = nil
-        clearTokens(tokenStoreKey)
+        TokenOwners.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
+    }
+
+    /// Delete All My Data. `clear` is a test seam.
+    static func deleteAllTokens(_ clear: () -> Void = { KeychainService.deleteAll() }) {
+        TokenOwners.shared.delete(nil, clear)
     }
 
     // MARK: - Refresh (rotates the refresh token)
@@ -347,11 +433,7 @@ public actor AudiobookshelfAuth {
         // Each client of the account has its own copy, and a refresh token works
         // once: what is stored is the latest. It becomes `tokens` only when
         // refused: requests waiting for this would take it for the new pair.
-        let latest = isUnsaved ? tokens : loadTokens(tokenStoreKey) ?? tokens
-        guard let latest else {
-            forgetTokens()
-            throw AuthError.reauthRequired
-        }
+        guard let latest = storedTokens() ?? tokens else { throw AuthError.reauthRequired }
         guard let url = AudiobookshelfURL.resolve(host: host, path: "/auth/refresh") else { throw AuthError.invalidURL }
 
         var req = URLRequest(url: url)
@@ -380,17 +462,26 @@ public actor AudiobookshelfAuth {
 
     private func persist(_ pair: Tokens) {
         tokens = pair
-        if !isUnsaved { try? saveTokens(pair, tokenStoreKey) }
+        guard !isUnsaved else { return }
+        try? TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { try saveTokens(pair, tokenStoreKey) }
     }
 
+    private func storedTokens() -> Tokens? {
+        guard !isUnsaved, let stored = TokenOwners.shared.stored(
+            tokenStoreKey, since: ownerSince, account: account, { loadTokens(tokenStoreKey) }
+        ) else { return nil }
+        ownerSince = stored.now
+        return stored.tokens
+    }
+
+    /// The server refused `tokens`.
     private func forgetTokens() {
-        let refused = tokens
+        let refused = tokens?.refreshToken
+        tokens = storedTokens()
+        guard tokens?.refreshToken == refused else { return }  // newer, from another client, or not ours
         tokens = nil
-        guard !isUnsaved else { return }
-        if let stored = loadTokens(tokenStoreKey), stored.refreshToken != refused?.refreshToken {
-            tokens = stored  // newer, from another client
-        } else {
-            clearTokens(tokenStoreKey)
+        TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) {
+            if loadTokens(tokenStoreKey)?.refreshToken == refused { clearTokens(tokenStoreKey) }
         }
     }
 

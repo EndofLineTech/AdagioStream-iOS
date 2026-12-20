@@ -147,8 +147,7 @@ final class ProviderStartupTests: XCTestCase {
     }
 
     func testAccountsThatCannotBeDecodedAreNeverSavedOver() async throws {
-        let unknown = Data("[\(unknownAccount)]".utf8)
-        for data in [Data("not json".utf8), Data("{}".utf8), unknown] {
+        for data in [Data("not json".utf8), Data("{}".utf8)] {
             let store = SlowStore()
             store.data = data
             let manager = await loadedManager(store)
@@ -168,6 +167,29 @@ final class ProviderStartupTests: XCTestCase {
             XCTAssertNil(manager.error)
             XCTAssertEqual(store.names, ["New"])
         }
+    }
+
+    /// Unknown accounts are written back by every save, so nothing has to be refused.
+    func testAccountsCanBeAddedWhenOnlyUnknownOnesAreStored() async throws {
+        store.data = Data("[\(unknownAccount)]".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertEqual(manager.accountsProblem, .undecodable)
+        let added = account("New")
+        await manager.addProvider(added)
+        XCTAssertNil(manager.error)
+        XCTAssertNil(manager.accountsProblem)
+        XCTAssertEqual(manager.providers.map(\.name), ["New"])
+        XCTAssertEqual(try storedNames(), ["New", "Future"])
+
+        await manager.deleteProvider(added)
+        XCTAssertEqual(manager.accountsProblem, .undecodable)
+        XCTAssertEqual(try storedNames(), ["Future"])
+    }
+
+    private func storedNames() throws -> [String] {
+        let data = try XCTUnwrap(store.data)
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        return stored.compactMap { $0["name"] as? String }
     }
 
     func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
@@ -214,7 +236,10 @@ final class ProviderStartupTests: XCTestCase {
             let manager = await loadedManager(store)
             store.isReadable = true
             NotificationCenter.default.post(name: name, object: nil)
-            for await channels in manager.$channels.values where !channels.isEmpty { break }
+            let loaded = expectation(description: "channels loaded after \(name.rawValue)")
+            let waiting = manager.$channels.first { !$0.isEmpty }.sink { _ in loaded.fulfill() }
+            await fulfillment(of: [loaded], timeout: 5)
+            waiting.cancel()
             XCTAssertEqual(manager.providers.map(\.name), ["A"])
         }
     }
