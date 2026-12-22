@@ -267,6 +267,7 @@ extension AudioPlayerService {
                     startFile: located.file,
                     startGlobalTime: resume
                 )
+                self.endAudiobookSession()  // the last book's
                 self.audiobookSession = abs
                 self.currentAudiobook = book
                 self.audiobookDuration = timeline.totalDuration
@@ -335,6 +336,7 @@ extension AudioPlayerService {
                 startGlobalTime: resume,
                 isOffline: true
             )
+            self.endAudiobookSession()  // the last book's
             self.audiobookSession = abs
             self.currentAudiobook = book
             self.audiobookDuration = timeline.totalDuration
@@ -432,6 +434,7 @@ extension AudioPlayerService {
                     startGlobalTime: resume,
                     kind: .podcast(episodeId: episode.id, context: context)
                 )
+                self.endAudiobookSession()  // the last book's
                 self.audiobookSession = abs
                 self.currentAudiobook = episodeRecord
                 self.audiobookDuration = timeline.totalDuration
@@ -520,6 +523,7 @@ extension AudioPlayerService {
                 isOffline: true,
                 kind: .podcast(episodeId: episode.id, context: context)
             )
+            self.endAudiobookSession()  // the last book's
             self.audiobookSession = abs
             self.currentAudiobook = episodeRecord
             self.audiobookDuration = timeline.totalDuration
@@ -970,9 +974,10 @@ extension AudioPlayerService {
     /// Reports book-global progress to the server. Throttled by `tickAudiobook`;
     /// `force` bypasses the throttle (pause, seek, background, file boundary,
     /// stop). On a 404 the session expired — reopen via `/play` at the current
-    /// position so playback continues syncing.
-    internal func syncAudiobookProgress(force: Bool = false) {
-        guard let session = audiobookSession else { return }
+    /// position so playback continues syncing. Returns what sends it.
+    @discardableResult
+    internal func syncAudiobookProgress(force: Bool = false) -> Task<Void, Never>? {
+        guard let session = audiobookSession else { return nil }
         settleAudiobookTarget()
         let global = audiobookCurrentGlobalTime
         let listened = AudioPlayerService.timeListened(sinceLastSynced: session.lastSyncedGlobalTime, currentGlobal: global)
@@ -1007,16 +1012,20 @@ extension AudioPlayerService {
                 duration: duration,
                 isFinished: duration > 0 && global >= duration - 1.0
             )
-            progressEnqueue = Task { [progressEnqueue] in
+            let enqueue = Task { [progressEnqueue] in
                 await progressEnqueue?.value
                 await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             }
+            progressEnqueue = enqueue
             _ = force
-            return
+            return enqueue
         }
 
         let sent = Date()
-        Task { @MainActor in
+        let update = session.progressKey.progressUpdate(
+            currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0
+        )
+        return Task { @MainActor in
             do {
                 let status = try await api.syncSession(
                     sessionID: sessionID,
@@ -1031,13 +1040,17 @@ extension AudioPlayerService {
                     // Only reopen if we're still playing this same book.
                     if self.audiobookSession?.sessionID == sessionID {
                         self.reopenAudiobookSession(session)
+                    } else {
+                        await ABSProgressSyncQueue.shared.enqueue(update, via: api)  // its last place
                     }
                 }
             } catch {
                 self.log.log("audiobook sync error: \(error)", category: .player)
+                // Sent when the server can be reached again (beads_mobilemusic-mla2): the last
+                // place of a book that is switched or stopped has no later sync to make up for it.
+                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             }
         }
-        _ = force // force only affects whether the caller bypassed the tick throttle
     }
 
     /// Opens a fresh `/play` session for `session` after a 404. Only its id and
@@ -1076,13 +1089,8 @@ extension AudioPlayerService {
     /// Stops an audiobook, closing the server session (releases transcode
     /// resources) and clearing state.
     public func stopAudiobook() {
-        guard let session = audiobookSession else { return }
-        syncAudiobookProgress(force: true)
-        if !session.isOffline {
-            let sessionID = session.sessionID
-            let api = session.api
-            Task { await api.closeSession(sessionID: sessionID) }
-        }
+        guard audiobookSession != nil else { return }
+        endAudiobookSession()
         audiobookSession = nil
         audiobookTarget = nil
         currentAudiobook = nil
@@ -1090,6 +1098,21 @@ extension AudioPlayerService {
         audiobookGlobalTime = 0
         currentChapter = nil
         playbackSource = nil   // uxa.1: mirror into PlaybackSource seam (matches stop()'s d6q.7 clear)
+    }
+
+    /// Before the session is replaced or stopped: sends (or queues) its last place, then closes
+    /// it on the server. Sent in that order, or the place would come to a closed session
+    /// (beads_mobilemusic-mla2). Neither is waited for.
+    internal func endAudiobookSession() {
+        guard let session = audiobookSession else { return }
+        let sync = syncAudiobookProgress(force: true)
+        guard !session.isOffline else { return }
+        let sessionID = session.sessionID
+        let api = session.api
+        Task {
+            await sync?.value
+            await api.closeSession(sessionID: sessionID)
+        }
     }
 
     // MARK: - Now Playing (yu8.4 — chapter title + book metadata)

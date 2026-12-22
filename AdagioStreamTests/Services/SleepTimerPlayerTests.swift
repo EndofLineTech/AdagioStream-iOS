@@ -1806,6 +1806,38 @@ final class SleepTimerPlayerTests: XCTestCase {
         }
     }
 
+    // MARK: beads_mobilemusic-mla2: switching books
+
+    /// Book A's last place goes out (or waits in the queue) before its session is closed.
+    func testSwitchingBooksSendsTheLastPlaceFirst() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u")  // the book's
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
+        // The server no longer knows this session, so the place can only be queued.
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: "expired-a", item: "first")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        let atSwitch = service.audiobookCurrentGlobalTime
+        service.playAudiobook(Audiobook(id: "second", libraryItemId: "second", libraryId: "L", title: "Second", updatedAt: 0), via: api)
+        try await wait { service.audiobookSession?.book.id == "second" }
+        try await wait(4, "for the close") { server.requests.contains { $0.path.hasSuffix("/session/expired-a/close") } }
+        let paths = server.requests.map(\.path)
+        let sync = paths.lastIndex { $0.hasSuffix("/session/expired-a/sync") }
+        let close = paths.firstIndex { $0.hasSuffix("/session/expired-a/close") }
+        XCTAssertNotNil(sync, "the last place was sent")
+        XCTAssertLessThan(sync ?? .max, close ?? -1, "before the session was closed")
+        var queued: Double?
+        for _ in 0..<100 where queued == nil {
+            queued = await queue.pendingPosition(forBook: "first", via: account)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let place = try XCTUnwrap(queued, "the place the server didn't take waits in the queue")
+        XCTAssertGreaterThan(place, atSwitch - 0.5)
+        XCTAssertLessThan(place, atSwitch + 2)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
+    }
+
     func testAFinishedDownloadStartsOver() async throws {
         let store = NavidromeStore.shared
         let downloads = try XCTUnwrap(DownloadManager.resolveStoredPath("replay.mp3"))
