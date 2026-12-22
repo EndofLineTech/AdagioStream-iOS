@@ -131,4 +131,24 @@ final class ExtensionsTests: XCTestCase {
             XCTAssertNil(try XCTUnwrap(URL(string: address)).displayHost, address)
         }
     }
+
+    /// An unencoded / ? # or \ in a password makes its first part look like the host; the "@" after it gives it away.
+    /// Each case fails if the "@ after the host" check is removed (same cases as Android, q0vo review).
+    func testDisplayHostIsNilWhenAnAtSignFollowsTheHost() throws {
+        for address in [
+            "http://alice:1234/x@h/",
+            "http://alice:12?x@h",
+            "http://alice:1#x@h",
+            "http://alice:1\\x@h",
+            "http://token/x@h",
+        ] {
+            XCTAssertNil(try XCTUnwrap(URL(string: address)).displayHost, address)
+        }
+    }
+
+    /// An "@" before the host, or an encoded one, is part of the login: the host still shows.
+    func testDisplayHostShowsTheHostAfterAnAtSignInTheLogin() throws {
+        XCTAssertEqual(try XCTUnwrap(URL(string: "http://user@pass@host/x")).displayHost, "host")
+        XCTAssertEqual(try XCTUnwrap(URL(string: "http://alice:p%40ss@host")).displayHost, "host")
+    }
 }
