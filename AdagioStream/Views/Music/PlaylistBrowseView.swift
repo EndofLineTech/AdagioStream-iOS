@@ -13,7 +13,7 @@
 //
 //   PlaylistDetailView:
 //     • Toolbar "Rename" → rename alert
-//     • Edit mode → swipe-to-delete on track rows → removeTracksFromPlaylist (by index)
+//     • Edit mode → swipe-to-delete on track rows → removeTracksFromPlaylist (row + song ID)
 //     • Track context menu → "Add to Playlist" → NavidromeAddToPlaylistSheet
 //
 // Track playback: tapping a row calls
@@ -218,7 +218,7 @@ struct PlaylistDetailView: View {
             }
             .task {
                 if viewModel.selectedPlaylist?.id != playlist.id {
-                    viewModel.resetPlaylistDetail()
+                    viewModel.resetPlaylistDetail(opening: playlist.id)
                     await viewModel.loadPlaylist(id: playlist.id)
                 }
             }
@@ -240,7 +240,7 @@ struct PlaylistDetailView: View {
             .alert(
                 "Error",
                 isPresented: Binding(
-                    get: { viewModel.playlistEditError != nil },
+                    get: { viewModel.playlistEditError != nil && trackForAddToPlaylist == nil },
                     set: { if !$0 { viewModel.clearPlaylistEditError() } }
                 )
             ) {
@@ -345,7 +345,9 @@ struct PlaylistDetailView: View {
             // Track rows
             Section {
                 let tracks = viewModel.playlistTracks
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                // Position as the row ID: a playlist can hold the same song
+                // twice, and a swipe must carry its own row's index.
+                ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                     TrackRowView(
                         track: track,
                         leading: .position(index + 1),
@@ -365,7 +367,8 @@ struct PlaylistDetailView: View {
                                 Task {
                                     await viewModel.removeTracksFromPlaylist(
                                         playlistId: playlist.id,
-                                        indexes: [index]
+                                        index: index,
+                                        songId: track.id
                                     )
                                 }
                             } label: {

@@ -59,7 +59,9 @@ public struct NavidromeAPI {
         /// The constructed request URL was invalid.
         case invalidURL
         /// Cannot reach the server (DNS / connection refused / no network).
-        case unreachable(Error)
+        /// Keeps no underlying error: a URLError holds the request URL, and
+        /// a GET's URL carries the login.
+        case unreachable
         /// The request exceeded the timeout threshold.
         case timedOut
         /// HTTP response was non-2xx.
@@ -78,8 +80,10 @@ public struct NavidromeAPI {
             switch self {
             case .invalidURL:
                 return "Invalid server URL."
-            case .unreachable(let e):
-                return "Cannot reach the server: \(e.localizedDescription)"
+            case .unreachable:
+                // Fixed text: Apple's own error text can name the host
+                // (e.g. an untrusted certificate). beads_mobilemusic-ood1
+                return "Cannot reach the server. Check your network and server address."
             case .timedOut:
                 return "The request timed out. Check your server address and network."
             case .serverError(let code):
@@ -389,10 +393,7 @@ public struct NavidromeAPI {
         for id in songIds {
             items.append(URLQueryItem(name: "songId", value: id))
         }
-        guard let url = buildURLMulti(endpoint: "createPlaylist", items: items) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await sendPlaylistChange(endpoint: "createPlaylist", items: items)
         return try decodeWriteResponse(data: data, payloadType: CreatePlaylistPayload.self)?.playlist
     }
 
@@ -422,10 +423,7 @@ public struct NavidromeAPI {
         for id    in songIdsToAdd        { items.append(URLQueryItem(name: "songIdToAdd",        value: id)) }
         for index in songIndexesToRemove { items.append(URLQueryItem(name: "songIndexToRemove",  value: String(index))) }
 
-        guard let url = buildURLMulti(endpoint: "updatePlaylist", items: items) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await sendPlaylistChange(endpoint: "updatePlaylist", items: items)
         // updatePlaylist always returns status-only — no payload expected.
         try decodeWriteOK(data: data)
     }
@@ -436,10 +434,7 @@ public struct NavidromeAPI {
     ///
     /// Returns on a status-ok response.  Throws a mapped `APIError` on failure.
     public func deletePlaylist(id: String) async throws {
-        guard let url = buildURL(endpoint: "deletePlaylist", params: ["id": id]) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await sendPlaylistChange(endpoint: "deletePlaylist", items: [URLQueryItem(name: "id", value: id)])
         try decodeWriteOK(data: data)
     }
 
@@ -537,33 +532,71 @@ public struct NavidromeAPI {
         return components?.url
     }
 
+    /// A playlist change as a form-encoded POST, login included, with nothing
+    /// in the URL. URLSession may resend a GET by itself when a reused
+    /// connection drops before the answer; a resent remove-by-index would
+    /// remove the next song (beads_mobilemusic-aihb). Navidrome reads form
+    /// POST bodies; some other Subsonic servers don't (see `sendPlaylistChange`).
+    private func buildWriteRequest(endpoint: String, items: [URLQueryItem]) -> URLRequest? {
+        var components = URLComponents(url: host, resolvingAgainstBaseURL: false)
+        components?.path = "/rest/\(endpoint).view"
+        guard let url = components?.url else { return nil }
+        // Unreserved characters only, so `+`, `&` and `=` in a name survive.
+        let unreserved = CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        func encode(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
+        let fields = SubsonicAuth(username: username, password: password).queryItems() + items
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(fields.map { "\(encode($0.name))=\(encode($0.value ?? ""))" }
+            .joined(separator: "&").utf8)
+        return request
+    }
+
+    /// Sends a playlist change as a form POST, never retried. Some Subsonic
+    /// servers other than Navidrome read only the URL: they answer a POST
+    /// with error 10 (required parameter missing) and change nothing, so the
+    /// change is then sent once as a GET, the only form those servers read.
+    private func sendPlaylistChange(endpoint: String, items: [URLQueryItem]) async throws -> Data {
+        guard let post = buildWriteRequest(endpoint: endpoint, items: items),
+              let getURL = buildURLMulti(endpoint: endpoint, items: items) else {
+            throw APIError.invalidURL
+        }
+        let data = try await fetchRawData(for: post, attempt: 1, retryOnServerError: false)
+        let error = (try? JSONDecoder().decode(SubsonicStatusEnvelope.self, from: data))?.error
+        guard error?.code == 10 else { return data }
+        return try await fetchRawData(for: URLRequest(url: getURL), attempt: 1, retryOnServerError: false)
+    }
+
+    private func fetchRawData(from url: URL, attempt: Int) async throws -> Data {
+        try await fetchRawData(for: URLRequest(url: url), attempt: attempt)
+    }
+
     /// Performs the HTTP request, handles retries on 5xx, and maps network
     /// errors to typed `APIError` cases.  Returns raw `Data` on success.
-    private func fetchRawData(from url: URL, attempt: Int) async throws -> Data {
+    ///
+    /// `retryOnServerError: false` for requests that change the playlist: a 5xx
+    /// can come after the server already made the change, and a retried
+    /// remove-by-index would remove the next song (beads_mobilemusic-aihb).
+    private func fetchRawData(for request: URLRequest, attempt: Int, retryOnServerError: Bool = true) async throws -> Data {
         let data: Data
         let response: URLResponse
 
         do {
-            (data, response) = try await session.data(from: url)
-        } catch let urlError as URLError {
-            switch urlError.code {
-            case .timedOut:
-                throw APIError.timedOut
-            case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet,
-                 .networkConnectionLost, .dnsLookupFailed:
-                throw APIError.unreachable(urlError)
-            default:
-                throw APIError.unreachable(urlError)
-            }
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw APIError.timedOut
         } catch {
-            throw APIError.unreachable(error)
+            throw APIError.unreachable
         }
 
         if let http = response as? HTTPURLResponse,
            !(200...299).contains(http.statusCode) {
-            if RetryOnServerError.shouldRetry(attempt: attempt, statusCode: http.statusCode) {
+            if retryOnServerError,
+               RetryOnServerError.shouldRetry(attempt: attempt, statusCode: http.statusCode) {
                 await RetryOnServerError.wait(retryDelay)
-                return try await fetchRawData(from: url, attempt: 2)
+                return try await fetchRawData(for: request, attempt: 2)
             }
             throw APIError.serverError(statusCode: http.statusCode)
         }

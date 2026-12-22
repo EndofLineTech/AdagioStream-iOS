@@ -64,8 +64,21 @@ final class MockURLProtocolHandler: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        // URLSession hands a POST body over as a stream; keep it as Data so
+        // tests can read what was sent.
+        var captured = request
+        if captured.httpBody == nil, let stream = request.httpBodyStream {
+            var body = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            stream.open()
+            while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 {
+                body.append(buffer, count: n)
+            }
+            stream.close()
+            captured.httpBody = body
+        }
         MockURLProtocolHandler.lock.lock()
-        MockURLProtocolHandler.capturedRequests.append(request)
+        MockURLProtocolHandler.capturedRequests.append(captured)
 
         if let error = MockURLProtocolHandler.stubbedError {
             MockURLProtocolHandler.lock.unlock()
