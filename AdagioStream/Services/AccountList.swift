@@ -9,8 +9,11 @@ import Foundation
 /// - An account in `base` but no longer stored was deleted elsewhere: it stays deleted, unless
 ///   it was changed here, which is refused with `deletedElsewhere`.
 /// - An account in `base` but not in the local list was deleted here: removed.
-/// - An account changed here replaces the stored one; its fields this version doesn't know
-///   stay. One not changed here keeps the stored version, with any edit made elsewhere.
+/// - Of an account changed here, the top-level fields that differ from `base` replace the
+///   stored ones; its other fields keep the stored values, with any edit made elsewhere.
+/// - Nothing stored although something was read before: the Keychain may have dropped the item, which
+///   can't be told from a Delete All on another device. Then `base` and `unknown` count as
+///   stored, so this device keeps its accounts, with its own changes.
 /// Nothing new is stored, so older builds read the list as before.
 enum AccountList {
     enum SaveError: Error, Equatable {
@@ -41,11 +44,12 @@ enum AccountList {
     }
 
     /// Reads what is stored, merges `local` into it and writes the result, which it returns.
+    /// `unknown` are the entries this version couldn't decode at the last read or save.
     /// Throws a `SaveError`, and writes nothing, when the stored list can't be read or the
     /// merge is refused; a failed `write` throws its own error.
     @MainActor
     static func save(
-        _ local: [Provider], base: [Provider],
+        _ local: [Provider], base: [Provider], unknown: [Any],
         read: @MainActor () async throws -> Data?, write: @MainActor (Data) throws -> Void
     ) async throws -> (known: [Provider], unknown: [Any]) {
         // ponytail: no lock between the read and the write. The Keychain read doesn't suspend,
@@ -56,6 +60,8 @@ enum AccountList {
         if let current {
             guard let list = try? JSONSerialization.jsonObject(with: current) as? [Any] else { throw SaveError.notAList }
             stored = list
+        } else {
+            stored = try base.map(encoded) + unknown
         }
         let data = try JSONSerialization.data(withJSONObject: merge(local, base: base, stored: stored))
         try write(data)
@@ -76,7 +82,7 @@ enum AccountList {
             }
             seen.insert(id)
             if let account = mine[id] {
-                merged.append(account == before[id] ? entry : fields.merging(try encoded(account)) { $1 })
+                merged.append(account == before[id] ? entry : fields.merging(try changes(account, from: before[id])) { $1 })
             } else if before[id] == nil {
                 merged.append(entry)
             }
@@ -89,6 +95,14 @@ enum AccountList {
             if account != old { throw SaveError.deletedElsewhere }
         }
         return merged
+    }
+
+    /// The top-level fields of `account` that differ from `old`; all of them without `old`.
+    private static func changes(_ account: Provider, from old: Provider?) throws -> [String: Any] {
+        let fields = try encoded(account)
+        guard let old else { return fields }
+        let before = try encoded(old)
+        return fields.filter { key, value in (value as? NSObject) != (before[key] as? NSObject) }
     }
 
     private static func encoded(_ account: Provider) throws -> [String: Any] {

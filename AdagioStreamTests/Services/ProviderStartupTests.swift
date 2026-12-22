@@ -211,6 +211,37 @@ final class ProviderStartupTests: XCTestCase {
         XCTAssertEqual(manager.providers.map(\.name), ["Y"])
     }
 
+    func testAnUpdateOfAnAccountDeletedOnAnotherDeviceIsRefused() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        store.data = try JSONEncoder().encode([y])
+        var renamed = x
+        renamed.name = "X2"
+        let saved = await manager.updateProvider(renamed)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(manager.error, "This account was deleted, so nothing was changed.")
+        XCTAssertEqual(store.names, ["Y"])
+        XCTAssertEqual(manager.providers.map(\.name), ["Y"])
+    }
+
+    /// A failed write changes neither the list nor what the next save merges from.
+    func testAFailedWriteLeavesTheNextSaveCorrect() async throws {
+        let a = account("A"), b = account("B")
+        store.data = try JSONEncoder().encode([a, b])
+        let manager = await loadedManager(store)
+        store.isWritable = false
+        await manager.deleteProvider(a)
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
+
+        store.isWritable = true
+        store.data = try JSONEncoder().encode([a, b, account("C")])
+        await manager.deleteProvider(b)
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(store.names, ["A", "C"])
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "C"])
+    }
+
     func testASaveIsAbortedWhenTheAccountsCannotBeReadRightThen() async throws {
         store.data = try encoded(["A"])
         let manager = await loadedManager(store)

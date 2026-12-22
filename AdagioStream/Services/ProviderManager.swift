@@ -685,6 +685,7 @@ public final class ProviderManager: ObservableObject {
             try await storeProviders(changed)
             return true
         } catch let refused as AccountList.SaveError {
+            DebugLogger.shared.log("saveProviders: refused — \(refused)", category: .providers)
             switch refused {
             case .deletedElsewhere:
                 await loadProviders()
@@ -701,7 +702,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func storeProviders(_ changed: [Provider]) async throws {
-        let saved = try await AccountList.save(changed, base: savedProviders, read: store.read, write: store.save)
+        let saved = try await AccountList.save(changed, base: savedProviders, unknown: undecodableProviders, read: store.read, write: store.save)
         providers = saved.known
         undecodableProviders = saved.unknown
         savedProviders = saved.known

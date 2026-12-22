@@ -26,7 +26,7 @@ final class AccountListMergeTests: XCTestCase {
     @discardableResult
     private func save(_ local: [Provider], on device: inout Device) async throws -> [Provider] {
         let saved = try await AccountList.save(
-            local, base: device.base,
+            local, base: device.base, unknown: [],
             read: { self.stored }, write: { self.stored = $0; self.writes += 1 }
         )
         device.base = saved.known
@@ -132,12 +132,32 @@ final class AccountListMergeTests: XCTestCase {
         try await save(a.base + [account("Y")], on: &a)
         XCTAssertEqual(storedNames, ["Named on B", "Y"])
 
-        // A changes X now, after reading B's edit: A's edit wins.
+        // C still has X as it was before B's edit (a stale base) and renames it: the field
+        // C changed, the name, is C's.
         var c = Device(base: [x])
         var onC = x
         onC.name = "Named on C"
         try await save([onC], on: &c)
         XCTAssertEqual(storedNames, ["Named on C", "Y"])
+    }
+
+    /// Review of PR #65: a stale device that only toggles an account must not write back
+    /// its old login over the one changed elsewhere.
+    func testOnlyTheFieldsChangedHereAreSaved() async throws {
+        let x = account("X")
+        try put([x])
+        var a = try launch()
+        var b = try launch()
+        var newLogin = x
+        newLogin.type = .xtreamCodes(host: URL(string: "https://x.example")!, username: "demo-user", password: "demo-pass-2")
+        try await save([newLogin], on: &a)
+
+        var off = x
+        off.isEnabled = false
+        try await save([off], on: &b)
+        let saved = try XCTUnwrap(stored.flatMap(AccountList.decode)?.known.first)
+        XCTAssertEqual(saved.type, newLogin.type, "B's stale login came back")
+        XCTAssertFalse(saved.isEnabled)
     }
 
     func testEditsOfDifferentAccountsAreBothKept() async throws {
@@ -204,7 +224,7 @@ final class AccountListMergeTests: XCTestCase {
         let before = stored
         do {
             _ = try await AccountList.save(
-                device.base + [account("Y")], base: device.base,
+                device.base + [account("Y")], base: device.base, unknown: [],
                 read: { throw CocoaError(.fileReadNoPermission) },
                 write: { self.stored = $0; self.writes += 1 }
             )
@@ -226,6 +246,37 @@ final class AccountListMergeTests: XCTestCase {
             XCTAssertEqual(error as? AccountList.SaveError, .notAList)
         }
         XCTAssertEqual(writes, 0)
+    }
+
+    /// Review of PR #65: the Keychain may drop the item, and that can't be told from a
+    /// Delete All on another device. This device's accounts stay, with its own changes.
+    func testNothingStoredAfterAReadKeepsThisDevicesAccounts() async throws {
+        let a = account("A"), b = account("B"), n = account("N")
+        try put([a, b])
+        var device = try launch()
+        stored = nil
+        try await save([a, b, n], on: &device)
+        XCTAssertEqual(storedNames, ["A", "B", "N"])
+
+        stored = nil
+        try await save([b, n], on: &device)
+        XCTAssertEqual(storedNames, ["B", "N"], "a delete here still counts")
+    }
+
+    func testAFailedWriteChangesNothing() async throws {
+        try put([account("A")])
+        let device = try launch()
+        let before = stored
+        do {
+            _ = try await AccountList.save(
+                device.base + [account("N")], base: device.base, unknown: [],
+                read: { self.stored }, write: { _ in throw CocoaError(.fileWriteNoPermission) }
+            )
+            XCTFail("a failed write was reported as saved")
+        } catch {
+            XCTAssertNil(error as? AccountList.SaveError)
+        }
+        XCTAssertEqual(stored, before)
     }
 
     func testNothingStoredIsAnEmptyList() async throws {
