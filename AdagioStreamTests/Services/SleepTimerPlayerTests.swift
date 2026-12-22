@@ -62,7 +62,8 @@ final class SleepTimerPlayerTests: XCTestCase {
                 guard isAllowed else { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
             }
             if path.hasSuffix("/sync") {
-                return _ = connection.head(path.contains("expired") ? "404 Not Found" : "200 OK", ["Content-Length: 0"])
+                let status = path.contains("expired") ? "404 Not Found" : path.contains("failing") ? "503 Service Unavailable" : "200 OK"
+                return _ = connection.head(status, ["Content-Length: 0"])
             }
             if path.hasSuffix("/play") || path.contains("/play/") {
                 if path.contains("broken") { return _ = usleep(700_000) }
@@ -1788,21 +1789,196 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testASyncRemovesOlderQueuedPlaces() async throws {
         let queue = ABSProgressSyncQueue.shared
-        let hourAgo = Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)  // after any earlier test's Delete All
         for item in ["queued", "another"] {
-            await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: hourAgo))
+            await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: justNow), via: account)
         }
         try openBook([], at: 5, path: "/file", item: "queued")
         try await waitForSound()
         service.pause()
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        let place = await queue.pendingPosition(forBook: "queued")
-        let another = await queue.pendingPosition(forBook: "another")
+        let place = await queue.pendingPosition(forBook: "queued", via: account)
+        let another = await queue.pendingPosition(forBook: "another", via: account)
         XCTAssertNil(place)
         XCTAssertEqual(another, 1)
         for item in ["queued", "another"] {
-            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date())
+            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date(), via: account)
         }
+    }
+
+    // MARK: beads_mobilemusic-mla2: switching books
+
+    /// Book A's last place goes out (or waits in the queue) before its session is closed: the server
+    /// no longer knows the session, or fails with a 5xx (review of PR #58, point 2).
+    func testSwitchingBooksSendsTheLastPlaceFirst() async throws {
+        for sessionID in ["expired-a", "failing-a"] {
+            service.stopFromUser()
+            try await switchBooks(from: sessionID)
+        }
+    }
+
+    private func switchBooks(from sessionID: String) async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
+        // The server doesn't take the place, so it can only be queued.
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: sessionID, item: "first")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        let atSwitch = service.audiobookCurrentGlobalTime
+        service.playAudiobook(Audiobook(id: "second", libraryItemId: "second", libraryId: "L", title: "Second", updatedAt: 0), via: api)
+        try await wait { service.audiobookSession?.book.id == "second" }
+        try await wait(4, "for the close") { server.requests.contains { $0.path.hasSuffix("/session/\(sessionID)/close") } }
+        let paths = server.requests.map(\.path)
+        let sync = paths.lastIndex { $0.hasSuffix("/session/\(sessionID)/sync") }
+        let close = paths.firstIndex { $0.hasSuffix("/session/\(sessionID)/close") }
+        XCTAssertNotNil(sync, "the last place was sent")
+        XCTAssertLessThan(sync ?? .max, close ?? -1, "before the session was closed")
+        var queued: Double?
+        for _ in 0..<100 where queued == nil {
+            queued = await queue.pendingPosition(forBook: "first", via: account)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let place = try XCTUnwrap(queued, "the place the server didn't take waits in the queue, \(sessionID)")
+        XCTAssertGreaterThan(place, atSwitch - 0.5)
+        XCTAssertLessThan(place, atSwitch + 2)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
+    }
+
+    /// The server no longer knows the session of a paused book: it is opened again, and the place
+    /// the server didn't take waits in the queue (second review of PR #58, point 2).
+    func testAPlaceOfAnExpiredSessionIsQueued() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "lapsed"), before: Date(), via: account)
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: "expired-p", item: "lapsed")
+        try await waitForSound()
+        service.pause()
+        let paused = service.audiobookGlobalTime
+        try await wait(4, "for the new session") { service.audiobookSession?.sessionID == "fresh" }
+        var queued: Double?
+        for _ in 0..<100 where queued == nil {
+            queued = await queue.pendingPosition(forBook: "lapsed", via: account)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(try XCTUnwrap(queued, "the place waits in the queue"), paused, accuracy: 0.01)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "lapsed"), before: Date(), via: account)
+    }
+
+    /// Picking the book that is playing again: /play answers with the server's place, which is
+    /// older than the one heard here (second review of PR #58, point 14).
+    func testPickingThePlayingBookAgainGoesOnFromHere() async throws {
+        try openBook([], files: 3, at: 6, path: "/file", item: "again")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        let picked = service.audiobookCurrentGlobalTime
+        service.playAudiobook(Audiobook(id: "again", libraryItemId: "again", libraryId: "L", title: "Book", updatedAt: 0), via: api)
+        try await wait { service.audiobookSession?.sessionID == "fresh" }
+        XCTAssertGreaterThan(service.audiobookGlobalTime, picked - 0.5, "the server says 0")
+    }
+
+    // MARK: beads_mobilemusic-ri7v: a call or Siri during a book
+
+    func testACallPausesABookAndSavesItsPlace() async throws {
+        try await playBook([], at: 2)
+        try await post(.began)
+        XCTAssertFalse(service.isActiveSession, "paused")
+        let place = service.audiobookGlobalTime
+        XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, place, accuracy: 0.01, "saved")
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01, "the place doesn't move on")
+
+        try await post(.ended)  // iOS says not to go on
+        try await assertSilent(for: 1)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+
+        try await post(.began)  // paused already: the end of this one doesn't start it
+        try await post(.ended, shouldResume: true)
+        try await assertSilent(for: 1)
+
+        service.resume()
+        try await waitForSound()
+        try await post(.began)
+        let second = service.audiobookGlobalTime
+        try await post(.began)  // a call from Siri posts several
+        try await assertSilent(for: 1)
+        try await post(.ended, shouldResume: true)
+        try await waitForSound()
+        try await waitForPlace(from: second, accuracy: 1.5)
+    }
+
+    /// Siri ends but the call it started goes on: the book waits for the call's end (point 4).
+    func testABookWaitsForTheCallSiriStarted() async throws {
+        try await playBook([], at: 2)
+        try await post(.began)  // Siri
+        let place = service.audiobookGlobalTime
+        service.sessionAvailableOverride = false  // the call has the session
+        try await post(.ended, shouldResume: true)
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+        service.sessionAvailableOverride = nil
+        try await post(.ended, shouldResume: true)  // the call
+        try await waitForSound()
+        try await waitForPlace(from: place, accuracy: 1.5)
+    }
+
+    func testACallDuringTheSleepTimerKeepsItsTime() async throws {
+        try await playBook([], at: 2)
+        countDown(3)
+        try await waitForSound()
+        try await post(.began)
+        service.sleepTimer.tick()
+        let left = remaining
+        XCTAssertGreaterThan(left, 0)
+        try await assertSilent(for: 4)
+        XCTAssertEqual(remaining, left, accuracy: 0.001, "the call is not slept through")
+        try await post(.ended, shouldResume: true)
+        try await waitForSound()
+        try await waitForFire()
+    }
+
+    /// The call lasts longer than what is left of the chapter.
+    func testACallOverTheEndOfAChapter() async throws {
+        try await playBook([5, length], at: 1)
+        service.sleepTimer.choose(.endOfChapter(end: 5))
+        try await post(.began)
+        let place = service.audiobookGlobalTime
+        XCTAssertLessThan(place, 5)
+        try await assertSilent(for: 4.5)
+        XCTAssertEqual(timer, .endOfChapter(end: 5), "the chapter isn't over")
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01)
+        try await post(.ended, shouldResume: true)
+        try await waitForFire()
+        XCTAssertEqual(service.audiobookGlobalTime, 5)
+    }
+
+    // MARK: beads_mobilemusic-sn6g: a song is moved to its place a second after it starts
+
+    func testAPauseBeforeTheSongIsAtItsPlaceKeepsThePlace() async throws {
+        try await playTracks()
+        service.seek(to: 6)
+        try await waitForSound()
+        service.pause()
+        let place = service.trackElapsed
+        XCTAssertGreaterThanOrEqual(place, 6)
+        service.resume()  // starts at 0, and is moved there a second later
+        try await Task.sleep(nanoseconds: 300_000_000)
+        service.pause()
+        XCTAssertEqual(service.trackElapsed, place, accuracy: 0.3)
+        speaker.clear()
+        service.resume()
+        try await wait { service.isPlaying && service.trackElapsed > place + 0.3 }
+        XCTAssertLessThan(service.trackElapsed, place + speaker.seconds + 2)
+
+        service.pause()
+        let again = service.trackElapsed
+        service.resume()
+        countDown(0.2)
+        try await waitForFire()
+        XCTAssertEqual(service.trackElapsed, again, accuracy: 0.5, "the timer fired before the move")
     }
 
     func testAFinishedDownloadStartsOver() async throws {

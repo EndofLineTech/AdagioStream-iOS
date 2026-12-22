@@ -566,9 +566,9 @@ final class ABSProgressSyncQueueTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let queue = ABSProgressSyncQueue(fileURL: tmp)
-        await queue.enqueue(makeUpdate("b1", currentTime: 30, lastUpdate: 1))
-        await queue.enqueue(makeUpdate("b1", currentTime: 90, lastUpdate: 2))  // supersedes
-        await queue.enqueue(makeUpdate("b2", currentTime: 5, lastUpdate: 1))
+        await queue.enqueue(makeUpdate("b1", currentTime: 30, lastUpdate: 1), via: .queueTest())
+        await queue.enqueue(makeUpdate("b1", currentTime: 90, lastUpdate: 2), via: .queueTest())  // supersedes
+        await queue.enqueue(makeUpdate("b2", currentTime: 5, lastUpdate: 1), via: .queueTest())
 
         let reloaded = ABSProgressSyncQueue(fileURL: tmp)
         let snapshot = await reloaded.snapshot()
@@ -584,10 +584,10 @@ final class ABSProgressSyncQueueTests: XCTestCase {
             .appendingPathComponent("abs-queue-pos-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let queue = ABSProgressSyncQueue(fileURL: tmp)
-        await queue.enqueue(makeUpdate("b1", currentTime: 815, lastUpdate: 1))
-        let pos = await queue.pendingPosition(forBook: "b1")
+        await queue.enqueue(makeUpdate("b1", currentTime: 815, lastUpdate: 1), via: .queueTest())
+        let pos = await queue.pendingPosition(forBook: "b1", via: .queueTest())
         XCTAssertEqual(pos, 815)
-        let none = await queue.pendingPosition(forBook: "b2")
+        let none = await queue.pendingPosition(forBook: "b2", via: .queueTest())
         XCTAssertNil(none, "no pending entry → nil")
     }
 
@@ -601,14 +601,14 @@ final class ABSProgressSyncQueueTests: XCTestCase {
             .appendingPathComponent("abs-queue-ep-pos-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let queue = ABSProgressSyncQueue(fileURL: tmp)
-        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-1", episodeId: "ep-1", currentTime: 400, duration: 1800))
-        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-1", episodeId: "ep-2", currentTime: 900, duration: 1800))
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-1", episodeId: "ep-1", currentTime: 400, duration: 1800), via: .queueTest())
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-1", episodeId: "ep-2", currentTime: 900, duration: 1800), via: .queueTest())
 
-        let ep1 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-1")
+        let ep1 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-1", via: .queueTest())
         XCTAssertEqual(ep1, 400, "must resume the queried episode, not whichever one is queued")
-        let ep2 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-2")
+        let ep2 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-2", via: .queueTest())
         XCTAssertEqual(ep2, 900)
-        let ep3 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-3")
+        let ep3 = await queue.pendingPosition(forBook: "show-1", episodeId: "ep-3", via: .queueTest())
         XCTAssertNil(ep3, "a third episode of the same show has no queued progress")
     }
 

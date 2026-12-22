@@ -69,6 +69,22 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- With two Audiobookshelf accounts, a place saved offline now goes only to the account
+  and server it was played with, also for a single sign-on account with no user name,
+  and for two servers on one machine (another port or path). The same user's account
+  added again takes it only once the old account is gone.
+- A place saved by an older version goes only to a server that has the book, and waits
+  while two accounts are on the same server.
+- A place that couldn't be sent is never sent after a newer one the server already has,
+  also after a restart, and a place from before Delete All My Data no longer comes back.
+- Playing another audiobook or episode first saves where the last one stopped, or keeps
+  it to send later (also when the server has an error, or no longer knows the session),
+  before its session is closed. Choosing the book that is playing goes on from where it is.
+- A phone call or Siri now pauses an audiobook or podcast and saves its place. It goes on
+  after the call only when iOS says it may, so the sleep timer and the end of a chapter
+  wait too. When Siri starts a call, the book waits for the end of the call.
+- A song that is paused, or stopped by the sleep timer, in the first second after it
+  goes on keeps its place instead of starting over.
 - Logins no longer reach the debug log, a shared log or an error message. The log
   names only a server's address and port; a shared log is cleaned again first, so
   lines from older versions are covered too.

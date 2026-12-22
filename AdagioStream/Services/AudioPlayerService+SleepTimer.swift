@@ -75,7 +75,8 @@ extension AudioPlayerService {
             if case .endOfChapter(let end) = fired, position < end + 5 { place = end }
             holdForSleep(at: place, end: session.currentFile.endOffset)
         } else if case .library = playbackSource {
-            let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
+            // A track that is still to be moved to its place has it in the hold (beads_mobilemusic-sn6g).
+            let elapsed = sleepHoldPosition ?? NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
             holdForSleep(at: isAtEndOfItem ? trackDuration ?? elapsed : elapsed, end: trackDuration)
         }
         pause(bufferingRadio: false)
