@@ -155,6 +155,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
     /// Progress on its way to the offline queue. Delete All My Data waits for it.
     internal var progressEnqueue: Task<Void, Never>?
+    /// An audiobook's places on their way to the server, one at a time (beads_mobilemusic-x28s).
+    internal let placeSends = PlaceSends()
 
     /// Pending initial per-file seek (f0d). VLCKit ignores a seek issued before
     /// the media is opened, and has no "ready to seek" callback, so the seek is

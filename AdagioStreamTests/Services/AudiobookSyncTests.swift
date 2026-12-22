@@ -351,6 +351,43 @@ final class ABSPlaceOwnerTests: XCTestCase {
         }
     }
 
+    /// Both accounts removed and the server added again: a new account ID, but the same server,
+    /// whose newer place the old one must still not set back (beads_mobilemusic-c2s7, Android a7to).
+    func testAnOldPlaceASyncPassedOverStaysBackWhenTheServerIsAddedAgain() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let legacy = #"[{"libraryItemId":"old","currentTime":1,"duration":1000,"progress":0.001,"isFinished":false,"lastUpdate":1}]"#
+        try Data(legacy.utf8).write(to: file)
+        let queue = queue([ann, bob])
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "old"), before: Date(timeIntervalSince1970: 1), via: ann)
+
+        let again = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "ann-added-again")
+        have([again])
+        for running in [queue, ABSProgressSyncQueue(fileURL: file, accounts: { [accounts] in accounts.value })] {
+            let resumed = await running.pendingPosition(forBook: "old", via: again)
+            XCTAssertNil(resumed)
+            await running.flush(via: again)
+            XCTAssertEqual(sent.value, [:])
+        }
+    }
+
+    /// A mark by account ID, as build 289 wrote, becomes the server's while that account is there.
+    func testAMarkByAccountIDBecomesTheServers() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let marked = #"[{"libraryItemId":"old","currentTime":1,"duration":1000,"progress":0.001,"isFinished":false,"lastUpdate":1,"notFor":["\#(ann.auth.providerID)"]}]"#
+        try Data(marked.utf8).write(to: file)
+        let queue = queue([ann])
+        let annResumes = await queue.pendingPosition(forBook: "old", via: ann)
+        XCTAssertNil(annResumes)
+
+        let again = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "ann-added-again")
+        have([again])
+        let resumed = await queue.pendingPosition(forBook: "old", via: again)
+        XCTAssertNil(resumed)
+        await queue.flush(via: again)
+        XCTAssertEqual(sent.value, [:])
+    }
+
     /// Two flushes of one account at once send its places once: between them the server may take
     /// a newer place, which the second one would set back (second review point 4).
     func testTwoFlushesAtOnceSendOnce() async {
@@ -465,5 +502,61 @@ extension AudiobookshelfAPI {
             loadTokens: { _ in .init(accessToken: token, refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
         )
         return AudiobookshelfAPI(host: url, auth: auth)
+    }
+}
+
+// MARK: - beads_mobilemusic-x28s: an item's places go out one at a time, the newest only
+
+@MainActor
+final class PlaceSendsTests: XCTestCase {
+    private var log: [String] = []
+    private var isOpen = false
+
+    private func held(_ name: String) async {
+        log.append(name)
+        while !isOpen { try? await Task.sleep(nanoseconds: 1_000_000) }
+        log.append("\(name) done")
+    }
+
+    private func waitFor(_ entry: String) async {
+        for _ in 0..<500 where !log.contains(entry) { try? await Task.sleep(nanoseconds: 2_000_000) }
+    }
+
+    func testAnItemsPlacesGoOutOneAtATimeTheNewestOnly() async {
+        let sends = PlaceSends()
+        sends.run("b") { _ in await self.held("1") }
+        await waitFor("1")  // on its way
+        sends.run("b") { _ in self.log.append("2") }
+        let third = sends.run("b") { _ in self.log.append("3") }
+        await sends.run("c") { _ in self.log.append("c") }.value
+        XCTAssertEqual(log, ["1", "c"], "another item doesn't wait")
+        isOpen = true
+        await third.value
+        XCTAssertEqual(log.filter { $0 != "c" }, ["1", "1 done", "3"], "2 is passed over")
+    }
+
+    func testTheLastPlaceGoesAtOnceAndAgainAfterAnOlderOne() async {
+        let sends = PlaceSends()
+        sends.run("b") { _ in await self.held("1") }
+        await waitFor("1")  // on its way
+        await sends.run("b", wait: false, again: { self.log.append("again") }) { outOfTurn in
+            self.log.append(outOfTurn ? "last, out of turn" : "last")
+        }.value
+        XCTAssertEqual(log, ["1", "last, out of turn"])
+        isOpen = true
+        await waitFor("again")
+        XCTAssertEqual(log, ["1", "last, out of turn", "1 done", "again"])
+    }
+
+    func testTheLastPlaceTakesAFreeTurn() async {
+        let sends = PlaceSends()
+        sends.run("b", wait: false, again: { self.log.append("again") }) { outOfTurn in
+            await self.held(outOfTurn ? "last, out of turn" : "last")
+        }
+        let next = sends.run("b") { _ in self.log.append("next") }
+        await waitFor("last")
+        isOpen = true
+        await next.value
+        XCTAssertEqual(log, ["last", "last done", "next"], "sent even though a newer one was read, and that waits for it")
     }
 }

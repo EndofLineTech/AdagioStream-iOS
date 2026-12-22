@@ -18,7 +18,8 @@
 // The server takes whatever place it is sent. So the queue remembers the newest place
 // each account's server took (`sent`) and never queues or sends an older one after it.
 // An old place without an owner that is older than that is marked in the file as not
-// that account's (`notFor`), so it can't set it back later, also after a restart.
+// that server's (`notFor`), so it can't set it back later, also after a restart or once the
+// account is removed and added again.
 
 import Foundation
 
@@ -165,8 +166,8 @@ public actor ABSProgressSyncQueue {
     }
 
     /// Drops the places a server has newer ones for, and marks an old place without an owner as
-    /// not for each account whose server has a newer one (Android's `notFor`): if it ever turns
-    /// out it could only be theirs, it must not set them back.
+    /// not for each server that has a newer one (Android's `notFor`): if it ever turns out it
+    /// could only be theirs, it must not set them back.
     private func settle(_ accounts: [ABSAccount]) {
         loadIfNeeded()
         let before = pending
@@ -174,9 +175,12 @@ public actor ABSProgressSyncQueue {
             guard !isOutdated(update, accounts) else { return nil }
             guard update.account == nil else { return update }
             var marked = update
+            // Marks by account ID, as build 289 wrote them, become the server's while the account is there.
+            marked.notFor = update.notFor?.map { id in accounts.first { $0.id == id }?.mark(for: update.libraryItemId) ?? id }
             for place in sent.values where place.libraryItemId == update.libraryItemId && place.episodeId == update.episodeId
-                && update.lastUpdate < place.limit && !(marked.notFor ?? []).contains(place.owner.account) {
-                marked.notFor = (marked.notFor ?? []) + [place.owner.account]
+                && update.lastUpdate < place.limit {
+                let mark = place.owner.mark(for: update.libraryItemId)
+                if !(marked.notFor ?? []).contains(mark) { marked.notFor = (marked.notFor ?? []) + [mark] }
             }
             return marked
         }
@@ -188,7 +192,7 @@ public actor ABSProgressSyncQueue {
     ///  - the same user's, known by the user ID, when the account it was played with is gone (added
     ///    again, or a new phone). Not by name: another server with the same key may have that name;
     ///  - one from a version before 287, which names neither, while no other account is on the same
-    ///    host, which may be the same server, and that account's server had no newer one (`notFor`).
+    ///    host, which may be the same server, and that server had no newer one (`notFor`).
     ///    ponytail: compares host names, so two people on one server under two names aren't told apart.
     static func isFor(_ update: ABSProgressUpdate, _ owner: ABSPlaceOwner, accounts: [ABSAccount]) -> Bool {
         let users = owner.keys(for: update.libraryItemId)
@@ -197,7 +201,9 @@ public actor ABSProgressSyncQueue {
         if let account = update.account {
             return update.owner != nil && update.owner == owner.idKey(for: update.libraryItemId) && !accounts.contains { $0.id == account }
         }
-        return !(update.notFor ?? []).contains(owner.account) && !accounts.contains { $0.id != mine.id && $0.host == mine.host }
+        let marks = update.notFor ?? []
+        return !marks.contains(owner.account) && !marks.contains(owner.mark(for: update.libraryItemId))
+            && !accounts.contains { $0.id != mine.id && $0.host == mine.host }
     }
 
     public var isEmpty: Bool { snapshot().isEmpty }
@@ -295,9 +301,14 @@ struct ABSAccount: Sendable {
     let id: String
     /// Only the host name: a wider match only keeps old places waiting (Android's `host()`).
     let host: String
+    /// Host, port and path, see `ABSPlaceOwner.server`.
+    let server: String
 
     init(id: String, host: URL) {
         self.id = id
         self.host = host.host?.lowercased() ?? ""
+        server = ABSPlaceOwner.server(host)
     }
+
+    func mark(for item: String) -> String { ABSPlaceOwner(account: id, server: server, users: []).mark(for: item) }
 }

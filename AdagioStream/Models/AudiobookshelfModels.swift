@@ -413,8 +413,8 @@ public struct ABSProgressUpdate: Codable, Equatable {
     /// to the server (beads_mobilemusic-jl5g).
     var owner: String?
     var account: String?
-    /// Only on one without an owner: the accounts whose server had a newer place, so it is never
-    /// theirs (Android's `notFor`). Never sent either.
+    /// Only on one without an owner: the servers that had a newer place, see `ABSPlaceOwner.mark`,
+    /// so it is never theirs (Android's `notFor`). Account IDs from build 289. Never sent either.
     var notFor: [String]?
 
     public init(libraryItemId: String, episodeId: String? = nil, currentTime: Double, duration: Double, isFinished: Bool = false, lastUpdate: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
