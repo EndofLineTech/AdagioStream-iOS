@@ -11,7 +11,7 @@ final class UnreadableFilesTests: XCTestCase {
     private let persistence = PersistenceService.shared
     private let settingsFile = "unreadable-files-tests-settings.json"
     private var files: [String] {
-        [Keys.customPlaylists, Keys.savedSongs, Keys.favorites, Keys.favoriteGroups, Keys.enabledGroups, settingsFile]
+        [Keys.customPlaylists, Keys.savedSongs, Keys.favorites, Keys.favoriteGroups, Keys.enabledGroups, Keys.channelIDs, settingsFile]
     }
 
     override func setUp() async throws { await clear() }
@@ -20,6 +20,8 @@ final class UnreadableFilesTests: XCTestCase {
     private func clear() async {
         for file in files { await persistence.delete(file) }
         await persistence.deleteSetAsideFiles()
+        // A channel ID record left by another test would give the account here scoped IDs.
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
     }
 
     private let locked = "can't be read right now. Unlock the device and try again."

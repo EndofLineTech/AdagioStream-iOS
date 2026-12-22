@@ -45,6 +45,14 @@ public struct Provider: Codable, Identifiable, Equatable {
 }
 
 public extension Provider.ProviderType {
+    /// M3U and Xtream accounts; the others have no live channels.
+    internal var hasChannels: Bool {
+        switch self {
+        case .m3u, .xtreamCodes: return true
+        case .subsonic, .audiobookshelf: return false
+        }
+    }
+
     /// An Audiobookshelf provider authenticated via OpenID/SSO rather than a
     /// password. Represented as an ABS case with an empty username+password —
     /// the access/refresh tokens live in the Keychain (seeded by the OIDC flow),
