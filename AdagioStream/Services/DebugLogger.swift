@@ -190,7 +190,7 @@ public final class DebugLogger: @unchecked Sendable {
     private func openHandleForAppending() -> FileHandle? {
         prepareLogFile()
         guard let handle = try? FileHandle(forWritingTo: logFileURL) else { return nil }
-        bytesWrittenSinceOpen = handle.seekToEndOfFile()
+        bytesWrittenSinceOpen = (try? handle.seekToEnd()) ?? 0
         return handle
     }
 
@@ -211,7 +211,7 @@ public final class DebugLogger: @unchecked Sendable {
         }
         // Written in place: the crash reporter may hold the file open.
         if let handle = try? FileHandle(forWritingTo: url) {
-            if handle.seekToEndOfFile() == 0 {
+            if (try? handle.seekToEnd()) == 0 {
                 let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
                 let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
                 try? handle.write(contentsOf: Data("=== AdagioStream Debug Log === v\(version) (build \(build))\n\n".utf8))

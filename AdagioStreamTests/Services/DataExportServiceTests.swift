@@ -17,14 +17,15 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertFalse(p.contains("sesame"))
     }
 
-    func testAnExportedAddressKeepsOnlyServerAndFileName() {
+    func testAnExportedAddressKeepsOnlyServerAndStreamNumber() {
         XCTAssertEqual(DataExportService.exportableAddress("https://cdn.example.com/lists/radio.m3u"),
-                       "https://cdn.example.com/***/radio.m3u")
+                       "https://cdn.example.com/***")
     }
 
-    /// beads_mobilemusic-1l6h: the server addresses, playlists and loved songs too.
+    /// beads_mobilemusic-1l6h: no password, token or login inside an address, in servers, playlists and loved songs.
+    /// An account's user name is still exported on its own (parity-59e); this test doesn't cover that.
     @MainActor
-    func testTheExportHoldsNoLogin() async throws {
+    func testTheExportHoldsNoPasswordOrTokenInAnAddress() async throws {
         let persistence = PersistenceService.shared
         let files = [Constants.StorageKeys.customPlaylists, Constants.StorageKeys.savedSongs]
         func clear() async { for file in files { await persistence.delete(file) } }
@@ -61,13 +62,13 @@ final class DataExportServiceTests: XCTestCase {
 
         for secret in ["erin", "pw5", "pw6", "tok999"] { XCTAssertFalse(json.contains(secret), secret) }
         XCTAssertEqual(data.providers.map(\.serverURL), Array(repeating: "http://***@server.example:8080", count: 3)
-            + ["http://list.example/get.php?***"])
+            + ["http://list.example/***?***"])
         // What a later import needs to find the channel again.
         let kept = data.customPlaylists[0].groups[0].entries
         XCTAssertEqual(kept[0].streamURL.absoluteString, "http://tv.example:8080/***/12.ts")
         XCTAssertEqual(kept[0].sourceChannelID, "12")
-        XCTAssertEqual(kept[1].streamURL.absoluteString, "https://radio.example/***/jazz.mp3")
-        XCTAssertEqual(data.savedSongs[0].artworkURLString, song.artworkURLString)
+        XCTAssertEqual(kept[1].streamURL.absoluteString, "https://radio.example/***")
+        XCTAssertEqual(data.savedSongs[0].artworkURLString, "https://art.example/***")
         XCTAssertEqual(data.savedSongs[0].id, song.id)
     }
 }

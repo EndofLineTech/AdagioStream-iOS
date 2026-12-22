@@ -69,13 +69,15 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
-- Logins no longer reach the debug log, a shared log, the data export or an error
-  message. The log names only a server's address and port; a shared log is cleaned
-  again first, so lines from older versions are covered too. In every address it
-  writes (servers, playlists, logos and artwork), the data export keeps only the
-  scheme, server and port, and the last part of the path when it's a number or a
-  file name such as `12.ts`; any login, the rest of the path, the parameters and
-  anything after `#` show as `***`.
+- Logins no longer reach the debug log, a shared log or an error message. The log
+  names only a server's address and port; a shared log is cleaned again first, so
+  lines from older versions are covered too.
+- The data export hides passwords and tokens. In every address it writes (servers,
+  playlists, logos and artwork), it keeps only the scheme, server and port, and the
+  last part of the path when it's a stream number such as `12` or `12.ts`; any login,
+  the rest of the path, the parameters and anything after `#` show as `***`. An
+  address whose login can't be told from its server shows as `http://***`. Account
+  user names are still exported.
 - The debug log and its previous copy are always left out of backups, and a new log
   starts with its header again. Before, the crash reporter created the file first,
   so neither happened.
