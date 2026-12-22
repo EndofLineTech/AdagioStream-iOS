@@ -391,10 +391,10 @@ public struct NavidromeAPI {
         for id in songIds {
             items.append(URLQueryItem(name: "songId", value: id))
         }
-        guard let url = buildURLMulti(endpoint: "createPlaylist", items: items) else {
+        guard let request = buildWriteRequest(endpoint: "createPlaylist", items: items) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
+        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
         return try decodeWriteResponse(data: data, payloadType: CreatePlaylistPayload.self)?.playlist
     }
 
@@ -424,10 +424,10 @@ public struct NavidromeAPI {
         for id    in songIdsToAdd        { items.append(URLQueryItem(name: "songIdToAdd",        value: id)) }
         for index in songIndexesToRemove { items.append(URLQueryItem(name: "songIndexToRemove",  value: String(index))) }
 
-        guard let url = buildURLMulti(endpoint: "updatePlaylist", items: items) else {
+        guard let request = buildWriteRequest(endpoint: "updatePlaylist", items: items) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
+        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
         // updatePlaylist always returns status-only — no payload expected.
         try decodeWriteOK(data: data)
     }
@@ -438,10 +438,10 @@ public struct NavidromeAPI {
     ///
     /// Returns on a status-ok response.  Throws a mapped `APIError` on failure.
     public func deletePlaylist(id: String) async throws {
-        guard let url = buildURL(endpoint: "deletePlaylist", params: ["id": id]) else {
+        guard let request = buildWriteRequest(endpoint: "deletePlaylist", items: [URLQueryItem(name: "id", value: id)]) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
+        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
         try decodeWriteOK(data: data)
     }
 
@@ -539,18 +539,44 @@ public struct NavidromeAPI {
         return components?.url
     }
 
+    /// A playlist change as a form-encoded POST, login included, with nothing
+    /// in the URL. URLSession may resend a GET by itself when a reused
+    /// connection drops before the answer; a resent remove-by-index would
+    /// remove the next song (beads_mobilemusic-aihb). Navidrome reads form
+    /// POSTs since 0.51 (OpenSubsonic `formPost`).
+    private func buildWriteRequest(endpoint: String, items: [URLQueryItem]) -> URLRequest? {
+        var components = URLComponents(url: host, resolvingAgainstBaseURL: false)
+        components?.path = "/rest/\(endpoint).view"
+        guard let url = components?.url else { return nil }
+        // Unreserved characters only, so `+`, `&` and `=` in a name survive.
+        let unreserved = CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        func encode(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
+        let fields = SubsonicAuth(username: username, password: password).queryItems() + items
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(fields.map { "\(encode($0.name))=\(encode($0.value ?? ""))" }
+            .joined(separator: "&").utf8)
+        return request
+    }
+
+    private func fetchRawData(from url: URL, attempt: Int) async throws -> Data {
+        try await fetchRawData(for: URLRequest(url: url), attempt: attempt)
+    }
+
     /// Performs the HTTP request, handles retries on 5xx, and maps network
     /// errors to typed `APIError` cases.  Returns raw `Data` on success.
     ///
     /// `retryOnServerError: false` for requests that change the playlist: a 5xx
     /// can come after the server already made the change, and a retried
     /// remove-by-index would remove the next song (beads_mobilemusic-aihb).
-    private func fetchRawData(from url: URL, attempt: Int, retryOnServerError: Bool = true) async throws -> Data {
+    private func fetchRawData(for request: URLRequest, attempt: Int, retryOnServerError: Bool = true) async throws -> Data {
         let data: Data
         let response: URLResponse
 
         do {
-            (data, response) = try await session.data(from: url)
+            (data, response) = try await session.data(for: request)
         } catch let urlError as URLError {
             switch urlError.code {
             case .timedOut:
@@ -570,7 +596,7 @@ public struct NavidromeAPI {
             if retryOnServerError,
                RetryOnServerError.shouldRetry(attempt: attempt, statusCode: http.statusCode) {
                 await RetryOnServerError.wait(retryDelay)
-                return try await fetchRawData(from: url, attempt: 2)
+                return try await fetchRawData(for: request, attempt: 2)
             }
             throw APIError.serverError(statusCode: http.statusCode)
         }

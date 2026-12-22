@@ -166,6 +166,35 @@ final class NavidromeAPITests: XCTestCase {
                        "Expected original request + 1 retry")
     }
 
+    // MARK: - Playlist changes are sent as form POSTs (beads_mobilemusic-aihb)
+
+    /// The parameters of a playlist change: a form-encoded POST body, with
+    /// nothing (login included) in the URL. URLSession may resend a GET on its
+    /// own when a reused connection drops; a resent remove-by-index would
+    /// remove the next song.
+    private func formItems(of request: URLRequest?, file: StaticString = #filePath, line: UInt = #line) -> [URLQueryItem] {
+        XCTAssertEqual(request?.httpMethod, "POST", file: file, line: line)
+        XCTAssertNil(request?.url?.query, "no parameters or login in the URL", file: file, line: line)
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "Content-Type"),
+                       "application/x-www-form-urlencoded", file: file, line: line)
+        let body = String(decoding: request?.httpBody ?? Data(), as: UTF8.self)
+        return body.split(separator: "&").map { pair in
+            let parts = pair.split(separator: "=", maxSplits: 1).map {
+                String($0).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+            }
+            return URLQueryItem(name: parts[0], value: parts.count > 1 ? parts[1] : "")
+        }
+    }
+
+    func testPlaylistNameWithFormCharactersSurvivesThePostBody() async throws {
+        MockURLProtocolHandler.responseQueue = [.init(json: Fixtures.pingOK)]
+
+        _ = try await api.createPlaylist(name: "Rock & Roll + Blues = 100%")
+
+        let items = formItems(of: MockURLProtocolHandler.capturedRequests.first)
+        XCTAssertEqual(items.first(where: { $0.name == "name" })?.value, "Rock & Roll + Blues = 100%")
+    }
+
     // MARK: - Playlist changes are never retried (beads_mobilemusic-aihb)
 
     // A 5xx can arrive after the server already made the change; a retried
@@ -834,7 +863,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/createPlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("name"), "My Mix")
@@ -856,7 +885,7 @@ final class NavidromeAPITests: XCTestCase {
         _ = try await api.createPlaylist(name: "Mix", songIds: ["s1", "s2", "s3"])
 
         let captured = MockURLProtocolHandler.capturedRequests.first
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         let songIds = items.filter { $0.name == "songId" }.compactMap { $0.value }
 
         XCTAssertEqual(songIds.sorted(), ["s1", "s2", "s3"])
@@ -929,7 +958,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/updatePlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
         func all(_ name: String) -> [String] { items.filter { $0.name == name }.compactMap { $0.value } }
 
@@ -960,7 +989,7 @@ final class NavidromeAPITests: XCTestCase {
         try await api.updatePlaylist(playlistId: "pl-2")
 
         let captured = MockURLProtocolHandler.capturedRequests.first
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("playlistId"), "pl-2")
@@ -1014,7 +1043,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/deletePlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("id"), "pl-del")

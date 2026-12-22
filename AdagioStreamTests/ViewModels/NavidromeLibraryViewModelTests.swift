@@ -635,6 +635,7 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
 
     private func loadThreeTrackPlaylist() async {
         MockURLProtocolHandler.responseQueue = [.init(json: Self.playlistThreeJSON)]
+        vm.resetPlaylistDetail(opening: "pl1")
         await vm.loadPlaylist(id: "pl1")
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t2", "t3"])
         MockURLProtocolHandler.reset()
@@ -698,40 +699,91 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
     }
 
+    /// Waits until the view model has started one more playlist load.
+    private func waitForNextPlaylistLoad(after generation: Int) async throws {
+        for _ in 0..<300 where vm.playlistLoadGeneration == generation {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertGreaterThan(vm.playlistLoadGeneration, generation, "the load never started")
+    }
+
     func testAnOlderPlaylistReloadThatLandsLateIsIgnored() async throws {
         await loadThreeTrackPlaylist()
         // Reload 1 (e.g. after an add) stalls and then answers with the old
         // rows; reload 2 (after a remove) answers with the server's list.
-        let gate = DispatchSemaphore(value: 0)
-        var stalledOne = false
+        // The mock serves one request at a time, so reload 1's answer lands
+        // while reload 2 is still waiting: the moment the old rows used to
+        // come back as an editable list.
+        let firstGate = DispatchSemaphore(value: 0)
+        let secondGate = DispatchSemaphore(value: 0)
+        var calls = 0
         MockURLProtocolHandler.responder = { _ in
-            defer { stalledOne = true }
-            if !stalledOne {
-                _ = gate.wait(timeout: .now() + 3)
+            calls += 1
+            if calls == 1 {
+                _ = firstGate.wait(timeout: .now() + 3)
                 return .init(json: Self.playlistThreeJSON)
             }
+            _ = secondGate.wait(timeout: .now() + 3)
             return .init(json: Self.playlistWithoutT2JSON)
         }
 
+        var generation = vm.playlistLoadGeneration
         let stalled = Task { await self.vm.loadPlaylist(id: "pl1") }
-        for _ in 0..<300 where requestedPaths.isEmpty {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        // The mock serves one request at a time, so the newer request waits
-        // behind the stalled one: the old answer lands while the newer load
-        // is still pending, the case that re-enabled stale rows.
-        let generationBefore = vm.playlistLoadGeneration
+        try await waitForNextPlaylistLoad(after: generation)
+        generation = vm.playlistLoadGeneration
         let newer = Task { await self.vm.loadPlaylist(id: "pl1") }
-        for _ in 0..<300 where vm.playlistLoadGeneration == generationBefore {
+        try await waitForNextPlaylistLoad(after: generation)
+
+        firstGate.signal()
+        await stalled.value
+        XCTAssertTrue(vm.playlistTracks.isEmpty, "the stalled answer must not bring back the old rows")
+        XCTAssertEqual(vm.playlistTracksState, .loading)
+
+        secondGate.signal()
+        await newer.value
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+        XCTAssertEqual(vm.playlistTracksState, .loaded)
+    }
+
+    private static let otherPlaylistJSON = """
+    {"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{
+        "id":"pl2","name":"Work Focus","songCount":2,"duration":600,"entry":[
+            {"id":"b1","albumId":"al2","artistId":"ar2","title":"Teardrop"},
+            {"id":"b2","albumId":"al2","artistId":"ar2","title":"Angel"}
+        ]
+    }}}
+    """
+
+    func testARemoveOnOnePlaylistNeverFillsAnotherPlaylistsScreen() async throws {
+        await loadThreeTrackPlaylist()  // playlist pl1 is open
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.responder = { request in
+            if request.url?.path == Self.updatePlaylistPath {
+                _ = gate.wait(timeout: .now() + 3)  // the remove on pl1 stalls
+                return .init(json: Self.okEmptyJSON)
+            }
+            let id = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "id" })?.value
+            return .init(json: id == "pl2" ? Self.otherPlaylistJSON : Self.playlistWithoutT2JSON)
+        }
+
+        let remove = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1]) }
+        for _ in 0..<300 where !requestedPaths.contains(Self.updatePlaylistPath) {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        // The user goes back and opens pl2, as PlaylistDetailView does.
+        let generation = vm.playlistLoadGeneration
+        let openOther = Task {
+            self.vm.resetPlaylistDetail(opening: "pl2")
+            await self.vm.loadPlaylist(id: "pl2")
+        }
+        try await waitForNextPlaylistLoad(after: generation)
         gate.signal()
-        await stalled.value
-        await newer.value
+        await remove.value
+        await openOther.value
 
-        XCTAssertEqual(requestedPaths.count, 2, "the newer reload must reach the server")
-        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"],
-                       "the stalled answer must not bring back the old rows")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["b1", "b2"], "pl2's screen must hold pl2's songs")
+        XCTAssertEqual(vm.selectedPlaylist?.id, "pl2")
         XCTAssertEqual(vm.playlistTracksState, .loaded)
     }
 

@@ -38,7 +38,12 @@ extension NavidromeLibraryViewModel {
     /// load can overlap; an older answer landing last would bring back rows
     /// the server no longer has, and the next remove by index would hit the
     /// wrong song.
+    ///
+    /// Only the playlist whose screen is open is loaded: a reload after a
+    /// remove on playlist A that finishes once B is open must not show A's
+    /// songs on B's screen (or push out B's own load).
     public func loadPlaylist(id: String) async {
+        guard id == openPlaylistID else { return }
         playlistLoadGeneration += 1
         let generation = playlistLoadGeneration
         playlistTracks = []
@@ -46,24 +51,27 @@ extension NavidromeLibraryViewModel {
         playlistTrackStarStates = [:]
         do {
             let (playlist, tracks, trackStates) = try await api.getPlaylistWithStarState(id: id)
-            guard generation == playlistLoadGeneration else { return }
+            guard generation == playlistLoadGeneration, id == openPlaylistID else { return }
             selectedPlaylist = playlist
             playlistTracks = tracks
             playlistTrackStarStates = trackStates
             playlistTracksState = tracks.isEmpty ? .empty : .loaded
             backfillDownloadedDetails(tracks)
         } catch let apiErr as NavidromeAPI.APIError {
-            guard generation == playlistLoadGeneration else { return }
+            guard generation == playlistLoadGeneration, id == openPlaylistID else { return }
             playlistTracksState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            guard generation == playlistLoadGeneration else { return }
+            guard generation == playlistLoadGeneration, id == openPlaylistID else { return }
             playlistTracksState = .error(error.localizedDescription)
         }
     }
 
     // MARK: - Reset helpers: playlist (msl.2)
 
-    public func resetPlaylistDetail() {
+    /// Clears the playlist screen. `id` is the playlist about to be shown;
+    /// `nil` when none is (e.g. after a delete).
+    public func resetPlaylistDetail(opening id: String? = nil) {
+        openPlaylistID = id
         playlistLoadGeneration += 1  // a load still in flight must not fill the reset screen
         selectedPlaylist = nil
         playlistTracks = []

@@ -218,7 +218,7 @@ struct PlaylistDetailView: View {
             }
             .task {
                 if viewModel.selectedPlaylist?.id != playlist.id {
-                    viewModel.resetPlaylistDetail()
+                    viewModel.resetPlaylistDetail(opening: playlist.id)
                     await viewModel.loadPlaylist(id: playlist.id)
                 }
             }
@@ -345,7 +345,9 @@ struct PlaylistDetailView: View {
             // Track rows
             Section {
                 let tracks = viewModel.playlistTracks
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                // Position as the row ID: a playlist can hold the same song
+                // twice, and a swipe must carry its own row's index.
+                ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                     TrackRowView(
                         track: track,
                         leading: .position(index + 1),
