@@ -183,6 +183,8 @@ public actor AudiobookshelfAuth {
     private let username: String
     private let password: String
     private let session: URLSession
+    /// The account's ID on the phone, the provider's.
+    nonisolated let providerID: String
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
     /// See `TokenOwners`.
@@ -228,6 +230,7 @@ public actor AudiobookshelfAuth {
         self.host = host
         self.username = username
         self.password = password
+        self.providerID = providerID
         self.tokenStoreKey = "abs.tokens.\(providerID)"
         self.session = session ?? AudiobookshelfAuth.makeDefaultSession()
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad
@@ -324,6 +327,27 @@ public actor AudiobookshelfAuth {
     /// Current access token, for building token-in-query URLs (streaming, cover
     /// art) where headers can't be set. `nil` until first login.
     public func currentAccessToken() -> String? { tokens?.accessToken }
+
+    /// Who signed in, for `AudiobookshelfAPI.placeOwner()` (beads_mobilemusic-jl5g): the server's
+    /// user ID, which every Audiobookshelf token names (single sign-on too), then the user name.
+    /// Never logged or stored.
+    func users() -> [String] {
+        if tokens == nil { tokens = storedTokens() }
+        let id = [tokens?.accessToken, tokens?.refreshToken].lazy.compactMap { $0.flatMap(Self.userID) }.first
+        return [id.map { "id \($0)" }, username.isEmpty ? nil : "name \(username.lowercased())"].compactMap { $0 }
+    }
+
+    /// The `userId` in a token's payload. Its signature isn't checked: the token is the app's own.
+    static func userID(in token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["userId"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
 
     /// Forces a token rotation and returns the fresh access token. Used when a
     /// background download task 401s on a snapshot token that went stale while
