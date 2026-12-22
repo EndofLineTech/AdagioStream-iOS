@@ -196,24 +196,36 @@ final class LoginRedactionTests: XCTestCase {
 
     // MARK: - Exported addresses
 
+    /// Scheme, host and port, and the last path segment if it's a plain number or file name. The rest is `***`.
     func testAnExportedAddressKeepsWhatAnImportNeeds() {
         for (address, expected) in [
-            ("http://h:8080/live/alice/s3cret/12.ts", "http://h:8080/live/***/***/12.ts"),
-            ("http://h/Movie/alice/s3cret/12.mkv", "http://h/Movie/***/***/12.mkv"),
-            ("http://h/timeshift/alice/s3cret/120/2024/77.ts", "http://h/timeshift/***/***/***/***/77.ts"),
-            ("http://h:8080/alice/s3cret/123", "http://h:8080/***/***/123"),
-            ("http://h/tv/alice/s3cret/123-hd/", "http://h/***/***/***/123-hd/"),
+            ("http://h:8080/live/alice/s3cret/12.ts", "http://h:8080/***/12.ts"),
+            ("http://h/Movie/alice/s3cret/12.mkv", "http://h/***/12.mkv"),
+            ("http://h/timeshift/alice/s3cret/120/2024/77.ts", "http://h/***/77.ts"),
+            ("http://h:8080/alice/s3cret/123", "http://h:8080/***/123"),
+            ("http://h/tv/alice/s3cret/123-hd/", "http://h/***"),
             ("http://alice:hunter2@h/x.mp3", "http://***@h/x.mp3"),
-            ("http://h/get.php?username=alice&password=s3cret&type=m3u_plus&output=ts",
-             "http://h/get.php?username=***&password=***&type=m3u_plus&output=ts"),
-            ("http://h/x.m3u8?mac=alice&station=5&url=http%3A%2F%2Fh%2Flive%2Falice", "http://h/x.m3u8?mac=***&station=5&url=***"),
-            ("http://h/live/alice/s3/cret/123.ts", "http://h/live/***/***/***/123.ts"),
-            ("http://h/live/jazz.mp3", "http://h/live/jazz.mp3"),
-            ("https://h/proxy/http://alice:hunter2@x/a.mp3", "https://h/proxy/http://***/a.mp3"),
-            ("http://h:8080/alice/s3#cret/123.ts", "http://h:8080/***/***#***"),
-            ("http://h:8080/alice/s3?cret/123.ts", "http://h:8080/***/***?***"),
-            ("https://radio.example/radio/8000/a%20b.mp3", "https://radio.example/radio/8000/a%20b.mp3"),
-            ("https://art.example/image/thumb/a/600x600bb.jpg", "https://art.example/image/thumb/a/600x600bb.jpg"),
+            ("http://h/get.php?username=alice&password=s3cret&type=m3u_plus&output=ts", "http://h/get.php?***"),
+            ("http://h/x.m3u8?mac=alice&station=5&url=http%3A%2F%2Fh%2Flive%2Falice", "http://h/x.m3u8?***"),
+            ("http://h/live/alice/s3/cret/123.ts", "http://h/***/123.ts"),
+            ("http://h/live/jazz.mp3", "http://h/***/jazz.mp3"),
+            ("https://h/proxy/http://alice:hunter2@x/a.mp3", "https://h/***/a.mp3"),
+            ("http://h:8080/alice/s3#cret/123.ts", "http://h:8080/***#***"),
+            ("http://h:8080/alice/s3?cret/123.ts", "http://h:8080/***?***"),
+            ("https://radio.example/radio/8000/a%20b.mp3", "https://radio.example/***"),
+            ("https://art.example/image/thumb/a/600x600bb.jpg", "https://art.example/***/600x600bb.jpg"),
+            ("http://h:8080", "http://h:8080"),
+            ("http://h/", "http://h"),
+            ("http://h/alice", "http://h/***"),
+            ("http://h/alice/s3.cret", "http://h/***"),
+            // Review of PR #57: logins outside Xtream's stream shapes, and query items without a name.
+            ("http://h/playlist/alice/s3cret/m3u_plus?output=ts", "http://h/***?***"),
+            ("http://h/alice/s3cret/0123abc.ts", "http://h/***/0123abc.ts"),
+            ("http://h/alice/a?b=s3cret/123.ts", "http://h/***?***"),
+            ("http://h/live/alice/a?b=s3cret/123.ts", "http://h/***?***"),
+            ("http://h/1.ts?a=1&alice:s3cret@h", "http://h/1.ts?***"),
+            ("http://h/1.ts?a=1&=http://alice:s3cret@h", "http://h/1.ts?***"),
+            ("http://h/1.ts?a=1&http%3A%2F%2Falice%3As3cret%40h", "http://h/1.ts?***"),
         ] {
             let result = DataExportService.exportableAddress(address)
             XCTAssertEqual(result, expected, address)

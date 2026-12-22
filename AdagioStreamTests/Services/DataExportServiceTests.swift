@@ -17,9 +17,9 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertFalse(p.contains("sesame"))
     }
 
-    func testExportedM3UURLKeepsPlainURL() {
+    func testAnExportedAddressKeepsOnlyServerAndFileName() {
         XCTAssertEqual(DataExportService.exportableAddress("https://cdn.example.com/lists/radio.m3u"),
-                       "https://cdn.example.com/lists/radio.m3u")
+                       "https://cdn.example.com/***/radio.m3u")
     }
 
     /// beads_mobilemusic-1l6h: the server addresses, playlists and loved songs too.
@@ -61,12 +61,12 @@ final class DataExportServiceTests: XCTestCase {
 
         for secret in ["erin", "pw5", "pw6", "tok999"] { XCTAssertFalse(json.contains(secret), secret) }
         XCTAssertEqual(data.providers.map(\.serverURL), Array(repeating: "http://***@server.example:8080", count: 3)
-            + ["http://list.example/get.php?username=***&password=***"])
+            + ["http://list.example/get.php?***"])
         // What a later import needs to find the channel again.
         let kept = data.customPlaylists[0].groups[0].entries
-        XCTAssertEqual(kept[0].streamURL.absoluteString, "http://tv.example:8080/live/***/***/12.ts")
+        XCTAssertEqual(kept[0].streamURL.absoluteString, "http://tv.example:8080/***/12.ts")
         XCTAssertEqual(kept[0].sourceChannelID, "12")
-        XCTAssertEqual(kept[1], plain)
+        XCTAssertEqual(kept[1].streamURL.absoluteString, "https://radio.example/***/jazz.mp3")
         XCTAssertEqual(data.savedSongs[0].artworkURLString, song.artworkURLString)
         XCTAssertEqual(data.savedSongs[0].id, song.id)
     }

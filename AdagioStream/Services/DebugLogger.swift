@@ -186,26 +186,44 @@ public final class DebugLogger: @unchecked Sendable {
         }
     }
 
-    /// Creates the log file with header/backup-exclusion if needed, then opens
-    /// it for appending at end-of-file.
+    /// Opens the log for appending at end-of-file, after `prepareLogFile`.
     private func openHandleForAppending() -> FileHandle? {
+        prepareLogFile()
+        guard let handle = try? FileHandle(forWritingTo: logFileURL) else { return nil }
+        bytesWrittenSinceOpen = handle.seekToEndOfFile()
+        return handle
+    }
+
+    /// For the crash reporter's signal handler, which can only use a plain file descriptor. -1 if it can't be opened.
+    func openDescriptorForAppending() -> Int32 {
+        queue.sync {
+            prepareLogFile()
+            return open(logFileURL.path, O_WRONLY | O_APPEND)
+        }
+    }
+
+    /// Creates the log if needed, gives an empty one its header, and leaves both log files out of backups: whoever made
+    /// them, this or an older version, may not have.
+    private func prepareLogFile() {
         let url = logFileURL
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: nil)
-            // Exclude log files from iCloud/iTunes backups
-            var resourceURL = url
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            try? resourceURL.setResourceValues(resourceValues)
-            // Write a header with build info
-            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-            let header = "=== AdagioStream Debug Log === v\(version) (build \(build))\n\n"
-            try? header.write(to: url, atomically: false, encoding: .utf8)
         }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return nil }
-        bytesWrittenSinceOpen = handle.seekToEndOfFile()
-        return handle
+        // Written in place: the crash reporter may hold the file open.
+        if let handle = try? FileHandle(forWritingTo: url) {
+            if handle.seekToEndOfFile() == 0 {
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+                let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+                try? handle.write(contentsOf: Data("=== AdagioStream Debug Log === v\(version) (build \(build))\n\n".utf8))
+            }
+            try? handle.close()
+        }
+        for file in [url, previousLogFileURL] {
+            var file = file
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? file.setResourceValues(values)
+        }
     }
 
     private func rotateIfNeeded() {
@@ -240,8 +258,8 @@ struct AddressParts {
 }
 
 extension DebugLogger {
-    private static let knownExtensionPattern = pattern(
-        #"\.(ts|m3u8?|mp[34]|mpd|aac|m4[abv]|mkv|ogg|opus|flac|wav|pls|xspf|asx|xml|json|php|png|jpe?g|gif|webp|svg)(?![a-z0-9])"#)
+    static let knownExtensions = "ts|m3u8?|mp[34]|mpd|aac|m4[abv]|mkv|ogg|opus|flac|wav|pls|xspf|asx|xml|json|php|png|jpe?g|gif|webp|svg"
+    private static let knownExtensionPattern = pattern(#"\.("# + knownExtensions + #")(?![a-z0-9])"#)
 
     /// What the log may know of an address: scheme, host, port and a common file extension. `http://h:8080 (.ts)`
     static func loggedAddress(_ address: String) -> String {

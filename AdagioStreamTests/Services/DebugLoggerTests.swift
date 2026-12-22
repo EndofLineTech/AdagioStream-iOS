@@ -183,4 +183,53 @@ final class DebugLoggerTests: XCTestCase {
         let r = DebugLogger.redactCredentials("GET /api/items/42")
         XCTAssertEqual(r, "GET /***")
     }
+
+    // MARK: - Backups (beads_mobilemusic-1l6h)
+
+    private func isExcludedFromBackup(_ url: URL) throws -> Bool {
+        var url = url
+        url.removeAllCachedResourceValues()
+        return try XCTUnwrap(url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup)
+    }
+
+    /// Empties the log and leaves an empty log and an old -prev file, as the crash reporter and older versions did.
+    private func startWithFilesMadeElsewhere() -> (log: URL, previous: URL) {
+        let logger = DebugLogger.shared
+        logger.clearLogs()
+        _ = logger.isEnabled // waits for the log's queue
+        let log = logger.logFileURL
+        let previous = log.deletingLastPathComponent().appendingPathComponent("adagiostream-debug-prev.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        FileManager.default.createFile(atPath: previous.path, contents: Data("old\n".utf8))
+        return (log, previous)
+    }
+
+    func testALogFileMadeElsewhereIsLeftOutOfBackupsAndGetsAHeader() throws {
+        let (log, previous) = startWithFilesMadeElsewhere()
+        defer { DebugLogger.shared.clearLogs() }
+        XCTAssertFalse(try isExcludedFromBackup(log))
+
+        DebugLogger.shared.logCritical("marker-backup")
+
+        XCTAssertTrue(try isExcludedFromBackup(log))
+        XCTAssertTrue(try isExcludedFromBackup(previous))
+        let text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("=== AdagioStream Debug Log ==="), text)
+        XCTAssertTrue(text.contains("marker-backup"))
+    }
+
+    /// The crash reporter opens the log first, at launch.
+    func testTheCrashReportersLogFileIsLeftOutOfBackupsAndGetsAHeader() throws {
+        let (log, previous) = startWithFilesMadeElsewhere()
+        try FileManager.default.removeItem(at: log)
+        defer { DebugLogger.shared.clearLogs() }
+
+        let descriptor = DebugLogger.shared.openDescriptorForAppending()
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        close(descriptor)
+
+        XCTAssertTrue(try isExcludedFromBackup(log))
+        XCTAssertTrue(try isExcludedFromBackup(previous))
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).hasPrefix("=== AdagioStream Debug Log ==="))
+    }
 }
