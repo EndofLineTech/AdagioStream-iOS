@@ -62,11 +62,6 @@ public final class SettingsViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
-        providerManager.$canConvertSavedIDs
-            .sink { [weak self] _ in
-                Task { @MainActor in await self?.convertSavedChannels() }
-            }
-            .store(in: &cancellables)
         NotificationCenter.storedDataMayBeReadable
             .sink { [weak self] _ in
                 Task { @MainActor in if self?.isLocked == true { await self?.loadSettings() } }
@@ -149,39 +144,6 @@ public final class SettingsViewModel: ObservableObject {
         DebugLogger.shared.isEnabled = settings.debugLoggingEnabled
         ESPNScoreService.shared.setLivePollInterval(settings.espnLivePollInterval.interval)
         logSettingsSnapshot()
-        await convertSavedChannels()
-    }
-
-    /// After every load. Puts the account into the saved IDs of another account's channels once
-    /// all are loaded, see `ChannelIDs.swift`.
-    /// Silent when the save fails: the old IDs still find their channels, and the next load
-    /// tries again.
-    func convertSavedChannels() async {
-        await performOrderedSettingsPersistence {
-            let manager = self.providerManager
-            guard self.hasLoadedSettings else { return }
-            await manager.rememberSaved(
-                startup: self.settings.startupStreamID, station: self.settings.carPlayReconnectSpecificChannel
-            )
-            guard manager.canConvertSavedIDs else { return }
-            var converted = self.settings
-            converted.startupStreamID = converted.startupStreamID.map(manager.convertedID)
-            converted.carPlayReconnectSpecificChannel = converted.carPlayReconnectSpecificChannel.map {
-                CarPlayResumeChannel(
-                    channelID: manager.convertedID($0.channelID, account: $0.providerName), providerName: $0.providerName
-                )
-            }
-            guard converted != self.settings else { return }
-            let old = self.settings
-            self.settings = converted
-            do {
-                try await self.settingsSaver(converted, self.settingsFilename)
-                self.savedSettings = converted
-            } catch {
-                if self.settings == converted { self.settings = old }
-                DebugLogger.shared.log("Saved channel IDs could not be converted in the settings", category: .general)
-            }
-        }
     }
 
     /// Dumps a redacted snapshot of all user-facing settings + environment to

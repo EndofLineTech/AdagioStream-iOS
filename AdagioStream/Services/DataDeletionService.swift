@@ -16,6 +16,7 @@ struct DataDeletionService {
         await AudioPlayerService.shared.progressEnqueue?.value
 
         // Before the files: a load that is running must not write the channel ID record again.
+        // Also forgets which account has the IDs without a scope.
         providerManager.resetAfterDeletingAllData()
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
@@ -27,7 +28,6 @@ struct DataDeletionService {
         for key in [
             Constants.StorageKeys.providers,
             Constants.StorageKeys.favorites,
-            Constants.StorageKeys.favoritesBeforeAccountIDs,
             Constants.StorageKeys.channelIDs,
             Constants.StorageKeys.settings,
             Constants.StorageKeys.enabledGroups,

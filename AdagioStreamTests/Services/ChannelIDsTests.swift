@@ -8,7 +8,6 @@ final class ChannelIDsTests: XCTestCase {
     private let persistence = PersistenceService.shared
     private let settingsFile = "channel-ids-tests-settings.json"
     private let recordFile = "channelIDs.json"
-    private let favoritesCopy = "favorites-before-account-ids.json"
     private struct Offline: Error {}
     /// Runs once, while the next load waits for a server.
     private var duringLoad: (() async -> Void)?
@@ -20,7 +19,9 @@ final class ChannelIDsTests: XCTestCase {
 
     override func setUp() async throws {
         await clear()
-        LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: "ChannelIDsTests"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ChannelIDsTests"))
+        LastPlayedItem.defaults = defaults
+        ChannelIDRecord.defaults = defaults
         LastPlayedItem.clear()
     }
 
@@ -28,15 +29,17 @@ final class ChannelIDsTests: XCTestCase {
         await clear()
         LastPlayedItem.clear()
         LastPlayedItem.defaults = .standard
+        ChannelIDRecord.defaults = .standard
     }
 
     private func clear() async {
         let folder = await persistence.baseDirectoryURL()
-        for file in [Keys.favorites, Keys.enabledGroups, Keys.favoriteGroups, recordFile, favoritesCopy, settingsFile] {
+        for file in [Keys.favorites, Keys.enabledGroups, Keys.favoriteGroups, recordFile, settingsFile] {
             try? setWritable(true, folder)
             await persistence.delete(file, keepingCopy: false)
         }
         await persistence.deleteSetAsideFiles()
+        UserDefaults().removePersistentDomain(forName: "ChannelIDsTests")
     }
 
     // MARK: - Every channel of every account
@@ -47,7 +50,7 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.channels.map(\.name), ["one 1", "one 2", "one 3", "two 1", "two 2", "two 3"])
         XCTAssertEqual(Set(manager.channels.map(\.id)).count, 6)
         XCTAssertEqual(manager.channels.prefix(3).map(\.id), ["1", "2", "3"])
-        XCTAssertEqual(manager.channels.last?.id, "\(second.id.uuidString):3")
+        XCTAssertNotNil(manager.channels.last.flatMap { Channel.scope(ofSaved: $0.id) })
         XCTAssertEqual(manager.channels.map(\.sourceID), ["1", "2", "3", "1", "2", "3"])
         XCTAssertEqual(manager.channels.last?.epgKey, "stream:3")
     }
@@ -59,15 +62,13 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.channels.map(\.id), ["1", "2"])
         XCTAssertEqual(manager.favoriteChannels.map(\.id), ["2"])
         await assertFavorites(["2"])
-        let copied = await persistence.fileExists(favoritesCopy)
-        XCTAssertFalse(copied)
     }
 
     func testIDsDoNotDependOnWhichAccountsLoad() async {
-        let expected = ["\(second.id.uuidString):1"]
         servers = [first.id: nil, second.id: channels("two", 1)]
         let failing = await load([first, second])
-        XCTAssertEqual(failing.channels.map(\.id), expected)
+        let expected = failing.channels.map(\.id)
+        XCTAssertNotNil(expected.first.flatMap(Channel.scope(ofSaved:)))
 
         var off = first
         off.isEnabled = false
@@ -82,17 +83,49 @@ final class ChannelIDsTests: XCTestCase {
         servers = [first.id: channels("one", 1), second.id: channels("two", 1)]
         _ = await load([first, second])
         let manager = await load([second, first])
-        XCTAssertEqual(manager.channels.map(\.id), ["\(second.id.uuidString):1", "1"])
+        XCTAssertEqual(manager.channels.map(\.sourceID), ["1", "1"])
+        XCTAssertNotNil(Channel.scope(ofSaved: manager.channels[0].id))
+        XCTAssertEqual(manager.channels[1].id, "1")
     }
 
-    /// Someone with one account deletes it and adds it again: favourites come back, as before.
-    func testTheOnlyAccountAddedAgainKeepsItsIDs() async throws {
-        try await persistence.save(["1"], to: Keys.favorites)
-        servers = [first.id: channels("one", 1), second.id: channels("one", 1)]
-        _ = await load([first])
-        _ = await load([])
-        let manager = await load([second])
-        XCTAssertEqual(manager.favoriteChannels.map(\.id), ["1"])
+    /// Point 2 of the review: someone deletes their only account and adds another provider.
+    /// The old favourites are hidden, not deleted, and come back with the old account; the
+    /// same when iCloud Keychain replaces the account list.
+    func testSwitchingProviderHidesTheOldFavouritesUntilTheAccountComesBack() async throws {
+        for viaICloud in [false, true] {
+            await clear()
+            servers = [first.id: channels("one", 1, 5)]
+            let (manager, model) = try await starFive(of: first, [first])
+            let saved = await favorites()
+            let other = Provider(name: "Other", type: second.type)
+            servers[other.id] = channels("two", 1, 5)
+            if viaICloud {
+                manager.providers = [other]
+                await manager.loadChannels()
+            } else {
+                await delete(first, from: manager)
+                let added = await manager.addProvider(other, enableAllGroups: true)
+                XCTAssertTrue(added)
+            }
+            XCTAssertEqual(manager.channels.map(\.name), ["two 1", "two 5"])
+            assertFive(is: nil, manager, model)
+            await assertFavorites(saved)
+            // Also after a restart.
+            let restarted = await load(manager.providers)
+            XCTAssertTrue(restarted.favoriteChannels.isEmpty)
+
+            // The old account comes back: its favourites show again, next to the new one's.
+            let back = Provider(name: first.name, type: first.type)
+            servers[back.id] = channels("one", 1, 5)
+            if viaICloud {
+                manager.providers = [other, back]
+                await manager.loadChannels()
+            } else {
+                await addAgain(first, to: manager)
+            }
+            assertFive(is: "one 5", manager, model)
+            await assertFavorites(saved)
+        }
     }
 
     // MARK: - Exact copies
@@ -144,24 +177,46 @@ final class ChannelIDsTests: XCTestCase {
 
     // MARK: - Saved data
 
-    func testSavedDataOfAnotherAccountIsConverted() async throws {
+    /// IDs saved by an older version show as that version showed them, and are never rewritten.
+    func testOlderSavedDataIsReadAsBeforeAndNeverRewritten() async throws {
         try await persistence.save(["7", "1", "gone", "8"], to: Keys.favorites)
         servers = [first.id: channels("one", 1), second.id: channels("two", 1, 7, 8)]
         LastPlayedItem.channel(id: "1", providerName: "Second").save()
-        let manager = await load([first, second])
-        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7", "one 1", "two 8"])
-        let prefix = second.id.uuidString
-        await assertFavorites(["\(prefix):7", "1", "gone", "\(prefix):8"])
-        let copy: [String] = try await persistence.load(from: favoritesCopy)
-        XCTAssertEqual(copy, ["7", "1", "gone", "8"])
-        XCTAssertEqual(LastPlayedItem.load(), .channel(id: "\(prefix):1", providerName: "Second"))
+        for _ in 0..<2 {
+            let manager = await load([first, second])
+            XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7", "one 1", "two 8"])
+            XCTAssertEqual(manager.channel(savedAs: "1", account: "Second")?.name, "two 1")
+            await assertFavorites(["7", "1", "gone", "8"])
+            XCTAssertEqual(LastPlayedItem.load(), .channel(id: "1", providerName: "Second"))
+        }
+        let folder = await persistence.baseDirectoryURL()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("favorites") }, [Keys.favorites])
+    }
 
-        // Again: nothing changes, and the first copy stays.
-        let again = await load([first, second])
-        XCTAssertEqual(again.favoriteChannels.map(\.name), ["two 7", "one 1", "two 8"])
-        await assertFavorites(["\(prefix):7", "1", "gone", "\(prefix):8"])
-        let kept: [String] = try await persistence.load(from: favoritesCopy)
-        XCTAssertEqual(kept, copy)
+    /// Point 1 of the review: at the first load after the update every account loads, but the
+    /// first one lacks the channel for the moment. The older favourite, startup channel and
+    /// CarPlay station show the other account's channel meanwhile, as before the update, and
+    /// the first account's again once it has it: nothing is rewritten for good.
+    func testAnOlderFavouriteIsNeverRewrittenToAnotherAccount() async throws {
+        try await persistence.save(["5"], to: Keys.favorites)
+        try await persistence.save(settings(startup: "5", station: "5", "First"), to: settingsFile)
+        servers = [first.id: channels("one", 1), second.id: channels("two", 1, 5)]
+        let manager = await load([first, second])
+        let model = settingsModel(manager)
+        await model.loadSettings()
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 5"])
+        XCTAssertEqual(model.settings.startupStreamID.flatMap(manager.channel(savedAs:))?.name, "two 5")
+
+        servers[first.id] = channels("one", 1, 5)
+        await manager.loadChannels()
+        await model.loadSettings()
+        assertFive(is: "one 5", manager, model)
+        await assertFavorites(["5"])
+        let saved: AppSettings = try await persistence.load(from: settingsFile)
+        XCTAssertEqual(saved.startupStreamID, "5")
+        XCTAssertEqual(saved.carPlayReconnectSpecificChannel?.channelID, "5")
+        let restarted = await load([first, second])
+        XCTAssertEqual(restarted.favoriteChannels.map(\.name), ["one 5"])
     }
 
     func testFavouritesShowWhileAnAccountIsOffOrFailing() async throws {
@@ -181,7 +236,7 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.channels.last?.isFavorite, false)
         await assertFavorites([])
         await manager.toggleFavorite(seven)
-        await assertFavorites(["\(second.id.uuidString):7"])
+        await assertFavorites([seven.id])
     }
 
     func testFavouritesShowWhileTheFirstAccountFailsAtTheFirstLaunch() async throws {
@@ -194,37 +249,20 @@ final class ChannelIDsTests: XCTestCase {
         servers[first.id] = channels("one", 1)
         await manager.loadChannels()
         XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7", "one 1"])
-        await assertFavorites(["\(second.id.uuidString):7", "1"])
-    }
-
-    /// A channel known to be the first account's never turns into another account's.
-    func testAFavouriteOfTheFirstAccountNeverBecomesAnotherChannel() async throws {
-        try await persistence.save(["1"], to: Keys.favorites)
-        servers = [first.id: channels("one", 1, 2), second.id: channels("two", 1)]
-        _ = await load([first, second])
-        servers[first.id] = channels("one", 2) // missing today
-        let missing = await load([first, second])
-        XCTAssertTrue(missing.favoriteChannels.isEmpty)
-        servers[first.id] = channels("one", 1, 2)
-        await missing.loadChannels()
-        XCTAssertEqual(missing.favoriteChannels.map(\.name), ["one 1"])
-
-        let deleted = await load([second])
-        XCTAssertTrue(deleted.favoriteChannels.isEmpty)
-        await assertFavorites(["1"])
+        await assertFavorites(["7", "1"])
     }
 
     /// The first account was dead since the update, so the favourites can't be told apart.
-    func testDeletingAFirstAccountThatNeverLoadedConvertsTheOthers() async throws {
+    func testDeletingAFirstAccountThatNeverLoaded() async throws {
         try await persistence.save(["1"], to: Keys.favorites)
         servers = [first.id: nil, second.id: channels("two", 1)]
         _ = await load([first, second])
         let manager = await load([second])
         XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 1"])
-        await assertFavorites(["\(second.id.uuidString):1"])
+        await assertFavorites(["1"])
     }
 
-    func testAnIDInTwoOtherAccountsIsNotConverted() async throws {
+    func testAnOlderIDInTwoOtherAccounts() async throws {
         try await persistence.save(["7"], to: Keys.favorites)
         let third = Provider(name: "Third", type: Self.xtream("three"))
         servers = [first.id: channels("one", 1), second.id: channels("two", 7), third.id: channels("three", 7)]
@@ -235,15 +273,18 @@ final class ChannelIDsTests: XCTestCase {
 
     // MARK: - Files that can't be used, as in UnreadableFilesTests
 
-    func testLockedFavouritesAreNotConvertedUntilTheyCanBeRead() async throws {
+    /// The record notes which IDs an older version saved, so it waits for them.
+    func testTheRecordWaitsUntilTheFavouritesCanBeRead() async throws {
         try await persistence.save(["7"], to: Keys.favorites)
         try await setReadable(false, Keys.favorites)
         servers = [first.id: channels("one", 1), second.id: channels("two", 7)]
         let manager = await load([first, second])
+        let made = await persistence.fileExists(recordFile)
+        XCTAssertFalse(made)
         try await setReadable(true, Keys.favorites)
-        await assertFavorites(["7"])
         await manager.loadChannels()
-        await assertFavorites(["\(second.id.uuidString):7"])
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7"])
+        await assertFavorites(["7"])
     }
 
     func testDamagedFavouritesAreLeftAlone() async throws {
@@ -255,54 +296,80 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), garbage)
     }
 
-    func testWithoutTheStoredChoiceNothingIsConverted() async throws {
-        servers = [first.id: channels("one", 1), second.id: channels("two", 7)]
-        _ = await load([first, second])
-        try await persistence.save(["7"], to: Keys.favorites)
-        try await setReadable(false, recordFile)
-        let manager = await load([first, second])
-        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7"])
-        await assertFavorites(["7"])
-        try await setReadable(true, recordFile)
-        await manager.loadChannels()
-        await assertFavorites(["\(second.id.uuidString):7"])
+    /// Point 3 of the review. A damaged record is kept as a copy, as other damaged files are
+    /// since PR #53. Its scopes can't be known, so no account gets the IDs without one,
+    /// except the one remembered by its account ID: nothing moves, some favourites hide.
+    func testADamagedRecordIsKeptAndMovesNothing() async throws {
+        servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
+        let (manager, _) = try await starFive(of: first, [first, second])
+        let fiveOfSecond = try XCTUnwrap(manager.channels.first { $0.name == "two 5" })
+        await manager.toggleFavorite(fiveOfSecond)
+        let saved = await favorites()
+        let folder = await persistence.baseDirectoryURL()
+        let garbage = Data("not json".utf8)
+
+        // With the first account still there, its favourites stay; the other one's hide.
+        try garbage.write(to: folder.appendingPathComponent(recordFile))
+        let both = await load([first, second])
+        XCTAssertEqual(both.favoriteChannels.map(\.name), ["one 5"])
+        XCTAssertFalse(both.channels.contains { $0.name == "two 5" && $0.id == fiveOfSecond.id })
+        let copies = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".unreadable") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try copies.first.map { try Data(contentsOf: folder.appendingPathComponent($0)) }, garbage)
+        await assertFavorites(saved)
+
+        // Without the first account, nothing may take its IDs.
+        await clear()
+        let (other, _) = try await starFive(of: first, [first, second])
+        await delete(first, from: other)
+        try garbage.write(to: folder.appendingPathComponent(recordFile))
+        let alone = await load([second])
+        XCTAssertTrue(alone.favoriteChannels.isEmpty)
+        XCTAssertNotEqual(alone.channels.first?.id, "1")
     }
 
-    func testAFailedSaveLeavesTheOldFavourites() async throws {
-        servers = [first.id: channels("one", 1), second.id: channels("two", 7)]
+    /// Point 5 of the review: the record stays on this device.
+    func testTheRecordIsNotBackedUp() async throws {
+        servers = [first.id: channels("one", 1), second.id: channels("two", 1)]
         _ = await load([first, second])
-        try await persistence.save(["7"], to: Keys.favorites)
+        let url = await persistence.baseDirectoryURL().appendingPathComponent(recordFile)
+        XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    /// A backup brings back the favourites and the accounts, but not the record.
+    func testAfterARestoreWithoutTheRecordNothingMoves() async throws {
+        servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
+        let (manager, model) = try await starFive(of: first, [first, second])
         let folder = await persistence.baseDirectoryURL()
-        for hasCopy in [false, true] { // the copy fails, then the save itself
-            if hasCopy { try await persistence.save(["7"], to: favoritesCopy) }
-            try setWritable(false, folder)
-            let manager = await load([first, second])
-            try setWritable(true, folder)
-            XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7"])
-            XCTAssertNil(manager.error)
-            await assertFavorites(["7"])
-        }
-        _ = await load([first, second])
-        await assertFavorites(["\(second.id.uuidString):7"])
+        let saved = await favorites()
+
+        // Both accounts come back: the first one's favourites show, nothing moves.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
+        let restored = await load([first, second])
+        assertFive(is: "one 5", restored, model)
+        XCTAssertNotNil(restored.channels.last.flatMap { Channel.scope(ofSaved: $0.id) })
+
+        // The first account was deleted before the backup: its favourites stay hidden.
+        await delete(first, from: manager)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
+        let withoutFirst = await load([second])
+        XCTAssertNil(withoutFirst.channels.first { $0.id == "5" })
+        assertFive(is: nil, withoutFirst, model)
+        await assertFavorites(saved)
+    }
+
+    /// Point 4 of the review: an account the record doesn't know gets no IDs at all.
+    func testAnAccountMissingFromTheRecordGetsNoIDs() {
+        var record = ChannelIDRecord()
+        record.update(with: [first])
+        XCTAssertEqual(record.idPrefix(of: first), "")
+        XCTAssertNil(record.idPrefix(of: second))
     }
 
     // MARK: - Startup channel and CarPlay station
 
-    func testStartupChannelAndCarPlayStationAreConverted() async throws {
+    func testOlderStartupChannelAndCarPlayStationResolveAsBefore() async throws {
         try await persistence.save(settings(startup: "7", station: "1", "Second"), to: settingsFile)
-        servers = [first.id: channels("one", 1), second.id: channels("two", 1, 7)]
-        let manager = await load([first, second])
-        let model = settingsModel(manager)
-        await model.loadSettings()
-        await model.convertSavedChannels()
-        let saved: AppSettings = try await persistence.load(from: settingsFile)
-        let prefix = second.id.uuidString
-        XCTAssertEqual(saved.startupStreamID, "\(prefix):7")
-        XCTAssertEqual(saved.carPlayReconnectSpecificChannel, .init(channelID: "\(prefix):1", providerName: "Second"))
-        XCTAssertEqual(model.settings, saved)
-    }
-
-    func testStartupChannelAndCarPlayStationResolveBeforeTheyAreConverted() async {
         servers = [first.id: channels("one", 1), second.id: channels("two", 1, 7), UUID(): nil]
         let manager = await load([first, second, Provider(name: "Off", type: Self.xtream("off"), isEnabled: false)])
         XCTAssertEqual(manager.channel(savedAs: "7")?.name, "two 7")
@@ -311,10 +378,12 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.channel(savedAs: "1", account: "Second")?.name, "two 1")
         XCTAssertNil(manager.channel(savedAs: "7", account: "First"))
         XCTAssertNil(manager.channel(savedAs: "1", account: "Renamed"))
-        XCTAssertEqual(manager.channel(savedAs: "\(second.id.uuidString):1", account: "Second")?.name, "two 1")
+        let scoped = try XCTUnwrap(manager.channels.first { $0.name == "two 1" }?.id)
+        XCTAssertEqual(manager.channel(savedAs: scoped, account: "Renamed")?.name, "two 1")
     }
 
-    func testTwoAccountsWithTheSameName() async {
+    func testTwoAccountsWithTheSameName() async throws {
+        try await persistence.save(settings(startup: "7", station: "7", "First"), to: settingsFile)
         let same = Provider(name: "First", type: Self.xtream("two"))
         servers = [first.id: channels("one", 1), same.id: channels("two", 1, 7)]
         LastPlayedItem.channel(id: "1", providerName: "First").save()
@@ -324,27 +393,15 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(LastPlayedItem.load(), .channel(id: "1", providerName: "First"))
     }
 
-    func testAFailedSettingsSaveLeavesTheOldOnes() async throws {
-        try await persistence.save(settings(startup: "7", station: "7", "Second"), to: settingsFile)
-        servers = [first.id: channels("one", 1), second.id: channels("two", 7)]
-        let manager = await load([first, second])
-        let model = settingsModel(manager) { _, _ in throw Offline() }
-        await model.loadSettings()
-        await model.convertSavedChannels()
-        XCTAssertNil(model.refusedChange)
-        let saved: AppSettings = try await persistence.load(from: settingsFile)
-        XCTAssertEqual(saved.startupStreamID, "7")
-    }
-
-    func testDeleteAllMyDataRemovesTheRecordAndTheCopy() async throws {
+    func testDeleteAllMyDataRemovesTheRecord() async throws {
         #if os(iOS)
-        for file in [recordFile, favoritesCopy] { try await persistence.save(["x"], to: file) }
-        let manager = await load([])
+        servers = [first.id: channels("one", 1)]
+        let manager = await load([first])
+        XCTAssertNotNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
         await DataDeletionService.deleteAllData(settingsViewModel: settingsModel(manager), providerManager: manager)
-        for file in [recordFile, favoritesCopy] {
-            let exists = await persistence.fileExists(file)
-            XCTAssertFalse(exists, file)
-        }
+        let exists = await persistence.fileExists(recordFile)
+        XCTAssertFalse(exists)
+        XCTAssertNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
         #endif
     }
 
@@ -406,25 +463,6 @@ final class ChannelIDsTests: XCTestCase {
             XCTAssertTrue(restarted.favoriteChannels.isEmpty, name)
             await assertFavorites(["5"])
         }
-    }
-
-    /// An account that never loads keeps every load incomplete.
-    func testTheSavedStartupChannelIsRememberedByAnIncompleteLoad() async throws {
-        try await persistence.save(settings(startup: "5", station: "5", "First"), to: settingsFile)
-        let same = Provider(name: "First", type: Self.xtream("two"))
-        let dead = Provider(name: "Dead", type: Self.xtream("three"))
-        servers = [first.id: channels("one", 1, 5), same.id: channels("two", 1, 5), dead.id: nil]
-        let manager = await load([first, same, dead])
-        let model = settingsModel(manager)
-        await model.loadSettings()
-        servers[first.id] = channels("one", 1)
-        await manager.loadChannels()
-        XCTAssertNil(manager.channel(savedAs: "5"))
-        XCTAssertNil(manager.channel(savedAs: "5", account: "First"))
-        await delete(dead, from: manager) // a complete load
-        await model.convertSavedChannels()
-        XCTAssertEqual(model.settings.startupStreamID, "5")
-        XCTAssertEqual(model.settings.carPlayReconnectSpecificChannel?.channelID, "5")
     }
 
     func testAnAccountDeletedAndAddedAgainGetsItsChannelsBack() async throws {
@@ -526,9 +564,9 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.channels.map(\.name), ["other 1", "other 5", "one 1", "one 5"])
         XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5"])
         XCTAssertEqual(model.settings.startupStreamID.flatMap(manager.channel(savedAs:))?.name, "one 5")
-        // The station is saved with the account's name, which went with the edited one, as before this branch.
+        // The station was picked on the login that stayed; the account name doesn't move it.
         let station = try XCTUnwrap(model.settings.carPlayReconnectSpecificChannel)
-        XCTAssertEqual(manager.channel(savedAs: station.channelID, account: station.providerName)?.name, "other 5")
+        XCTAssertEqual(manager.channel(savedAs: station.channelID, account: station.providerName)?.name, "one 5")
     }
 
     // MARK: - Taps at a bad moment
@@ -547,25 +585,6 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5"])
     }
 
-    func testAStarTappedDuringTheConversion() async throws {
-        try await persistence.save(["7"], to: Keys.favorites)
-        servers = [first.id: channels("one", 1, 5), second.id: channels("two", 5, 7)]
-        let manager = await load([])
-        manager.providers = [first, second]
-        var tap: Task<Void, Never>?
-        let conversion = manager.$canConvertSavedIDs.sink { canConvert in
-            guard canConvert, tap == nil, let five = manager.channels.first(where: { $0.id == "5" }) else { return }
-            tap = Task { await manager.toggleFavorite(five) }
-        }
-        await manager.loadChannels()
-        await tap?.value
-        conversion.cancel()
-        XCTAssertNotNil(tap)
-        await assertFavorites(["\(second.id.uuidString):7", "5"])
-        await delete(first, from: manager)
-        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["two 7"])
-    }
-
     /// Without the record it isn't known whose channel an ID without an account is.
     func testNoChannelIsPickedWhileTheRecordIsLocked() async throws {
         servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
@@ -574,16 +593,16 @@ final class ChannelIDsTests: XCTestCase {
         let manager = await load([first, second])
         let model = settingsModel(manager)
         await model.loadSettings()
-        let five = try XCTUnwrap(manager.channels.first { $0.id == "5" })
+        let five = try XCTUnwrap(manager.channels.first { $0.name == "one 5" })
         await manager.toggleFavorite(five)
-        await model.updateStartupStream("5")
+        await model.updateStartupStream(five.id)
         XCTAssertNotNil(manager.refusedChange)
         XCTAssertNotNil(model.refusedChange)
         XCTAssertNil(model.settings.startupStreamID)
         XCTAssertTrue(manager.favoriteChannels.isEmpty)
         try await setReadable(true, recordFile)
         await manager.loadChannels()
-        await manager.toggleFavorite(five)
+        await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.name == "one 5" }))
         await assertFavorites(["5"])
     }
 
@@ -629,7 +648,86 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 20) // about 0.3 s; quadratic work takes minutes
         XCTAssertEqual(manager.channels.count, 60_000)
         XCTAssertEqual(manager.favoriteChannels.count, 500)
-        await assertFavorites(favorites.map { "\(second.id.uuidString):\($0)" })
+        await assertFavorites(favorites)
+    }
+
+    // MARK: - The reviewer's fuzz property
+
+    /// Random adds, deletes, edits, stars and restarts: two accounts with different logins
+    /// never share a scope, and a starred channel never shows another login's channel.
+    func testTwoLoginsNeverShareIDsAndAStarNeverMoves() async throws {
+        var random = SplitMix(seed: 55)
+        for run in 0..<40 {
+            await clear()
+            servers = [:]
+            var manager = await load([])
+            var starredOn: [String: String] = [:] // saved ID → login it was starred on
+            var steps: [String] = []
+            for _ in 0..<9 {
+                let login = ["a", "b", "c"][random.next(3)]
+                let account = manager.providers.isEmpty ? nil : manager.providers[random.next(manager.providers.count)]
+                switch random.next(6) {
+                case 0, 1:
+                    let added = Provider(name: "n", type: Self.xtream(login))
+                    servers[added.id] = channels(login, 1, 5)
+                    _ = await manager.addProvider(added, enableAllGroups: true)
+                    steps.append("add \(login)")
+                case 2:
+                    guard let account else { continue }
+                    await delete(account, from: manager)
+                    steps.append("delete \(Self.login(account))")
+                case 3:
+                    guard var edited = account else { continue }
+                    steps.append("edit \(Self.login(edited))->\(login)")
+                    edited.type = Self.xtream(login)
+                    servers[edited.id] = channels(login, 1, 5)
+                    _ = await manager.updateProvider(edited)
+                case 4:
+                    let unstarred = manager.channels.filter { !$0.isFavorite }
+                    guard !unstarred.isEmpty else { continue }
+                    let channel = unstarred[random.next(unstarred.count)]
+                    await manager.toggleFavorite(channel)
+                    if await favorites().contains(channel.id) { starredOn[channel.id] = Self.login(channel) }
+                    steps.append("star \(channel.name)")
+                default:
+                    manager = await load(manager.providers)
+                    steps.append("restart")
+                }
+                let context = "run \(run): \(steps)"
+                var loginOfScope: [String: String] = [:]
+                for channel in manager.channels {
+                    let scope = String(channel.id.dropLast(channel.sourceID.count))
+                    let known = loginOfScope.updateValue(Self.login(channel), forKey: scope)
+                    XCTAssertTrue(known == nil || known == Self.login(channel), context)
+                }
+                for (id, login) in starredOn {
+                    if let shown = manager.channel(savedAs: id) { XCTAssertEqual(Self.login(shown), login, "\(context) \(id)") }
+                }
+                for shown in manager.favoriteChannels {
+                    let isStarred = starredOn.contains { $0.value == Self.login(shown) && manager.channel(savedAs: $0.key)?.id == shown.id }
+                    XCTAssertTrue(isStarred, context)
+                }
+            }
+        }
+    }
+
+    private struct SplitMix {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next(_ bound: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var mixed = state
+            mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((mixed ^ (mixed >> 31)) % UInt64(bound))
+        }
+    }
+
+    private static func login(_ channel: Channel) -> String { String(channel.name.prefix { $0 != " " }) }
+
+    private static func login(_ account: Provider) -> String {
+        if case .xtreamCodes(_, let user, _) = account.type { return user }
+        return "?"
     }
 
     // MARK: - Helpers

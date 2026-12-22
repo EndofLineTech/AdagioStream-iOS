@@ -57,6 +57,8 @@ public actor PersistenceService {
     private let baseDirectory: URL
     /// Files that were read but can't be decoded. Replacing or deleting one keeps a copy.
     private var damaged: Set<String> = []
+    /// Kept on this device only: out of iCloud and computer backups, also their copies.
+    private static let deviceOnly: Set<String> = [Constants.StorageKeys.channelIDs]
 
     private init() {
         let appSupport = StorageLocation.applicationSupport
@@ -79,7 +81,15 @@ public actor PersistenceService {
         let data = try JSONEncoder().encode(value)
         try keepCopyIfDamaged(filename)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if Self.deviceOnly.contains(filename) { try Self.excludeFromBackup(url) } // the write made a new file
         damaged.remove(filename)
+    }
+
+    private static func excludeFromBackup(_ url: URL) throws {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
     }
 
     /// JSON-decodes the file at `filename`. Throws on read or decode failure.
@@ -124,16 +134,9 @@ public actor PersistenceService {
 
     /// Keeps the damaged file at `url` under another name, until `deleteSetAsideFiles`.
     nonisolated func copyDamagedFile(at url: URL) throws {
-        let name = "\(url.lastPathComponent).\(UUID().uuidString).unreadable"
-        try FileManager.default.copyItem(at: url, to: baseDirectory.appendingPathComponent(name))
-    }
-
-    /// Copies `filename` to `copy`, unless that exists already or nothing is stored.
-    func keepCopy(of filename: String, as copy: String) throws {
-        guard fileExists(filename), !fileExists(copy) else { return }
-        try FileManager.default.copyItem(
-            at: baseDirectory.appendingPathComponent(filename), to: baseDirectory.appendingPathComponent(copy)
-        )
+        let copy = baseDirectory.appendingPathComponent("\(url.lastPathComponent).\(UUID().uuidString).unreadable")
+        try FileManager.default.copyItem(at: url, to: copy)
+        if Self.deviceOnly.contains(url.lastPathComponent) { try Self.excludeFromBackup(copy) }
     }
 
     /// Only for Delete All My Data.
