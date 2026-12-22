@@ -166,11 +166,17 @@ final class ABSPlaceOwnerTests: XCTestCase {
     private var file: URL!
     /// Item IDs of each batch sent, by server.
     private let sent = NSLockedBox<[String: [[String]]]>([:])
+    /// The Audiobookshelf accounts on the phone.
+    private let accounts = NSLockedBox<[ABSAccount]>([])
 
     override func setUp() {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-owner-\(UUID().uuidString).json")
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { [sent] request in
+            if request.httpMethod == "GET" {  // whether the server has the item: only abs.example has them
+                let item = request.url?.lastPathComponent ?? ""
+                return request.url?.host == "abs.example" ? .init(json: #"{"id":"\#(item)"}"#) : .init(json: "{}", statusCode: 404)
+            }
             let body = Self.body(of: request)
             sent.update { $0[request.url?.host ?? "", default: []].append(body.map { "\($0["libraryItemId"] ?? "")" }) }
             XCTAssertFalse(body.contains { $0["owner"] != nil }, "the owner is never sent")
@@ -183,8 +189,14 @@ final class ABSPlaceOwnerTests: XCTestCase {
         try? FileManager.default.removeItem(at: file)
     }
 
-    private func queue(accounts: Int = 2) -> ABSProgressSyncQueue {
-        ABSProgressSyncQueue(fileURL: file, accountCount: { accounts })
+    private func queue(_ apis: [AudiobookshelfAPI]) -> ABSProgressSyncQueue {
+        have(apis)
+        return ABSProgressSyncQueue(fileURL: file, accounts: { [accounts] in accounts.value })
+    }
+
+    /// The accounts on the phone are now these.
+    private func have(_ apis: [AudiobookshelfAPI]) {
+        accounts.update { $0 = apis.map { ABSAccount(id: $0.auth.providerID, host: $0.host) } }
     }
 
     private func place(_ item: String, at time: Double = 10, updated: Int64 = 1) -> ABSProgressUpdate {
@@ -206,7 +218,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")  // same server
         let elsewhere = AudiobookshelfAPI.queueTest(host: "https://other.example", name: "ann", userID: "user-ann")
-        let queue = queue()
+        let queue = queue([ann, bob, elsewhere])
         await queue.enqueue(place("b"), via: ann)
 
         let toBob = await queue.flush(via: bob)
@@ -225,27 +237,59 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertTrue(left)
     }
 
-    /// Deleted and added again, on a new phone, or signed in with single sign-on: the same user.
+    /// Deleted and added again, on a new phone, or signed in with single sign-on: the same user,
+    /// once the account the place was played with is gone (Android's rule, second review point 5).
     func testTheSameUserAddedAgainGetsThePlace() async {
         let before = AudiobookshelfAPI.queueTest(name: "Ann", userID: "user-ann")
         let byID = AudiobookshelfAPI.queueTest(name: "", userID: "user-ann")
-        let noToken = AudiobookshelfAPI.queueTest(name: "Ann")
         let byName = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
-        let queue = queue()
+        let queue = queue([before, byID])
         await queue.enqueue(place("b", at: 30), via: before)
-        await queue.enqueue(place("c", at: 40), via: noToken)
+        let whileThere = await queue.pendingPosition(forBook: "b", via: byID)
+        XCTAssertNil(whileThere, "its own account sends it")
+        await queue.flush(via: byID)
+        XCTAssertEqual(sent.value, [:])
+
+        have([byID, byName])
         let b = await queue.pendingPosition(forBook: "b", via: byID)
-        let c = await queue.pendingPosition(forBook: "c", via: byName)
         XCTAssertEqual(b, 30)
-        XCTAssertEqual(c, 40, "a place saved before the token was there")
         await queue.flush(via: byName)
-        XCTAssertEqual(sent.value["abs.example"]?.flatMap { $0 }.sorted(), ["b", "c"])
+        XCTAssertEqual(sent.value["abs.example"]?.flatMap { $0 }, ["b"])
+    }
+
+    /// A place saved before the token was there is its own account's.
+    func testAPlaceSavedBeforeTheTokenWasThere() async {
+        let noToken = AudiobookshelfAPI.queueTest(name: "Ann", account: "ann")
+        let withToken = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "ann")
+        let queue = queue([withToken])
+        await queue.enqueue(place("c", at: 40), via: noToken)
+        let c = await queue.pendingPosition(forBook: "c", via: withToken)
+        XCTAssertEqual(c, 40)
+    }
+
+    /// A user known by name only: a server with the same key could be another one, with another
+    /// user of that name. And a server with no key is never the same one (second review point 6).
+    func testAPlaceOwnedByANameOnlyStaysWithItsAccount() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann")
+        let sameName = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let queue = queue([ann, sameName])
+        await queue.enqueue(place("b", at: 30), via: ann)
+        have([sameName])
+        let theirs = await queue.pendingPosition(forBook: "b", via: sameName)
+        XCTAssertNil(theirs)
+
+        let noKey = AudiobookshelfAPI.queueTest(host: "http:abs", name: "ann", userID: "user-ann")
+        XCTAssertEqual(ABSPlaceOwner.server(noKey.host), "")
+        await queue.enqueue(place("c", at: 30), via: noKey)
+        let snapshot = await queue.snapshot()
+        let stored = try XCTUnwrap(snapshot.first { $0.libraryItemId == "c" })
+        XCTAssertNil(stored.owner, "no key: only its own account")
     }
 
     func testTwoUsersOfOneServerKeepTheirOwnPlaces() async {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
-        let queue = queue()
+        let queue = queue([ann, bob])
         await queue.enqueue(place("b", at: 100, updated: 1), via: ann)
         await queue.enqueue(place("b", at: 200, updated: 2), via: bob)
         let forAnn = await queue.pendingPosition(forBook: "b", via: ann)
@@ -260,25 +304,63 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertNil(bobGone)
     }
 
-    /// A version before 287 stored no owner.
+    /// A version before 287 stored no owner. It is an account's while no other account is on its
+    /// host, and goes only to a server that has the item (Android's rule, second review point 7).
     func testAPlaceFromAnOlderVersion() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "bob", userID: "user-bob")
+        let elsewhere = AudiobookshelfAPI.queueTest(host: "https://other.example", name: "cy", userID: "user-cy")
         let legacy = #"[{"libraryItemId":"old","currentTime":70,"duration":1000,"progress":0.07,"isFinished":false,"lastUpdate":1}]"#
         try Data(legacy.utf8).write(to: file)
 
-        let two = queue(accounts: 2)
-        let whose = await two.pendingPosition(forBook: "old", via: ann)
-        XCTAssertNil(whose, "with two accounts it could be the other one's")
-        await two.flush(via: ann)
+        let queue = queue([ann, bob, elsewhere])
+        let whose = await queue.pendingPosition(forBook: "old", via: ann)
+        XCTAssertNil(whose, "another account on the same host: it could be the other one's")
+        await queue.flush(via: ann)
+        await queue.flush(via: bob)
         XCTAssertEqual(sent.value, [:])
-        let kept = await two.snapshot()
+        let kept = await queue.snapshot()
         XCTAssertEqual(kept.map(\.libraryItemId), ["old"], "kept for when it is clear whose it is")
 
-        let one = queue(accounts: 1)
-        let resumed = await one.pendingPosition(forBook: "old", via: ann)
+        have([ann, elsewhere])
+        let resumed = await queue.pendingPosition(forBook: "old", via: ann)
         XCTAssertEqual(resumed, 70)
-        await one.flush(via: ann)
+        await queue.flush(via: elsewhere)
+        XCTAssertEqual(sent.value, [:], "that server doesn't have the item")
+        await queue.flush(via: ann)
         XCTAssertEqual(sent.value, ["abs.example": [["old"]]])
+    }
+
+    /// A place stored by an older version, while there are two accounts on one server: the newer
+    /// place Ann's server took must not be set back by it once Bob's account is gone, also after
+    /// a restart (second review point 1).
+    func testAnOldPlaceASyncPassedOverNeverSetsThatServerBack() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let legacy = #"[{"libraryItemId":"old","currentTime":70,"duration":1000,"progress":0.07,"isFinished":false,"lastUpdate":1}]"#
+        try Data(legacy.utf8).write(to: file)
+        let queue = queue([ann, bob])
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "old"), before: Date(timeIntervalSince1970: 1), via: ann)
+
+        have([ann])
+        for running in [queue, ABSProgressSyncQueue(fileURL: file, accounts: { [accounts] in accounts.value })] {
+            let resumed = await running.pendingPosition(forBook: "old", via: ann)
+            XCTAssertNil(resumed)
+            await running.flush(via: ann)
+            XCTAssertEqual(sent.value, [:])
+        }
+    }
+
+    /// Two flushes of one account at once send its places once: between them the server may take
+    /// a newer place, which the second one would set back (second review point 4).
+    func testTwoFlushesAtOnceSendOnce() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let queue = queue([ann])
+        await queue.enqueue(place("b", at: 30), via: ann)
+        async let first = queue.flush(via: ann)
+        async let second = queue.flush(via: ann)
+        _ = await (first, second)
+        XCTAssertEqual(sent.value, ["abs.example": [["b"]]])
     }
 
     /// A sync that hangs and fails after a newer one went through: the server must not be set back
@@ -286,7 +368,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
     func testAnOlderPlaceIsRefusedOnceTheServerHasANewerOne() async {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
-        let queue = queue()
+        let queue = queue([ann, bob])
         await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date(timeIntervalSince1970: 1), via: ann)  // 1000
         await queue.enqueue(place("b", at: 10, updated: 4), via: ann)  // the first sync fails at last
         let refused = await queue.pendingPosition(forBook: "b", via: ann)
@@ -308,7 +390,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
     /// A sync still running at Delete All finishes later: its place must not come back (point 3).
     func testAPlaceMadeBeforeDeleteAllIsRefused() async {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
-        let queue = queue()
+        let queue = queue([ann])
         let before = place("b", at: 30, updated: Int64(Date().timeIntervalSince1970 * 1000) - 1)
         await queue.deleteAll()
         await queue.enqueue(before, via: ann)
@@ -324,7 +406,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
     func testAnAccountWithNoKnownUserKeepsItsPlaces() async {
         let sso = AudiobookshelfAPI.queueTest(name: "", account: "sso-1")
         let other = AudiobookshelfAPI.queueTest(name: "", account: "sso-2")
-        let queue = queue()
+        let queue = queue([sso, other])
         await queue.enqueue(place("b", at: 30), via: sso)
         let mine = await queue.pendingPosition(forBook: "b", via: sso)
         let theirs = await queue.pendingPosition(forBook: "b", via: other)
@@ -345,12 +427,13 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:13378")!), "abs.example:13378")
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://[fe80::1]:8080/abs/")!), "[fe80::1]:8080/abs")
 
-        let typed = AudiobookshelfAPI.queueTest(host: "https://ABS.example:443/", name: "ann")
-        let same = AudiobookshelfAPI.queueTest(host: "https://abs.example", name: "ann")
-        let port = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "ann")
-        let path = AudiobookshelfAPI.queueTest(host: "https://abs.example/other", name: "ann")
-        let queue = queue()
+        let typed = AudiobookshelfAPI.queueTest(host: "https://ABS.example:443/", name: "ann", userID: "user-ann")
+        let same = AudiobookshelfAPI.queueTest(host: "https://abs.example", name: "ann", userID: "user-ann")
+        let port = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "ann", userID: "user-ann")
+        let path = AudiobookshelfAPI.queueTest(host: "https://abs.example/other", name: "ann", userID: "user-ann")
+        let queue = queue([typed])
         await queue.enqueue(place("b", at: 30), via: typed)
+        have([same, port, path])  // added again
         let forSame = await queue.pendingPosition(forBook: "b", via: same)
         let forPort = await queue.pendingPosition(forBook: "b", via: port)
         let forPath = await queue.pendingPosition(forBook: "b", via: path)

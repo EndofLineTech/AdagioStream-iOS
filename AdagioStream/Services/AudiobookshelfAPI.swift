@@ -366,10 +366,15 @@ struct ABSPlaceOwner {
     /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.
     func key(for item: String) -> String? { keys(for: item).first }
 
+    /// The owner hash by the user ID, the only one another account of the same user may take a place
+    /// by: a name can be someone else's on another server with the same key.
+    func idKey(for item: String) -> String? { users.first?.hasPrefix("id ") == true ? key(for: item) : nil }
+
     /// The hashes this account's places in `item` may carry. The item in the hash keeps the same
-    /// user's places in two items from looking alike.
+    /// user's places in two items from looking alike. None without a server key: '' is no server.
     func keys(for item: String) -> [String] {
-        users.map { user in
+        guard !server.isEmpty else { return [] }
+        return users.map { user in
             SHA256.hash(data: Data("\(item) \(server) \(user)".utf8)).map { String(format: "%02x", $0) }.joined()
         }
     }

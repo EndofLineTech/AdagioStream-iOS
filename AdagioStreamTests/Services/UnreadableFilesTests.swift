@@ -504,17 +504,12 @@ final class UnreadableFilesTests: XCTestCase {
                 sent += Self.body(of: request).map(\.libraryItemId)
                 return .init(json: "{}")
             }
-            let host = URL(string: "https://abs.example")!
-            let auth = AudiobookshelfAuth(
-                host: host, username: "u", password: "p", providerID: "queue", session: MockURLProtocolHandler.makeSession(),
-                loadTokens: { _ in .init(accessToken: "a", refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
-            )
             var flushing = queue
             if isClosedAfterUnlock {
                 _ = await queue.isEmpty  // read once the phone is unlocked
                 flushing = ABSProgressSyncQueue(fileURL: file)
             }
-            let wasSent = await flushing.flush(via: AudiobookshelfAPI(host: host, auth: auth))
+            let wasSent = await flushing.flush(via: .queueTest(name: "u"))  // the same account
             XCTAssertTrue(wasSent, what)
             XCTAssertEqual(sent, ["c"], what)
             XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), what)
