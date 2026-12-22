@@ -253,18 +253,21 @@ final class LiveCaptureTests: XCTestCase {
 
     /// Whichever arrives first, the refusal or the response that carries it.
     func testARefusedRedirectIsNeverJustAStatus() {
-        server = LocalStreamServer { $0.head("302 Found", ["Location: rtsp://example.invalid/x", "Content-Length: 0"]) }
-        let url = server.url("/")
         let lock = NSLock()
-        var statuses = 0, refusals = 0, isDone = false
-        // A busy machine, where the reader wakes up late. Always busy, it wouldn't
-        // get its turn for seconds on a small one.
+        var statuses = 0, refusals = 0, isDone = false, busyUntil = Date.distantPast
+        // A machine that is busy as the answer comes, so the reader wakes up late.
+        // Only then: busy all the time, a 3-core CI machine never let the reader
+        // run, and ten opens of up to 5 s took over 60 s.
+        server = LocalStreamServer { connection in
+            lock.withLock { busyUntil = Date().addingTimeInterval(0.1) }
+            connection.head("302 Found", ["Location: rtsp://example.invalid/x", "Content-Length: 0"])
+        }
+        let url = server.url("/")
         for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
             let thread = Thread {
                 while !lock.withLock({ isDone }) {
-                    let end = Date().addingTimeInterval(0.005)
-                    while Date() < end {}
-                    usleep(5_000)
+                    let end = lock.withLock { busyUntil }
+                    if Date() < end { while Date() < end {} } else { usleep(1_000) }
                 }
             }
             thread.qualityOfService = .userInitiated
