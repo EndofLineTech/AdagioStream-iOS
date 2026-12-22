@@ -1034,15 +1034,17 @@ extension AudioPlayerService {
                     duration: duration
                 )
                 // What was queued offline before is out of date, and would set the server back.
-                if (200...299).contains(status) { await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent, via: api) }
-                if status == 404 {
-                    self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
+                if (200...299).contains(status) {
+                    await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent, via: api)
+                } else if status == 404, self.audiobookSession?.sessionID == sessionID {
                     // Only reopen if we're still playing this same book.
-                    if self.audiobookSession?.sessionID == sessionID {
-                        self.reopenAudiobookSession(session)
-                    } else {
-                        await ABSProgressSyncQueue.shared.enqueue(update, via: api)  // its last place
-                    }
+                    self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
+                    self.reopenAudiobookSession(session)
+                } else {
+                    // Not taken (a 5xx, or a closed book's expired session): sent when the server
+                    // takes places again, unless it has a newer one by then (beads_mobilemusic-mla2).
+                    self.log.log("audiobook sync HTTP \(status) — place queued", category: .player)
+                    await ABSProgressSyncQueue.shared.enqueue(update, via: api)
                 }
             } catch {
                 self.log.log("audiobook sync error: \(error)", category: .player)
