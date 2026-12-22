@@ -75,17 +75,9 @@ struct NavidromeAddToPlaylistSheet: View {
             } message: {
                 Text("Enter a name for the new playlist.")
             }
-            .alert(
-                "Error",
-                isPresented: Binding(
-                    get: { viewModel.playlistEditError != nil },
-                    set: { if !$0 { viewModel.clearPlaylistEditError() } }
-                )
-            ) {
-                Button("OK") { viewModel.clearPlaylistEditError() }
-            } message: {
-                Text(viewModel.playlistEditError ?? "")
-            }
+            // No error alert here: the sheet closes after every add or create,
+            // so the screen that opened it shows the error
+            // (beads_mobilemusic-ood1).
         }
         .presentationDetents([.medium, .large])
     }

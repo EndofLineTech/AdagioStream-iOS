@@ -166,6 +166,148 @@ final class NavidromeAPITests: XCTestCase {
                        "Expected original request + 1 retry")
     }
 
+    // MARK: - Playlist changes are sent as form POSTs (beads_mobilemusic-aihb)
+
+    /// The parameters of a playlist change: a form-encoded POST body, with
+    /// nothing (login included) in the URL. URLSession may resend a GET on its
+    /// own when a reused connection drops; a resent remove-by-index would
+    /// remove the next song.
+    private func formItems(of request: URLRequest?, file: StaticString = #filePath, line: UInt = #line) -> [URLQueryItem] {
+        XCTAssertEqual(request?.httpMethod, "POST", file: file, line: line)
+        XCTAssertNil(request?.url?.query, "no parameters or login in the URL", file: file, line: line)
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "Content-Type"),
+                       "application/x-www-form-urlencoded", file: file, line: line)
+        let body = String(decoding: request?.httpBody ?? Data(), as: UTF8.self)
+        return body.split(separator: "&").map { pair in
+            let parts = pair.split(separator: "=", maxSplits: 1).map {
+                String($0).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+            }
+            return URLQueryItem(name: parts[0], value: parts.count > 1 ? parts[1] : "")
+        }
+    }
+
+    func testPlaylistNameWithFormCharactersSurvivesThePostBody() async throws {
+        MockURLProtocolHandler.responseQueue = [.init(json: Fixtures.pingOK)]
+
+        _ = try await api.createPlaylist(name: "Rock & Roll + Blues = 100%")
+
+        let items = formItems(of: MockURLProtocolHandler.capturedRequests.first)
+        XCTAssertEqual(items.first(where: { $0.name == "name" })?.value, "Rock & Roll + Blues = 100%")
+    }
+
+    // Navidrome before 0.51 and other Subsonic servers read only the URL: a
+    // POSTed change comes back as error 10 (required parameter missing) and
+    // changes nothing, so it is sent once more as a GET.
+    private static let missingParameterJSON = """
+    {"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":10,"message":"Required parameter is missing: playlistId"}}}
+    """
+
+    private func assertFallsBackToGetOnce(_ call: () async throws -> Void, expecting param: String,
+                                          file: StaticString = #filePath, line: UInt = #line) async throws {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.missingParameterJSON), .init(json: Fixtures.pingOK)]
+
+        try await call()
+
+        let requests = MockURLProtocolHandler.capturedRequests
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "GET"], file: file, line: line)
+        let items = URLComponents(url: requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertTrue(items.contains { $0.name == param }, "the GET carries the change", file: file, line: line)
+        XCTAssertTrue(items.contains { $0.name == "u" }, "and the login", file: file, line: line)
+    }
+
+    func testUpdatePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({
+            try await self.api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+        }, expecting: "songIndexToRemove")
+    }
+
+    func testCreatePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({ _ = try await self.api.createPlaylist(name: "Mix") }, expecting: "name")
+    }
+
+    func testDeletePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({ try await self.api.deletePlaylist(id: "pl1") }, expecting: "id")
+    }
+
+    func testGetFallbackHappensOnlyOnce() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.missingParameterJSON)]  // repeats
+        do {
+            try await api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+            XCTFail("expected error 10")
+        } catch NavidromeAPI.APIError.subsonicError(let code, _) {
+            XCTAssertEqual(code, 10)
+        } catch {
+            XCTFail("expected .subsonicError(10), got \(error)")
+        }
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.map(\.httpMethod), ["POST", "GET"])
+    }
+
+    func testOtherPostErrorsAreNotResentAsGet() async {
+        let notFound = """
+        {"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Not found"}}}
+        """
+        MockURLProtocolHandler.responseQueue = [.init(json: notFound), .init(json: Fixtures.pingOK)]
+        do {
+            try await api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+            XCTFail("expected error 70")
+        } catch {}
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1)
+    }
+
+    // MARK: - Network errors never carry the login (beads_mobilemusic-ood1)
+
+    func testUnreachableErrorKeepsNoRequestURL() async {
+        // The mock fails like URLSession does: the failing URL, login
+        // included, is in the URLError.
+        MockURLProtocolHandler.responseQueue = [.init(data: Data(), statusCode: -1)]
+        do {
+            try await api.ping()
+            XCTFail("expected .unreachable")
+        } catch {
+            guard case NavidromeAPI.APIError.unreachable = error else {
+                return XCTFail("expected .unreachable, got \(error)")
+            }
+            let everything = String(reflecting: error)
+            XCTAssertFalse(everything.contains("alice"), everything)
+            XCTAssertFalse(everything.contains("navidrome.example.com"), everything)
+        }
+    }
+
+    // MARK: - Playlist changes are never retried (beads_mobilemusic-aihb)
+
+    // A 5xx can arrive after the server already made the change; a retried
+    // remove-by-index would then remove the next song.
+    private func assertNoRetryOn502(_ call: () async throws -> Void,
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: "{}", statusCode: 502),
+            .init(json: Fixtures.pingOK, statusCode: 200),
+        ]
+        do {
+            try await call()
+            XCTFail("expected .serverError(502)", file: file, line: line)
+        } catch NavidromeAPI.APIError.serverError(let code) {
+            XCTAssertEqual(code, 502, file: file, line: line)
+        } catch {
+            XCTFail("expected .serverError(502), got \(error)", file: file, line: line)
+        }
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1, "no retry", file: file, line: line)
+    }
+
+    func testUpdatePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { try await self.api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1]) }
+    }
+
+    func testCreatePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { _ = try await self.api.createPlaylist(name: "Mix", songIds: ["s1"]) }
+    }
+
+    func testDeletePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { try await self.api.deletePlaylist(id: "pl1") }
+    }
+
     // MARK: - Non-Subsonic body → .notSubsonicServer
 
     func testHTMLBodyThrowsNotSubsonicServer() async {
@@ -800,7 +942,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/createPlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("name"), "My Mix")
@@ -822,7 +964,7 @@ final class NavidromeAPITests: XCTestCase {
         _ = try await api.createPlaylist(name: "Mix", songIds: ["s1", "s2", "s3"])
 
         let captured = MockURLProtocolHandler.capturedRequests.first
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         let songIds = items.filter { $0.name == "songId" }.compactMap { $0.value }
 
         XCTAssertEqual(songIds.sorted(), ["s1", "s2", "s3"])
@@ -895,7 +1037,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/updatePlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
         func all(_ name: String) -> [String] { items.filter { $0.name == name }.compactMap { $0.value } }
 
@@ -926,7 +1068,7 @@ final class NavidromeAPITests: XCTestCase {
         try await api.updatePlaylist(playlistId: "pl-2")
 
         let captured = MockURLProtocolHandler.capturedRequests.first
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("playlistId"), "pl-2")
@@ -980,7 +1122,7 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertNotNil(captured)
         XCTAssertEqual(captured?.url?.path, "/rest/deletePlaylist.view")
 
-        let items = URLComponents(string: captured?.url?.absoluteString ?? "")?.queryItems ?? []
+        let items = formItems(of: captured)
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
 
         XCTAssertEqual(q("id"), "pl-del")
