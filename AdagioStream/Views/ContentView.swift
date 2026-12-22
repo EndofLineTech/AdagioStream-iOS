@@ -215,7 +215,7 @@ struct ContentView: View {
 
         // If channels are already loaded, play immediately
         let visible = providerManager.visibleChannels
-        if let channel = visible.first(where: { $0.id == startupID }) {
+        if let channel = providerManager.channel(savedAs: startupID) {
             audioPlayer.playStartupStation(channel, in: visible)
             return
         }
@@ -224,7 +224,7 @@ struct ContentView: View {
         for await _ in providerManager.$channels.values {
             let vis = providerManager.visibleChannels
             guard !vis.isEmpty else { continue }
-            if let channel = vis.first(where: { $0.id == startupID }) {
+            if let channel = providerManager.channel(savedAs: startupID) {
                 audioPlayer.playStartupStation(channel, in: vis)
             }
             return

@@ -179,7 +179,7 @@ struct PlaybackSettingsView: View {
 
     private var startupStreamBinding: Binding<String?> {
         Binding(
-            get: { viewModel.settings.startupStreamID },
+            get: { viewModel.settings.startupStreamID.map(providerManager.channelID(savedAs:)) },
             set: { newValue in
                 Task { await viewModel.updateStartupStream(newValue) }
             }
@@ -200,10 +200,8 @@ struct PlaybackSettingsView: View {
         // sortedVisibleGroups may not have loaded/matched yet (channel-list
         // reload race) — fall back to the stored id so the row never reads
         // as empty while still identifying what's configured.
-        let name = providerManager.channels.first(where: {
-            $0.id == ref.channelID && $0.providerName == ref.providerName
-        })?.name
-        return name ?? ref.channelID
+        let name = providerManager.channel(savedAs: ref.channelID, account: ref.providerName)?.name
+        return name ?? Channel.sourceID(ofSaved: ref.channelID)
     }
 
     private var espnLivePollBinding: Binding<ESPNLivePollInterval> {

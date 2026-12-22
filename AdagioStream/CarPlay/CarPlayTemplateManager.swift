@@ -473,7 +473,7 @@ class CarPlayTemplateManager: NSObject {
         hasAttemptedStartupStream = true
         // Play in background without navigating to Now Playing —
         // keeps the user on the channel list so they can quickly switch
-        if let channel = providerManager.visibleChannels.first(where: { $0.id == streamID }),
+        if let channel = providerManager.channel(savedAs: streamID),
            audioPlayer.playStartupStation(channel, in: providerManager.visibleChannels) {
             log.log("Auto-playing startup channel: \"\(channel.name)\"", category: .carplay)
             updateRootSections()
@@ -593,9 +593,7 @@ class CarPlayTemplateManager: NSObject {
             // any new-format write has happened after upgrading.
             switch LastPlayedItem.load() {
             case .channel(let id, let providerName):
-                guard let channel = providerManager.visibleChannels.first(where: {
-                    $0.id == id && $0.providerName == providerName
-                }) else { return nil }
+                guard let channel = providerManager.channel(savedAs: id, account: providerName) else { return nil }
                 return .channel(channel)
             case .audiobook(let id):
                 return .audiobook(id: id)
@@ -605,14 +603,12 @@ class CarPlayTemplateManager: NSObject {
                 return .podcastEpisode(showId: showId, episodeId: episodeId)
             case nil:
                 guard let id = UserDefaults.standard.string(forKey: "lastPlayedChannelID") else { return nil }
-                guard let channel = providerManager.visibleChannels.first(where: { $0.id == id }) else { return nil }
+                guard let channel = providerManager.channel(savedAs: id) else { return nil }
                 return .channel(channel)
             }
         case .specific:
             guard let ref = carPlayReconnectSpecificChannel else { return nil }
-            guard let channel = providerManager.visibleChannels.first(where: {
-                $0.id == ref.channelID && $0.providerName == ref.providerName
-            }) else { return nil }
+            guard let channel = providerManager.channel(savedAs: ref.channelID, account: ref.providerName) else { return nil }
             return .channel(channel)
         }
     }
