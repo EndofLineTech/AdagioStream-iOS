@@ -608,4 +608,109 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
 
         XCTAssertEqual(vm.genreTracks.count, 2, "loadMore must no-op when hasMore is false")
     }
+
+    // MARK: - Playlist remove: lost server answer (beads_mobilemusic-aihb)
+
+    private static let playlistThreeJSON = """
+    {"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{
+        "id":"pl1","name":"Chill Mix","songCount":3,"duration":900,"entry":[
+            {"id":"t1","albumId":"al1","artistId":"ar1","title":"Airbag"},
+            {"id":"t2","albumId":"al1","artistId":"ar1","title":"Paranoid Android"},
+            {"id":"t3","albumId":"al1","artistId":"ar1","title":"Lucky"}
+        ]
+    }}}
+    """
+
+    /// What the server holds after it removed t2.
+    private static let playlistWithoutT2JSON = """
+    {"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{
+        "id":"pl1","name":"Chill Mix","songCount":2,"duration":600,"entry":[
+            {"id":"t1","albumId":"al1","artistId":"ar1","title":"Airbag"},
+            {"id":"t3","albumId":"al1","artistId":"ar1","title":"Lucky"}
+        ]
+    }}}
+    """
+
+    private static let updatePlaylistPath = "/rest/updatePlaylist.view"
+
+    private func loadThreeTrackPlaylist() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.playlistThreeJSON)]
+        await vm.loadPlaylist(id: "pl1")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t2", "t3"])
+        MockURLProtocolHandler.reset()
+    }
+
+    private var requestedPaths: [String] {
+        MockURLProtocolHandler.capturedRequests.compactMap { $0.url?.path }
+    }
+
+    func testRemoveFailureReloadsThePlaylistFromTheServer() async {
+        await loadThreeTrackPlaylist()
+        // The server removed t2, but its answer never arrived.
+        MockURLProtocolHandler.responder = { request in
+            request.url?.path == Self.updatePlaylistPath
+                ? .init(data: Data(), statusCode: -1)
+                : .init(json: Self.playlistWithoutT2JSON)
+        }
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1])
+
+        XCTAssertNotNil(vm.playlistEditError)
+        XCTAssertEqual(requestedPaths, [Self.updatePlaylistPath, "/rest/getPlaylist.view"])
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"],
+                       "the next index must point at the server's list, not the old one")
+    }
+
+    func testRemoveFailureWithFailedReloadLeavesNoListToEdit() async {
+        await loadThreeTrackPlaylist()
+        MockURLProtocolHandler.responder = { _ in .init(data: Data(), statusCode: -1) }
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1])
+
+        XCTAssertNotNil(vm.playlistEditError)
+        XCTAssertTrue(vm.playlistTracks.isEmpty, "a stale list must not stay editable")
+        guard case .error = vm.playlistTracksState else {
+            return XCTFail("expected the error state, got \(vm.playlistTracksState)")
+        }
+    }
+
+    func testSecondRemoveIsIgnoredWhileOneIsStillWaitingForTheServer() async throws {
+        await loadThreeTrackPlaylist()
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.responder = { request in
+            if request.url?.path == Self.updatePlaylistPath {
+                _ = gate.wait(timeout: .now() + 3)
+                return .init(json: Self.okEmptyJSON)
+            }
+            return .init(json: Self.playlistWithoutT2JSON)
+        }
+
+        let first = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1]) }
+        for _ in 0..<300 where !requestedPaths.contains(Self.updatePlaylistPath) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Index 2 is "Lucky" only until the first remove lands.
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [2])
+        gate.signal()
+        await first.value
+
+        XCTAssertEqual(requestedPaths.filter { $0 == Self.updatePlaylistPath }.count, 1)
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    // MARK: - Add to playlist error (beads_mobilemusic-ood1)
+
+    func testAddToPlaylistErrorNeverShowsTheServerAddress() async throws {
+        // Apple's own text for this error names the host.
+        MockURLProtocolHandler.stubbedError = URLError(.serverCertificateUntrusted, userInfo: [
+            NSLocalizedDescriptionKey: "The certificate for this server is invalid. You might be connecting to a server that is pretending to be “navidrome.example.com” which could put your confidential information at risk.",
+            NSURLErrorFailingURLStringErrorKey: "http://navidrome.example.com/rest/updatePlaylist.view",
+        ])
+
+        await vm.addTrackToPlaylist(playlistId: "pl1", trackId: "t1")
+
+        let message = try XCTUnwrap(vm.playlistEditError)
+        XCTAssertTrue(message.hasPrefix("Cannot reach the server"), message)
+        XCTAssertFalse(message.contains("navidrome.example.com"), message)
+    }
 }

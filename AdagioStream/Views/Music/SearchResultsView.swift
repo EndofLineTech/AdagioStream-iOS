@@ -40,6 +40,19 @@ struct SearchResultsView: View {
                     api: api
                 )
             }
+            // beads_mobilemusic-ood1: the add-to-playlist sheet closes right
+            // after a failed add, so the error is shown here, once it is gone.
+            .alert(
+                "Error",
+                isPresented: Binding(
+                    get: { viewModel.playlistEditError != nil && trackForAddToPlaylist == nil },
+                    set: { if !$0 { viewModel.clearPlaylistEditError() } }
+                )
+            ) {
+                Button("OK") { viewModel.clearPlaylistEditError() }
+            } message: {
+                Text(viewModel.playlistEditError ?? "")
+            }
     }
 
     @ViewBuilder

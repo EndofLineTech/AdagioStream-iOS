@@ -240,7 +240,7 @@ struct PlaylistDetailView: View {
             .alert(
                 "Error",
                 isPresented: Binding(
-                    get: { viewModel.playlistEditError != nil },
+                    get: { viewModel.playlistEditError != nil && trackForAddToPlaylist == nil },
                     set: { if !$0 { viewModel.clearPlaylistEditError() } }
                 )
             ) {

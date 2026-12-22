@@ -126,15 +126,24 @@ extension NavidromeLibraryViewModel {
     ///
     /// Subsonic removal is index-based (0-origin position in the playlist).
     /// The caller must pass the correct indices relative to the current track list.
+    ///
+    /// beads_mobilemusic-aihb: the playlist is reloaded after a failure too.
+    /// A lost answer (timeout, dropped connection) can hide a remove the server
+    /// already made; keeping the old list would make the next index point at
+    /// the wrong song. If that reload fails, `loadPlaylist` leaves an empty
+    /// list in the error state, so nothing stale can be removed.
     public func removeTracksFromPlaylist(playlistId: String, indexes: [Int]) async {
+        guard !isRemovingPlaylistTracks else { return }
+        isRemovingPlaylistTracks = true
+        defer { isRemovingPlaylistTracks = false }
         do {
             try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: indexes)
-            await loadPlaylist(id: playlistId)
         } catch let apiErr as NavidromeAPI.APIError {
             playlistEditError = apiErr.errorDescription ?? "Failed to remove track."
         } catch {
             playlistEditError = error.localizedDescription
         }
+        await loadPlaylist(id: playlistId)
     }
 
     /// Adds a track to an existing playlist, then refreshes the playlist detail

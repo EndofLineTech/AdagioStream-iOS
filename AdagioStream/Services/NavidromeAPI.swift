@@ -78,8 +78,10 @@ public struct NavidromeAPI {
             switch self {
             case .invalidURL:
                 return "Invalid server URL."
-            case .unreachable(let e):
-                return "Cannot reach the server: \(e.localizedDescription)"
+            case .unreachable:
+                // Fixed text: Apple's own error text can name the host
+                // (e.g. an untrusted certificate). beads_mobilemusic-ood1
+                return "Cannot reach the server. Check your server address and network."
             case .timedOut:
                 return "The request timed out. Check your server address and network."
             case .serverError(let code):
