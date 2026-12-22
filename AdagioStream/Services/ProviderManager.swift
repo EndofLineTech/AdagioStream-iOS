@@ -1026,10 +1026,12 @@ public final class ProviderManager: ObservableObject {
         if let stored {
             idRecord = stored
             savedIDRecord = stored
+            isIDRecordNew = false
         } else if unreadable[file] == .undecodable || owner != nil {
             // Damaged (saving keeps a copy), or lost with a restored backup or on a new phone.
             DebugLogger.shared.log("The channel ID record is damaged or missing: a new one is made", category: .providers)
             idRecord = ChannelIDRecord(replacingFor: providers.first { $0.id.uuidString == owner })
+            isIDRecordNew = false // an earlier load may have read nothing; saved IDs aren't older ones now
         } else {
             if !isIDRecordNew { idRecord = ChannelIDRecord() }
             isIDRecordNew = true
