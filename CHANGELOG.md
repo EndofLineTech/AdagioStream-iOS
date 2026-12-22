@@ -69,6 +69,16 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- With two Audiobookshelf accounts, a place saved offline now goes only to the account
+  and server it was played with. Places saved while the phone was still locked after a
+  restart are no longer lost when iOS closes the app before you unlock it.
+- Playing another audiobook or episode first saves where the last one stopped, or keeps
+  it to send later, before its session is closed.
+- A phone call or Siri now pauses an audiobook or podcast and saves its place. It goes on
+  after the call only when iOS says it may, so the sleep timer and the end of a chapter
+  wait too.
+- A song that is paused, or stopped by the sleep timer, in the first second after it
+  goes on keeps its place instead of starting over.
 - The startup channel no longer replaces a song or audiobook that is already loaded,
   playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or
