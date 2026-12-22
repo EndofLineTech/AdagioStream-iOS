@@ -143,6 +143,16 @@ final class AudiobookshelfOIDCTests: XCTestCase {
         }
     }
 
+    func testErrorDetailHidesALoginAlsoOneCutOffByTheCap() throws {
+        func detail(_ body: String) throws -> String {
+            try XCTUnwrap(AudiobookshelfOIDC.safeErrorDetail(from: Data(body.utf8)))
+        }
+        let cut = try detail(String(repeating: "x", count: 180) + " http://h/live/alice/s3cret/1.ts?token=tok999")
+        XCTAssertFalse(cut.contains("alice") || cut.contains("s3"), cut)
+        XCTAssertFalse(try detail(#"{"token":"tok999"}"#).contains("tok999"))
+        XCTAssertEqual(try detail("Error in callback\n"), "Error in callback")
+    }
+
     // MARK: - PKCE (wv4.2)
 
     func testPKCEVerifierLengthAndCharset() {

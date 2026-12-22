@@ -584,7 +584,7 @@ struct AddProviderView: View {
             guard !Task.isCancelled else { return }
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             DebugLogger.shared.log(
-                "ABS discovery failed for \(host.absoluteString): \(message)",
+                "ABS discovery failed for \(host.redactedForLog): \(message)",
                 category: .general
             )
             absDiscoveryPhase = .failed(message)

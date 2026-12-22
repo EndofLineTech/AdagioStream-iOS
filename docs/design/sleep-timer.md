@@ -276,7 +276,7 @@ point names one.
 - From one hour, the pill shows `1:00:00`. Speech uses the singular `1 minute
   remaining`.
 - Only the listener's own play starts sound after a fire. The startup station
-  starts only when nothing is loaded, playing or paused.
+  starts only when nothing is loaded, playing, paused or waiting for a call to end.
 - iOS: a fire in the last second of a file counts as its end, so that the saved
   position can be opened again.
 - iOS: End of chapter follows the player's position, which can be up to 0.4 s

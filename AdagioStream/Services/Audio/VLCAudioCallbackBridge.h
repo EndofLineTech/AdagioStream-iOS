@@ -86,6 +86,10 @@ NS_ASSUME_NONNULL_BEGIN
                           sampleRate:(uint32_t)sampleRate
                             channels:(uint32_t)channels;
 
+/// Milliseconds into the file, from libVLC itself. `player.time` is what the
+/// main queue has got round to. -1 when nothing is open.
++ (int64_t)timeOfPlayer:(VLCMediaPlayer *)player;
+
 /// Pull up to `maxFrames` stereo frames from the ring buffer and
 /// de-interleave them into the planar `left` and `right` channel
 /// destinations.  Returns the number of frames actually written.

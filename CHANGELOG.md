@@ -69,11 +69,68 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- With two Audiobookshelf accounts, a place saved offline now goes only to the account
+  and server it was played with, also for a single sign-on account with no user name,
+  and for two servers on one machine (another port or path). The same user's account
+  added again takes it only once the old account is gone.
+- A place saved by an older version goes only to a server that has the book, and waits
+  while two accounts are on the same server.
+- A place that couldn't be sent is never sent after a newer one the server already has,
+  also after a restart, and a place from before Delete All My Data no longer comes back.
+- Playing another audiobook or episode first saves where the last one stopped, or keeps
+  it to send later (also when the server has an error, or no longer knows the session),
+  before its session is closed. Choosing the book that is playing goes on from where it is.
+- A phone call or Siri now pauses an audiobook or podcast and saves its place. It goes on
+  after the call only when iOS says it may, so the sleep timer and the end of a chapter
+  wait too. When Siri starts a call, the book waits for the end of the call.
+- A song that is paused, or stopped by the sleep timer, in the first second after it
+  goes on keeps its place instead of starting over.
+- Logins no longer reach the debug log, a shared log or an error message. The log
+  names only a server's address and port; a shared log is cleaned again first, so
+  lines from older versions are covered too.
+- The data export hides passwords and tokens. In every address it writes (servers,
+  playlists, logos and artwork), it keeps only the scheme, server and port, and the
+  last part of the path when it's a stream number such as `12` or `12.ts`; any login,
+  the rest of the path, the parameters and anything after `#` show as `***`. An
+  address whose login can't be told from its server shows as `http://***`. Account
+  user names are still exported.
+- The debug log and its previous copy are always left out of backups, and a new log
+  starts with its header again. Before, the crash reporter created the file first,
+  so neither happened.
 - The startup channel no longer replaces a song or audiobook that is already loaded,
-  playing or paused, when the app opens or CarPlay connects.
+  playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or
   sent to the background while it is still opening or jumping to another spot.
 - Moving to another spot in a paused song is kept when you press play.
+- Songs, audiobooks and podcasts are heard to the very end. The last second or two
+  used to be cut off.
+- If the next episode, or the next file of a book, can't be opened for lack of signal,
+  it opens when the network is back within 5 minutes, or when you press Play once.
+- Losing the connection in the middle of an episode or book no longer marks it finished
+  or skips the rest. It goes on from the same place.
+- Pausing in the last second of a book file or episode and pressing Play goes on with
+  what comes next. After the last one, Play closes the player.
+- Progress saved offline no longer sets an audiobook or episode back on the server after
+  you have listened further online.
+- An audiobook that has been open for long no longer signs you out of Audiobookshelf.
+- Losing the network, or a server that is busy, no longer signs you out of Audiobookshelf.
+- Moving to another spot in an audiobook or episode that has been open for long no longer
+  stops it.
+- Going on to the next episode no longer skips one that has minutes left.
+- Playing an audiobook or episode again after a long pause no longer fails with an error.
+- A finished download starts from the beginning when you play it again.
+- What you choose in the last moments of an episode is no longer replaced by the next
+  episode.
+- A station that was still connecting when a call came in no longer starts during the
+  call. It plays live afterwards.
+- Pressing Play or LIVE during a call no longer throws away the saved audio.
+- An audiobook or episode that takes long to open no longer replaces a station or song
+  started in the meantime.
+- "This stream couldn't be played" no longer shows for a station or song that has only
+  just started to load.
+- The stream quality is shown in real kbps. It was 8 times too low.
+- The lock screen and CarPlay show the program title as soon as its guide arrives.
+- The buffer setting changes when you let go of the slider.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).

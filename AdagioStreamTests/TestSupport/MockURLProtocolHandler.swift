@@ -17,6 +17,7 @@ final class MockURLProtocolHandler: URLProtocol {
 
     struct Response {
         let data: Data
+        /// -1: the network fails.
         let statusCode: Int
         let headers: [String: String]
 
@@ -81,6 +82,11 @@ final class MockURLProtocolHandler: URLProtocol {
             response = MockURLProtocolHandler.responseQueue.first ?? Response(json: "{}")
         }
         MockURLProtocolHandler.lock.unlock()
+        if response.statusCode == -1 {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet, userInfo: [
+                NSURLErrorFailingURLStringErrorKey: request.url?.absoluteString ?? ""]))  // as the real ones have
+            return
+        }
 
         let http = HTTPURLResponse(
             url: request.url!,

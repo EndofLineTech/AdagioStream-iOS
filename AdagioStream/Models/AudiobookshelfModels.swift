@@ -408,6 +408,14 @@ public struct ABSProgressUpdate: Codable, Equatable {
     public let isFinished: Bool
     /// Client wall-clock (Unix millis) — the server uses it for last-writer-wins.
     public let lastUpdate: Int64
+    /// Whose place it is, see `AudiobookshelfAPI.placeOwner()`: a hash of the user, nil when no
+    /// user is known; and the account. Both nil when queued by a version before 287. Never sent
+    /// to the server (beads_mobilemusic-jl5g).
+    var owner: String?
+    var account: String?
+    /// Only on one without an owner: the accounts whose server had a newer place, so it is never
+    /// theirs (Android's `notFor`). Never sent either.
+    var notFor: [String]?
 
     public init(libraryItemId: String, episodeId: String? = nil, currentTime: Double, duration: Double, isFinished: Bool = false, lastUpdate: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
         self.libraryItemId = libraryItemId
@@ -820,26 +828,17 @@ public struct PodcastPlaybackContext: Equatable {
         Self.nextEpisode(in: episodes, after: currentEpisodeId, order: order, behavior: behavior, isFinished: isFinished)
     }
 
-    /// Small tolerance (as a 0.0-1.0 progress fraction) for "close enough to
-    /// the end to count as finished" — ABS's own `isFinished` flag is
-    /// authoritative when present, but a progress record can land a hair
-    /// under 1.0 (e.g. the last sync before the file's `.ended` event fires)
-    /// without the flag ever having been set server-side. `ABSMediaProgressDTO`
-    /// carries `progress` as a fraction, not raw seconds + duration, so the
-    /// epsilon is fractional too.
-    static let finishedProgressEpsilon: Double = 0.01
-
     /// Whether a hydrated progress record counts as "finished" for auto-play
-    /// skip-played purposes: the server's own flag, OR `progress` within
-    /// `finishedProgressEpsilon` of 1.0. `nil` progress (never started, or a
-    /// failed/absent fetch) is unplayed — never finished. Pure.
+    /// skip-played purposes: the server's own flag, or within 10 s of the end,
+    /// as the last sync may come just before it. Not a percentage: 1% of a long
+    /// episode is minutes. `nil` progress (never started, or a failed/absent
+    /// fetch) is unplayed — never finished. Pure.
     public static func isFinished(_ progress: ABSMediaProgressDTO?) -> Bool {
         guard let progress else { return false }
         if progress.isFinished == true { return true }
-        if let fraction = progress.progress {
-            return fraction >= 1.0 - finishedProgressEpsilon
-        }
-        return false
+        guard let fraction = progress.progress, fraction > 0 else { return false }
+        // The record has no length, but these two give it.
+        return fraction >= 1 || progress.currentTime.map { $0 > 0 && $0 / fraction - $0 <= 10 } ?? false
     }
 }
 

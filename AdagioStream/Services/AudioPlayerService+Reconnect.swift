@@ -93,7 +93,17 @@ extension AudioPlayerService {
     /// Reconnect policy for a path transition NetworkPathMonitor reported
     /// (already logged there as "Path transition: ...").
     private func handlePathTransition(reason: String) {
-        guard let channel = currentChannel else { return }
+        // The station a book is being opened over isn't reconnected.
+        guard let channel = currentChannel, audiobookSession == nil else {
+            // A book or show couldn't go on. Hours later nobody expects it to.
+            if let since = movingOnSince, Date().timeIntervalSince(since) < 300,
+               audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying, !isSessionRefused {
+                log.log("Path-driven retry of the book or episode — \(reason)", category: .player)
+                resume()
+                if movingOnSince != nil { movingOnSince = since }  // only Play starts the time again
+            }
+            return
+        }
 
         // beads_mobilemusic-crr: while an interruption is in progress (riding
         // out, or a source captured awaiting .ended), the interruption handler

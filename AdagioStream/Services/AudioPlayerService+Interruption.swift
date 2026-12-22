@@ -219,6 +219,8 @@ extension AudioPlayerService {
         // Route changes can wake the app from suspension — check for any
         // buffering timeouts that expired while the process was suspended.
         Task { @MainActor in
+            // The car or the headphones are gone: nothing goes on by itself on the speaker.
+            if reason == .oldDeviceUnavailable { self.movingOnSince = nil }
             self.syncState()
         }
     }
@@ -243,11 +245,14 @@ extension AudioPlayerService {
                 if self.radioHold != nil, self.liveStream != nil { self.beginHoldBackgroundTask() }
 
                 // Radio we record: stop from the first moment, so nothing that
-                // airs meanwhile is lost (time-shift spec §8). A .began while
+                // airs meanwhile is lost (time-shift spec §8). Also a station
+                // that waits to connect, or it would start during the call;
+                // it plays live afterwards. A .began while
                 // already interrupted (a Siri-initiated call posts several)
                 // keeps the same recording.
                 if let channel = self.currentChannel, self.audiobookSession == nil,
-                   (self.isActiveSession && self.liveStream != nil) || self.radioHold?.kind == .interrupted {
+                   (self.isActiveSession && self.liveStream != nil) || self.radioHold?.kind == .interrupted
+                    || (!self.isActiveSession && self.isBuffering) {
                     // Cancels a resume an earlier .ended scheduled.
                     self.playbackGeneration += 1
                     self.interruptedSource = .radio(channel)
@@ -255,6 +260,18 @@ extension AudioPlayerService {
                     self.interruptionTime = Date()
                     self.holdRadio(.interrupted, buffering: true)
                     return
+                }
+
+                // A book or episode pauses, which saves its place: it would go on silently, and
+                // could be heard to its end (beads_mobilemusic-ri7v). `.ended` goes on with it.
+                if let session = self.audiobookSession {
+                    if self.isActiveSession || session.isLoading {
+                        let source = self.playbackSource
+                        self.pause(bufferingRadio: false)
+                        self.interruptedSource = source
+                        return
+                    }
+                    if case .audiobook = self.interruptedSource { return }  // the same call's next .began
                 }
 
                 // Library, and radio libVLC opened itself: keep VLC alive during short interruptions — its internal
@@ -357,11 +374,35 @@ extension AudioPlayerService {
                 self.interruptionFallbackWorkItem?.cancel()
                 self.interruptionFallbackWorkItem = nil
 
+                // ri7v: the book paused at `.began` goes on only when iOS says so, and only
+                // if it is still the one loaded. A pause or a choice meanwhile cleared it.
+                if case .audiobook(let book) = self.interruptedSource {
+                    self.clearInterruptionState()
+                    self.isRidingOutInterruption = false
+                    guard shouldResume, case .audiobook(let loaded) = self.playbackSource, loaded.id == book.id else {
+                        self.log.log("Interruption ended — book not resumed (shouldResume=\(shouldResume))", category: .interruption)
+                        return
+                    }
+                    // The delay and the generation: see the library branch below.
+                    let generation = self.playbackGeneration
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard self.playbackGeneration == generation, !self.isActiveSession else { return }
+                        // Siri ended, but the call it started has the session: the call's end goes on.
+                        if self.isSessionRefused {
+                            self.log.log("Interruption ended — session still refused, book waits", category: .interruption)
+                            self.interruptedSource = .audiobook(book)
+                            return
+                        }
+                        self.resume()
+                    }
+                    return
+                }
+
                 // d6q.8: gate on interruptedSource (not just interruptedChannel).
                 // Safe no-op guard: if nothing was captured at .began, do nothing —
-                // UNLESS an audiobook session is active. captureInterruptionSnapshot()
-                // never captures .audiobook (see its doc), so every audiobook
-                // interruption lands here. Without a restart path, a route/format
+                // UNLESS an audiobook session is active. A book that played at .began
+                // was paused and captured (ri7v, above); one that was paused already,
+                // or whose .began was missed, lands here. Without a restart path, a route/format
                 // change fired during the interruption (Siri swapping the route)
                 // can leave AVAudioEngine stopped with nothing draining VLC's ring
                 // buffer — silent playback until the user manually toggles
@@ -533,12 +574,15 @@ extension AudioPlayerService {
                         // Restart the track at the captured index and seek to
                         // the saved position.
                         self.log.log("Scheduling 500ms delayed restart for library track index=\(index)", category: .interruption)
+                        self.interruptedSource = capturedSource  // still waiting; the restart clears it
                         // beads_mobilemusic-crr: a stop() in the 0.5s gap (e.g.
                         // CarPlay disconnect) must cancel this restart.
                         let generation = self.playbackGeneration
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             guard self.playbackGeneration == generation else {
                                 self.log.log("Post-interruption resume cancelled — playback stopped since scheduling", category: .interruption)
+                                // Something else was chosen. A newer interruption has saved its API.
+                                if case .library = self.interruptedSource, self.interruptedQueueAPI == nil { self.dropStaleInterruptionCapture() }
                                 return
                             }
                             self.reactivateAndPlayLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: elapsed, queueContext: savedContext)
@@ -630,6 +674,31 @@ extension AudioPlayerService {
         } else {
             reactivateAndPlay(channel: channel)
         }
+    }
+
+    /// The listener's Play or LIVE while iOS won't give us the audio session, as
+    /// during a call: it would use up the saved audio, or play unheard. So
+    /// nothing changes, and what was interrupted still comes back after the call.
+    internal var isPlayRefusedDuringCall: Bool {
+        guard radioHold != nil || interruptedSource != nil else { return false }
+        return isSessionRefused
+    }
+
+    internal var isSessionRefused: Bool {
+        if let sessionAvailableOverride { return !sessionAvailableOverride }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            return false
+        } catch {
+            log.log("Activating the audio session for Play failed: \(error.localizedDescription)", category: .audioSession)
+            return Self.refusesPlay(error)
+        }
+    }
+
+    /// Any other error isn't a call, and may never go away by itself.
+    nonisolated static func refusesPlay(_ error: Error) -> Bool {
+        let code = AVAudioSession.ErrorCode(rawValue: (error as NSError).code)
+        return code == .insufficientPriority || code == .siriIsRecording
     }
 
     private func reactivateAndPlay(channel: Channel) {
@@ -817,7 +886,12 @@ extension AudioPlayerService {
             shufflePosition: queueContext?.shufflePosition ?? 0
         )
         startLibraryTrack(track, inQueue: queue, at: index, via: api)
-        // S1: startLibraryTrack doesn't bump playbackGeneration, so also check
+        // sn6g: until the seek is made the player is near 0, and a pause or the sleep timer
+        // would save that. The hold is the place they save (and show) meanwhile.
+        if hasSeek, let elapsedSeconds, let source = playbackSource {
+            sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: elapsedSeconds, atEnd: false)
+        }
+        // S1: a track that follows by itself keeps playbackGeneration, so also check
         // the resumed track is still current before seeking.
         // ponytail: re-picking the very same track/index within 1s still gets
         // seeked; add a per-start token if that ever matters.
@@ -838,6 +912,7 @@ extension AudioPlayerService {
                 }
                 let ms = Int32(exactly: max(0, elapsed * 1000).rounded()) ?? Int32(max(0, elapsed * 1000))
                 self.mediaPlayer.time = VLCTime(int: ms)
+                self.sleepHold = nil  // the player has the place now
                 // Drop any pre-seek samples already sitting in the ring buffer
                 // so the render thread doesn't play a stray frame from position 0.
                 VLCAudioCallbackBridge.flushBuffer()

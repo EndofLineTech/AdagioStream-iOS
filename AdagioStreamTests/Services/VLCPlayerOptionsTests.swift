@@ -1,3 +1,4 @@
+import OSLog
 import XCTest
 import VLCKitSPM
 @testable import AdagioStream
@@ -52,6 +53,34 @@ final class VLCPlayerOptionsTests: XCTestCase {
               "displayedPictures=\(stats.displayedPictures) videoTracks=\(player.numberOfVideoTracks) " +
               "hasVideoOut=\(player.hasVideoOut)")
         XCTAssertEqual(stats.decodedVideo, 0, "video must not decode")
+    }
+
+    /// libVLC's error messages name the whole address, login included ("VLC is unable to open the MRL 'http://…'").
+    func testLibVLCWritesNoAddressToTheConsole() throws {
+        func written(_ options: [String]) throws -> String {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let (start, saved) = (Date(), dup(STDERR_FILENO))
+            let fd = open(file.path, O_CREAT | O_RDWR, 0o600)
+            dup2(fd, STDERR_FILENO)
+            let player = VLCMediaPlayer(options: options)
+            player.media = VLCMedia(url: try XCTUnwrap(URL(string: "http://127.0.0.1:1/live/alice/s3cret/1.ts")))
+            player.play()
+            RunLoop.current.run(until: Date().addingTimeInterval(3))
+            player.stop()
+            fflush(stderr)
+            dup2(saved, STDERR_FILENO)
+            close(saved)
+            close(fd)
+            let store = try OSLogStore(scope: .currentProcessIdentifier)
+            let system = try store.getEntries(at: store.position(date: start)).map(\.composedMessage)
+            return (system + [try String(contentsOf: file, encoding: .utf8)]).joined(separator: "\n")
+        }
+        // Nothing on stderr or in the system log by default, also not at a higher verbosity (beads_mobilemusic-1l6h).
+        XCTAssertFalse(try written(VLCPlayerOptions.make()).contains("s3cret"))
+        XCTAssertFalse(try written(VLCPlayerOptions.make(["--verbose=3"])).contains("s3cret"))
+        // Last: libVLC keeps writing to syslog once one instance opened it.
+        XCTAssertTrue(try written(VLCPlayerOptions.make(["--syslog"])).contains("s3cret"), "this test sees libVLC's messages")
     }
 
     // Every VLCMediaPlayer construction must be exactly `VLCMediaPlayer(options: VLCPlayerOptions.make…`;

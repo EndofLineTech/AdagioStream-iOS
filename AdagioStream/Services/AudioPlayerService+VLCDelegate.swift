@@ -13,6 +13,8 @@ extension AudioPlayerService {
         // VLCKit stores the state and calls this in one main-queue block per
         // event. Read it here, not in a later task: "ended" is followed by
         // "stopped" at once, and behind a busy main thread the end was lost.
+        // When updating VLCKit, check that its default events configuration still
+        // calls the delegate on the main queue: assumeIsolated traps otherwise.
         MainActor.assumeIsolated {
             let newState = self.mediaPlayer.state
             let oldState = self.lastLoggedVLCState
@@ -72,8 +74,8 @@ extension AudioPlayerService {
 
             // Stats snapshot
             let stats = media.statistics
-            details += ", in=\(stats.readBytes)B@\(String(format: "%.1f", stats.inputBitrate * 1000))kbps"
-            details += ", demux=\(stats.demuxReadBytes)B@\(String(format: "%.1f", stats.demuxBitrate * 1000))kbps"
+            details += ", in=\(stats.readBytes)B@\(Self.kbps(stats.inputBitrate))kbps"
+            details += ", demux=\(stats.demuxReadBytes)B@\(Self.kbps(stats.demuxBitrate))kbps"
             if stats.demuxCorrupted > 0 { details += ", corrupted=\(stats.demuxCorrupted)" }
             if stats.demuxDiscontinuity > 0 { details += ", discontinuity=\(stats.demuxDiscontinuity)" }
             details += ", decoded(a=\(stats.decodedAudio),v=\(stats.decodedVideo))"

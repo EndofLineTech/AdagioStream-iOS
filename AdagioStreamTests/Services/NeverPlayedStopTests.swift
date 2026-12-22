@@ -110,6 +110,7 @@ final class NeverPlayedStopTests: XCTestCase {
         service.applyLibraryQueueState(queueCount: tracks.count, index: 0, displayArtistName: nil,
                                        api: NavidromeAPI(host: URL(string: "http://127.0.0.1:9")!, username: "u", password: "p"))
         service.streamStartTime = Date()
+        service.playerStartTime = .distantPast  // long enough to have opened
         service.lastActiveDecodedAudio = decodedSoFar
         service.isActiveSession = true
     }
@@ -123,6 +124,7 @@ final class NeverPlayedStopTests: XCTestCase {
     private func activateRadio(decodedSoFar: Int32) {
         service.currentChannel = radioChannel
         service.streamStartTime = Date()
+        service.playerStartTime = .distantPast  // long enough to have opened
         service.lastActiveDecodedAudio = decodedSoFar
         service.isActiveSession = true
     }
@@ -184,6 +186,34 @@ final class NeverPlayedStopTests: XCTestCase {
         service.syncState()
 
         XCTAssertEqual(service.error, "Stream playback error")
+        XCTAssertFalse(service.isBuffering)
+    }
+
+    /// libVLC reports a station it can't open as .error, and .stopped right after.
+    func testRadioThatCannotOpenIsRetried() {
+        activateRadio(decodedSoFar: 0)
+        vlc(.error, readBytes: 0, playedBuffers: 0, timeMs: 0, decoded: 0)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertNil(service.error)
+        XCTAssertTrue(service.isBuffering)
+        XCTAssertNotNil(service.probeStartTime, "Must ask the server before giving up")
+    }
+
+    func testRadioErrorAfterPlayingIsNotRetried() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.error, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertEqual(service.error, "Stream playback error")
+        XCTAssertNil(service.probeStartTime)
+        XCTAssertFalse(service.isActiveSession)
         XCTAssertFalse(service.isBuffering)
     }
 
@@ -274,6 +304,26 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertTrue(service.isBuffering, "Spinner stays up while probing")
         XCTAssertNotNil(service.probeStartTime, "Probe-and-retry chain started")
         XCTAssertFalse(service.isActiveSession)
+    }
+
+    // MARK: - Just started
+
+    /// A fresh player is .stopped until it opens, and the bytes may be counted
+    /// before that (beads_mobilemusic-2zgi, -hxpt).
+    func testStoppedRightAfterTheStartIsNotAFailure() {
+        for start in [{ self.activateLibrary(decodedSoFar: 0) }, { self.activateRadio(decodedSoFar: 0) }] {
+            start()
+            service.playerStartTime = Date()
+            service.isBuffering = true
+            vlc(.stopped, readBytes: 907_986, playedBuffers: 0, timeMs: 0)
+
+            service.syncState()
+
+            XCTAssertNil(service.error)
+            XCTAssertTrue(service.isActiveSession)
+            XCTAssertTrue(service.isBuffering)
+            service.stop()
+        }
     }
 
     // MARK: - User stop

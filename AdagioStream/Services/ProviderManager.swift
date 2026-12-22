@@ -379,14 +379,14 @@ public final class ProviderManager: ObservableObject {
             } catch let apiError as NavidromeAPI.APIError {
                 error = apiError.errorDescription ?? "Connection failed."
                 DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(String(describing: apiError))",
+                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(apiError.redactedForLog)",
                     category: .providers
                 )
                 return false
             } catch {
                 self.error = error.localizedDescription
                 DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(String(describing: error))",
+                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(error.redactedForLog)",
                     category: .providers
                 )
                 return false
@@ -410,7 +410,7 @@ public final class ProviderManager: ObservableObject {
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — Audiobookshelf validation failed: \(String(describing: error))",
+                    "\(context)[\(provider.name)]: REJECTED — Audiobookshelf validation failed: \(error.redactedForLog)",
                     category: .providers
                 )
                 return false
@@ -430,7 +430,7 @@ public final class ProviderManager: ObservableObject {
             } catch let validationError {
                 error = "\(provider.name): \(validationError.localizedDescription)"
                 DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — \(String(describing: validationError))",
+                    "\(context)[\(provider.name)]: REJECTED — \(validationError.redactedForLog)",
                     category: .providers
                 )
                 return false
@@ -685,7 +685,7 @@ public final class ProviderManager: ObservableObject {
             accountsProblem = changed.isEmpty && !undecodableProviders.isEmpty ? .undecodable : nil
             return true
         } catch {
-            DebugLogger.shared.log("saveProviders: FAILED — \(String(describing: error))", category: .providers)
+            DebugLogger.shared.log("saveProviders: FAILED — \(error.redactedForLog)", category: .providers)
             self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
             return false
         }
@@ -916,7 +916,7 @@ public final class ProviderManager: ObservableObject {
             } catch {
                 errors.append("\(provider.name): \(error.localizedDescription)")
                 DebugLogger.shared.log(
-                    "loadChannels: \(typeLabel) \"\(provider.name)\" FAILED — \(String(describing: error))",
+                    "loadChannels: \(typeLabel) \"\(provider.name)\" FAILED — \(error.redactedForLog)",
                     category: .providers
                 )
             }
@@ -1145,7 +1145,7 @@ public final class ProviderManager: ObservableObject {
                 lastError = error
                 if attempt < attempts {
                     DebugLogger.shared.log(
-                        "loadChannels[\(provider.name)]: attempt \(attempt)/\(attempts) failed (\(String(describing: error))) — retrying",
+                        "loadChannels[\(provider.name)]: attempt \(attempt)/\(attempts) failed (\(error.redactedForLog)) — retrying",
                         category: .providers
                     )
                     try? await Task.sleep(for: .seconds(2))

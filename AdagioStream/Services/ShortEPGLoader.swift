@@ -52,7 +52,7 @@ final class ShortEPGLoader {
             providerManager.setShortEPG(entries, epgKey: channel.epgKey, for: account)
         } catch let error as XtreamCodesAPI.ShortGuideError {
             // Safe to log: this type never carries the request URL, which holds the credentials.
-            DebugLogger.shared.log("XC short guide unavailable (\(error))", category: .providers)
+            DebugLogger.shared.log("XC short guide unavailable (\(error.redactedForLog))", category: .providers)
         } catch {}   // cancelled
     }
 }

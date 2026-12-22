@@ -172,10 +172,11 @@ final class PodcastPlaybackContextTests: XCTestCase {
 
     // MARK: - PodcastPlaybackContext.isFinished (drives skip-played hydration)
 
-    private func progress(_ fraction: Double?, finished: Bool?) -> ABSMediaProgressDTO {
+    private func progress(_ fraction: Double?, at time: Double? = nil, finished: Bool?) -> ABSMediaProgressDTO {
         let fractionJSON: String = fraction == nil ? "null" : "\(fraction!)"
         let finishedJSON: String = finished == nil ? "null" : "\(finished!)"
-        let json = "{\"progress\": \(fractionJSON), \"isFinished\": \(finishedJSON)}"
+        let timeJSON: String = time.map { "\($0)" } ?? "null"
+        let json = "{\"currentTime\": \(timeJSON), \"progress\": \(fractionJSON), \"isFinished\": \(finishedJSON)}"
         return try! JSONDecoder().decode(ABSMediaProgressDTO.self, from: Data(json.utf8))
     }
 
@@ -187,9 +188,12 @@ final class PodcastPlaybackContextTests: XCTestCase {
         XCTAssertTrue(PodcastPlaybackContext.isFinished(progress(0.4, finished: true)))
     }
 
-    func testIsFinishedTrueWhenProgressFractionIsAtOrNearOne() {
+    func testIsFinishedInTheLastTenSeconds() {
         XCTAssertTrue(PodcastPlaybackContext.isFinished(progress(1.0, finished: false)))
-        XCTAssertTrue(PodcastPlaybackContext.isFinished(progress(0.995, finished: false)))
+        XCTAssertTrue(PodcastPlaybackContext.isFinished(progress(3591.0 / 3600, at: 3591, finished: false)))
+        XCTAssertFalse(PodcastPlaybackContext.isFinished(progress(3589.0 / 3600, at: 3589, finished: false)))
+        // 5 minutes left of 10 hours.
+        XCTAssertFalse(PodcastPlaybackContext.isFinished(progress(35_700.0 / 36_000, at: 35_700, finished: false)))
     }
 
     func testIsFinishedFalseWhenPartiallyPlayed() {

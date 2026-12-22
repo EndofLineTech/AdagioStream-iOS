@@ -48,10 +48,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// Plays the station set to start with the app or the car. The accounts may
     /// have taken a while to load, so this is where it's checked that nothing
-    /// is loaded by now, paused or not.
+    /// is loaded by now, paused or not, or waiting for a call to end.
     @discardableResult
     public func playStartupStation(_ channel: Channel, in channels: [Channel]) -> Bool {
-        guard !hasActivePlayback, currentChannel == nil else { return false }
+        guard !hasActivePlayback, currentChannel == nil, interruptedSource == nil else { return false }
         self.channels = channels
         play(channel: channel)
         return true
@@ -80,6 +80,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make())
     private var sxmCancellable: AnyCancellable?
     private var espnCancellable: AnyCancellable?
+    private var epgCancellable: AnyCancellable?
     internal var stateTimer: Timer?
 
     // MARK: - Wedge watchdog (bd a14)
@@ -142,7 +143,16 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// progress sync, and the current file being fed to VLC. The player reuses
     /// the same VLC primitives (retirePlayer, amem bridge, state timer, .ended
     /// chaining) as radio and library tracks.
-    internal var audiobookSession: AudiobookSession?
+    internal var audiobookSession: AudiobookSession? {
+        didSet {
+            // The last one's place and end aren't the new one's.
+            guard audiobookSession !== oldValue else { return }
+            sleepHold = nil
+            hasPlayerEnded = false
+            openingGeneration = nil
+            if audiobookSession == nil { movingOnSince = nil }  // radio or music, say
+        }
+    }
     /// Progress on its way to the offline queue. Delete All My Data waits for it.
     internal var progressEnqueue: Task<Void, Never>?
 
@@ -158,6 +168,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// the player reports the file's start or the old place, so until it has
     /// got there this is the position to show, save and sync.
     internal var audiobookTarget: AudiobookTarget?
+    /// The last seek in a streamed file, until sound from there has come.
+    internal var audiobookSeek: AudiobookSeek?
 
     /// Book-global playback position in seconds. Published for the UI (chapter
     /// display, scrubber). 0 when no audiobook is playing.
@@ -341,6 +353,21 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var holdBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     #endif
     internal var streamStartTime: Date?
+    /// When the current player was made, which is right before it plays.
+    internal var playerStartTime: Date = .distantPast
+    /// The player is done with a track or book file, but the last of it is
+    /// still being heard.
+    internal var hasPlayerEnded = false
+    private var lastSoundEnd = Date.distantPast
+    private var lastSoundDeadline = Date.distantPast
+    private var lastSoundCheck: DispatchWorkItem?
+    /// Since when a book or show has been waiting to go on: the next file or
+    /// episode is being opened, or the connection was lost. The network coming
+    /// back goes on by itself, but only for a while, and not once the listener
+    /// has paused or chosen something else.
+    internal var movingOnSince: Date?
+    /// `playbackGeneration` of the book or episode that is being opened.
+    internal var openingGeneration: Int?
     internal var wasAwaitingInitialBuffer = false
     internal var hasReceivedData = false
     internal var isReducedBufferRetry = false
@@ -399,6 +426,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var pathReconnectPlayHook: ((Channel) -> Void)?
     /// Test seam: what `isOtherAudioPlaying` answers.
     internal var otherAudioPlayingOverride: Bool?
+    /// Test seam: what iOS answers when asked for the audio session.
+    internal var sessionAvailableOverride: Bool?
+    /// Test seam: the delay of the output itself, long over AirPlay.
+    internal var outputLatencyOverride: TimeInterval?
     /// Whether another app, or a call, owns the audio session.
     internal var isOtherAudioPlaying: Bool {
         otherAudioPlayingOverride ?? AVAudioSession.sharedInstance().isOtherAudioPlaying
@@ -476,6 +507,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         timed("retirePlayer: new VLCMediaPlayer") {
             mediaPlayer = VLCMediaPlayer(options: VLCPlayerOptions.make(options))
         }
+        playerStartTime = Date()
+        hasPlayerEnded = false
+        lastSoundCheck?.cancel()
         mediaPlayer.delegate = self
         // Release on a background thread so pthread_join can't block main.
         // The closure strong-captures `old`; the actual dealloc runs when the
@@ -519,6 +553,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             .sink { [weak self] _ in
                 self?.updateNowPlayingInfo()
             }
+
+        // A guide may arrive after tuning. Publishes only if it changes the title.
+        epgCancellable = ProviderManager.shared.$epgData
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateNowPlayingInfo()
+            }
     }
 
     // MARK: - Playback
@@ -530,6 +571,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     ///   must never seize the session from other audio; they defer and retry
     ///   once it releases.  See beads_mobilemusic-lfn.
     public func play(channel: Channel, userInitiated: Bool = true) {
+        if userInitiated {
+            if isPlayRefusedDuringCall { return }
+            playbackGeneration += 1
+        }
         // A fresh play() supersedes any deferred automatic reconnect. That
         // reconnect holds the shared guard across its poll chain (claimed
         // once at attempt 0) — cancelling it here without releasing would
@@ -539,6 +584,18 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             deferredReconnectWorkItem?.cancel()
             deferredReconnectWorkItem = nil
             releaseReconnectGuard()
+        }
+        // Closes its session. Left open, pause, play and interruptions would
+        // act on the book instead of this station.
+        if audiobookSession != nil {
+            stopAudiobook()
+            if channel.id == currentChannel?.id {
+                // The book hadn't started yet: the station is as it was.
+                playbackSource = .radio(channel)
+                LastPlayedItem.channel(id: channel.id, providerName: channel.providerName).save()
+                syncState()
+                refreshNowPlayingInfo()
+            }
         }
         // Playing the paused station picks up from its buffer. LIVE and the
         // automatic paths clear the hold or pass userInitiated: false.
@@ -573,10 +630,6 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
         log.log("play() channel=\"\(channel.name)\" group=\"\(channel.group)\" url=\(channel.streamURL.redactedForLog)", category: .player)
 
-        // Closes its session. Left open, pause, play and interruptions would
-        // act on the book instead of this station.
-        stopAudiobook()
-
         // Cancel any pending stream start from a previous rapid channel tap.
         // If that pending start was a reconnect path's debounced play, this
         // supersedes it — release the guard here so the superseding call
@@ -596,7 +649,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
+        let wasRejoiningLive = rejoiningLive
         discardTimeShift()
+        // An automatic retry is still on its way back to live.
+        rejoiningLive = wasRejoiningLive && !userInitiated && channel.id == currentChannel?.id
         interruptionTime = nil
         lastLoggedVLCState = nil
         stateTimer?.invalidate()
@@ -896,7 +952,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // server has an up-to-date position if the app is suspended.
         if background, audiobookSession != nil { syncAudiobookProgress(force: true) }
         if background {
-            adjustPollRate(to: backgroundPollInterval)
+            if !isOpening { adjustPollRate(to: backgroundPollInterval) }
         } else {
             if isPlaying && !isBuffering && error == nil {
                 adjustPollRate(to: slowPollInterval)
@@ -1018,6 +1074,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         resumeAfterInterruption(channel)
     }
 
+    /// Not playing from its place yet. libVLC doesn't report when it does, so
+    /// until then the timer stays fast in the background too. Otherwise a book
+    /// plays from the start of its file, and shows as loading, for up to 10 s.
+    private var isOpening: Bool { isActiveSession && (isBuffering || pendingAudiobookSeekMs != nil) }
+
     /// Reschedule the state timer at a new interval if it differs from the current one.
     private func adjustPollRate(to interval: TimeInterval) {
         guard abs(currentPollInterval - interval) > 0.1 else { return }
@@ -1047,6 +1108,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // any scheduled post-interruption restart (same as stop()).
         playbackGeneration += 1
         log.log("pause() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
+        movingOnSince = nil
+        holdAtEndOfItem()
         // Audiobookshelf E2: flush a progress sync before the stream pauses.
         if audiobookSession != nil { pauseAudiobook() }
         clearInterruptionState()
@@ -1092,11 +1155,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     public func resume() {
-        if resumeAfterEndOfItem() { return }
+        if isPlayRefusedDuringCall || resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
         if let session = audiobookSession,
            let located = session.timeline.locate(global: audiobookGlobalTime) {
+            if movingOnSince != nil { movingOnSince = Date() }
             log.log("resume() audiobook \"\(session.book.title)\" @\(String(format: "%.1f", audiobookGlobalTime))s", category: .player)
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
             return
@@ -1135,7 +1199,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         lastToggleTime = now
         log.log("togglePlayPause() isActive=\(isActiveSession)", category: .player)
 
-        if isActiveSession {
+        if isActiveSession || audiobookSession?.isLoading == true {
             pause()
         } else {
             resume()
@@ -1336,8 +1400,40 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
     }
 
+    /// libVLC is done 1 to 2 s before the listener is. True: not all has been
+    /// heard, so nothing next may cut it off yet. syncState() runs again then.
+    private func waitForLastOfSound() -> Bool {
+        let now = Date()
+        let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
+        let end = now.addingTimeInterval(unheard + latencyBeforeStop)
+        if !hasPlayerEnded {
+            hasPlayerEnded = true
+            lastSoundEnd = end
+            // The output may be running and still take nothing.
+            lastSoundDeadline = end.addingTimeInterval(2)
+        }
+        if unheard > 0 { lastSoundEnd = min(end, lastSoundDeadline) }
+        lastSoundCheck?.cancel()
+        guard now < lastSoundEnd, AudioOutput.shared.isRunning else { return false }
+        let check = DispatchWorkItem { [weak self] in self?.syncState() }
+        lastSoundCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + lastSoundEnd.timeIntervalSince(now), execute: check)
+        return true
+    }
+
+    /// The end of the queue stops the output, with what is still on its way to
+    /// the speaker (AirPlay, Bluetooth). Anything else leaves it running.
+    private var latencyBeforeStop: TimeInterval {
+        guard case .library(let queue, let index) = playbackSource else { return 0 }
+        var order = playbackQueue
+        guard order.advance(from: index, count: queue.count) == nil else { return 0 }
+        return outputLatencyOverride ?? AVAudioSession.sharedInstance().outputLatency
+    }
+
     internal func syncState() {
         guard isActiveSession else { return }
+        // The player still has the last item, or is done, and the new one isn't there yet.
+        if audiobookSession?.isLoading == true { return }
 
         // Apply the armed initial audiobook seek once VLC reports it's seekable
         // (f0d). Cheap no-op when nothing is pending.
@@ -1350,7 +1446,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isRidingOutInterruption { return }
 
         let vlcIsPlaying = mediaPlayer.isPlaying
-        let vlcState = mediaPlayer.state
+        // libVLC goes on to .stopped by itself.
+        let vlcState = hasPlayerEnded ? .ended : mediaPlayer.state
 
         if superviseLiveStream() {
             updateStreamStats()
@@ -1377,7 +1474,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // and then .ended/.stopped at time 0 with no audio output (an MP4 with
         // moov at the end on a server without Range support decodes 0–1 blocks,
         // so decodedAudio alone isn't a reliable signal; played buffers are).
-        let neverPlayedAudio = (mediaPlayer.media?.statistics.playedAudioBuffers ?? 0) == 0
+        let neverPlayedAudio = !hasPlayerEnded && (mediaPlayer.media?.statistics.playedAudioBuffers ?? 0) == 0
             && mediaPlayer.time.intValue == 0
 
         // Track data flow for the silent-dropout watchdog.
@@ -1400,7 +1497,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             let lostDelta = stats.lostAudioBuffers - lastLoggedLostAudioBuffers
             let discDelta = stats.demuxDiscontinuity - lastLoggedDiscontinuity
             if lostDelta > 0 || discDelta > 0 {
-                log.log("Buffer underrun: lostAudio=+\(lostDelta) (total=\(stats.lostAudioBuffers)), discontinuity=+\(discDelta) (total=\(stats.demuxDiscontinuity)), played=\(stats.playedAudioBuffers), in=\(String(format: "%.1f", stats.inputBitrate * 1000))kbps, demux=\(String(format: "%.1f", stats.demuxBitrate * 1000))kbps, read=\(stats.readBytes)B", category: .player)
+                log.log("Buffer underrun: lostAudio=+\(lostDelta) (total=\(stats.lostAudioBuffers)), discontinuity=+\(discDelta) (total=\(stats.demuxDiscontinuity)), played=\(stats.playedAudioBuffers), in=\(Self.kbps(stats.inputBitrate))kbps, demux=\(Self.kbps(stats.demuxBitrate))kbps, read=\(stats.readBytes)B", category: .player)
                 lastLoggedLostAudioBuffers = stats.lostAudioBuffers
                 lastLoggedDiscontinuity = stats.demuxDiscontinuity
             }
@@ -1430,6 +1527,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isPlaying = false
             let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
             if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+        } else if vlcState == .ended || vlcState == .error, reopenAfterSeek() {
+            return
         } else {
             switch vlcState {
             case .buffering, .opening:
@@ -1462,9 +1561,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isPlaying = false
                 isBuffering = false
             case .stopped:
-                if currentChannel == nil, playbackSource != nil, neverPlayedAudio,
-                   (mediaPlayer.media?.statistics.readBytes ?? 0) > 0 {
-                    // j41: library track / audiobook got data but never played.
+                // A fresh player is also .stopped until it opens, even when a
+                // fast server's data is already there.
+                if Date().timeIntervalSince(playerStartTime) < 2 {
+                    isBuffering = true
+                } else if currentChannel == nil, playbackSource != nil, neverPlayedAudio,
+                   audiobookSession != nil || (mediaPlayer.media?.statistics.readBytes ?? 0) > 0 {
+                    // j41: library track / audiobook got data but never played,
+                    // or a book file couldn't be opened: Play tries it again.
                     failNeverPlayed()
                 } else if currentChannel != nil {
                     isPlaying = false
@@ -1484,14 +1588,21 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         isBuffering = false
                     }
                 }
+            case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
+                // Radio that couldn't be opened. libVLC goes on to .stopped at
+                // once, and this is the same as a 0-byte .stopped.
+                isPlaying = false
+                probeZeroByteRadio()
             case .error:
                 isPlaying = false
                 isBuffering = false
                 error = "Stream playback error"
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+                if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
             case .ended:
+                if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false
-                isBuffering = false
+                isBuffering = audiobookSession?.phase == .ended  // what follows is being opened
                 if currentChannel != nil, (mediaPlayer.media?.statistics.readBytes ?? 0) == 0 {
                     // Radio ended with 0 bytes (e.g. Icecast at its listener
                     // cap closes with an empty body) — same as a 0-byte .stopped.
@@ -1503,12 +1614,15 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // instead of silently skipping ahead (or, for radio, going
                     // quiet with nothing on screen).
                     failNeverPlayed()
-                } else if sleepTimerTakesEndOfItem() {
+                } else if audiobookSession != nil, !isAtEndOfItem {
+                    audiobookConnectionLost()
+                } else if openingGeneration != playbackGeneration, sleepTimerTakesEndOfItem() {
                     break
                 } else if audiobookSession != nil {
                     // Audiobookshelf E2: a book file finished — chain to the next
                     // file on the global timeline, or close the session at end.
                     audiobookFileEnded()
+                    isBuffering = isActiveSession && audiobookSession != nil
                 } else if case .library = playbackSource {
                     // d6q.3: Library track reached natural end-of-media.
                     //
@@ -1544,7 +1658,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             }
         }
 
-        if isPlaying { finishRejoiningLive() }
+        if isPlaying {
+            finishRejoiningLive()
+            movingOnSince = nil
+        }
 
         // 65x.1: Scrobble submission threshold check — library only.
         // Runs every timer tick so even a final tick just before .ended can
@@ -1577,11 +1694,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             updateNowPlayingInfo()
         }
 
-        // Adaptive timer: background → very slow, stable play → slow, transitions → fast.
+        // Adaptive timer: background → very slow once it plays, stable play → slow, transitions → fast.
         // Audiobooks keep the fast poll while foregrounded so the primary
         // elapsed-time + scrubber advance smoothly (bug 4xw.2) — the slow 3s
         // poll made audiobookGlobalTime jump only every few seconds.
-        if isInBackground {
+        if isInBackground, !isOpening {
             adjustPollRate(to: backgroundPollInterval)
         } else if audiobookSession != nil {
             adjustPollRate(to: fastPollInterval)
@@ -1594,6 +1711,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     // MARK: - Stream Stats
 
+    /// libVLC counts bytes per microsecond.
+    static func kbps(_ rate: Float) -> Double { (Double(rate) * 80_000).rounded() / 10 }
+
     private func updateStreamStats() {
         guard currentChannel != nil else {
             if !statusText.isEmpty { statusText = "" }
@@ -1603,7 +1723,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
         if let media = mediaPlayer.media {
             let stats = media.statistics
-            let currentKbps = Double(stats.demuxBitrate) * 1000
+            let currentKbps = Self.kbps(stats.demuxBitrate)
 
             if currentKbps > 1 {
                 // Smooth with EMA so initial buffer-fill spikes settle.

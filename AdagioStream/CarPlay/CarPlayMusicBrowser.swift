@@ -92,7 +92,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                     : CarPlayTemplateManager.letterIndexedSections(entries, sortPrefixes: self.sortPrefixesProvider())
                 template.updateSections(sections)
             } catch {
-                self.log.log("Music: getArtists failed — \(error)", category: .carplay)
+                self.log.log("Music: getArtists failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -108,7 +108,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                 let items = try await self.fetchAlbumItems(api: api)
                 template.updateSections([CPListSection(items: items.isEmpty ? [CarPlayTemplateManager.emptyMusicItem("No albums")] : items)])
             } catch {
-                self.log.log("Music: getAlbumList2 failed — \(error)", category: .carplay)
+                self.log.log("Music: getAlbumList2 failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -128,7 +128,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                     : CarPlayTemplateManager.letterIndexedSections(entries, sortPrefixes: self.sortPrefixesProvider())
                 template.updateSections(sections)
             } catch {
-                self.log.log("Music: getPlaylists failed — \(error)", category: .carplay)
+                self.log.log("Music: getPlaylists failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -144,7 +144,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                 let items = try await self.fetchSongItems(api: api)
                 template.updateSections([CPListSection(items: items.isEmpty ? [CarPlayTemplateManager.emptyMusicItem("No songs")] : items)])
             } catch {
-                self.log.log("Music: getRandomSongs failed — \(error)", category: .carplay)
+                self.log.log("Music: getRandomSongs failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -268,7 +268,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                     : items)
                 template.updateSections([section])
             } catch {
-                self.log.log("Music: getArtist failed — \(error)", category: .carplay)
+                self.log.log("Music: getArtist failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -312,7 +312,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                     : items)
                 template.updateSections([section])
             } catch {
-                self.log.log("Music: getAlbum failed — \(error)", category: .carplay)
+                self.log.log("Music: getAlbum failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }
@@ -354,7 +354,7 @@ final class CarPlayMusicBrowser: NSObject, CPNowPlayingTemplateObserver {
                     : items)
                 template.updateSections([section])
             } catch {
-                self.log.log("Music: getPlaylist failed — \(error)", category: .carplay)
+                self.log.log("Music: getPlaylist failed — \(error.redactedForLog)", category: .carplay)
                 template.updateSections([CPListSection(items: [CarPlayTemplateManager.emptyMusicItem("Failed to load")])])
             }
         }

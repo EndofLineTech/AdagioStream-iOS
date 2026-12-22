@@ -53,8 +53,11 @@ private extension CharacterSet {
     }()
 }
 
-/// Which `AudiobookshelfAuth` may still change the stored tokens: none from before the account
-/// was deleted or signed in to again, although the player or a screen may go on using it.
+/// The order of sign-ins and deletes per stored item. The stored tokens say whose they are
+/// (`Tokens.account`); for those that don't say which user (SSO, or stored by an older version),
+/// an `AudiobookshelfAuth` from before the account was deleted or signed in to again may neither
+/// use nor change them. It goes on with the tokens it has: a refresh token works once, so
+/// sending the new sign-in's would end that.
 private final class TokenOwners: @unchecked Sendable {
     static let shared = TokenOwners()
     private let lock = NSLock()
@@ -73,18 +76,15 @@ private final class TokenOwners: @unchecked Sendable {
         }
     }
 
-    /// Runs `change` if nothing happened to `key` after `start`.
-    func ifCurrent(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
-        try lock.withLock {
-            if last(key) <= start { try change() }
-        }
+    /// Runs `body` with whether nothing happened to `key` after `start`, and the count for a
+    /// new `since`.
+    func check<T>(_ key: String, since start: Int, _ body: (_ isCurrent: Bool, _ now: Int) throws -> T) rethrows -> T {
+        try lock.withLock { try body(last(key) <= start, count) }
     }
 
-    /// Like `ifCurrent`; a change that worked makes the caller the only owner. The result is for
-    /// its `since` and for `undo`.
-    func takeOver(
-        _ key: String, since start: Int, _ change: () throws -> Void
-    ) rethrows -> (now: Int, before: Int)? {
+    /// Runs `change` if nothing happened to `key` after `start`; then the caller is the only
+    /// owner. The result is for its `since` and for `undo`.
+    func takeOver(_ key: String, since start: Int, _ change: () throws -> Void) rethrows -> (now: Int, before: Int)? {
         try lock.withLock {
             let before = last(key)
             guard before <= start else { return nil }
@@ -125,10 +125,18 @@ public actor AudiobookshelfAuth {
     public struct Tokens: Codable, Equatable {
         public var accessToken: String
         public var refreshToken: String
+        /// Host and user name of the account they were stored for (host only for SSO); nil when
+        /// stored by a version before 283. Never logged.
+        var account: String?
 
         public init(accessToken: String, refreshToken: String) {
             self.accessToken = accessToken
             self.refreshToken = refreshToken
+        }
+
+        /// The same pair, whoever it was stored for.
+        public static func == (lhs: Tokens, rhs: Tokens) -> Bool {
+            lhs.accessToken == rhs.accessToken && lhs.refreshToken == rhs.refreshToken
         }
     }
 
@@ -150,7 +158,7 @@ public actor AudiobookshelfAuth {
         case invalidURL
         case loginFailed(statusCode: Int)
         case refreshFailed(statusCode: Int)
-        /// Refresh itself failed — caller must force re-login (tokens cleared).
+        /// The server refused the refresh — caller must force re-login (tokens cleared).
         case reauthRequired
         case malformedResponse
         case tokensNotStored
@@ -175,6 +183,8 @@ public actor AudiobookshelfAuth {
     private let username: String
     private let password: String
     private let session: URLSession
+    /// The account's ID on the phone, the provider's.
+    nonisolated let providerID: String
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
     /// See `TokenOwners`.
@@ -186,6 +196,8 @@ public actor AudiobookshelfAuth {
     /// What `storeTokens()` replaced, for `undoStoreTokens()`.
     private var replacedTokens: Tokens?
     private var taken: (now: Int, before: Int)?
+    /// See `Tokens.account`.
+    private var account: String { "\(host.absoluteString) \(username)" }
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -218,12 +230,15 @@ public actor AudiobookshelfAuth {
         self.host = host
         self.username = username
         self.password = password
+        self.providerID = providerID
         self.tokenStoreKey = "abs.tokens.\(providerID)"
         self.session = session ?? AudiobookshelfAuth.makeDefaultSession()
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad
         self.saveTokens = saveTokens ?? AudiobookshelfAuth.keychainSave
         self.clearTokens = clearTokens ?? AudiobookshelfAuth.keychainClear
-        self.tokens = self.loadTokens(tokenStoreKey)
+        let stored = self.loadTokens(tokenStoreKey)
+        // Never another account's (`mayUse`).
+        self.tokens = stored?.account == nil || stored?.account == "\(host.absoluteString) \(username)" ? stored : nil
     }
 
     // MARK: - Login
@@ -284,6 +299,7 @@ public actor AudiobookshelfAuth {
     ///   is already `endpoint` resolved against `host`. Callers set method,
     ///   query, and body; auth headers are added here.
     public func authorizedData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if tokens == nil { tokens = storedTokens() }
         if tokens == nil {
             _ = try await login()
         }
@@ -312,6 +328,27 @@ public actor AudiobookshelfAuth {
     /// art) where headers can't be set. `nil` until first login.
     public func currentAccessToken() -> String? { tokens?.accessToken }
 
+    /// Who signed in, for `AudiobookshelfAPI.placeOwner()` (beads_mobilemusic-jl5g): the server's
+    /// user ID, which every Audiobookshelf token names (single sign-on too), then the user name.
+    /// Never logged or stored.
+    func users() -> [String] {
+        if tokens == nil { tokens = storedTokens() }
+        let id = [tokens?.accessToken, tokens?.refreshToken].lazy.compactMap { $0.flatMap(Self.userID) }.first
+        return [id.map { "id \($0)" }, username.isEmpty ? nil : "name \(username.lowercased())"].compactMap { $0 }
+    }
+
+    /// The `userId` in a token's payload. Its signature isn't checked: the token is the app's own.
+    static func userID(in token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["userId"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
     /// Forces a token rotation and returns the fresh access token. Used when a
     /// background download task 401s on a snapshot token that went stale while
     /// OS-deferred (ymf.5). Reuses the same coalesced refresh as the 401-retry
@@ -339,10 +376,10 @@ public actor AudiobookshelfAuth {
     /// the account must not be saved.
     public func storeTokens() throws {
         guard isUnsaved, let tokens else { return }
-        replacedTokens = loadTokens(tokenStoreKey)
         do {
             taken = try TokenOwners.shared.takeOver(tokenStoreKey, since: ownerSince) {
-                try saveTokens(tokens, tokenStoreKey)
+                replacedTokens = loadTokens(tokenStoreKey)
+                try saveTokens(stamped(tokens), tokenStoreKey)
             }
         } catch {
             throw AuthError.tokensNotStored
@@ -383,7 +420,7 @@ public actor AudiobookshelfAuth {
     /// rotated the token since this caller's 401 (its access token changed), the
     /// caller just retries with the new token — no refresh. Otherwise it joins
     /// (or starts) the single in-flight refresh. Preserves `refresh()`'s
-    /// failure contract: a failed refresh clears tokens and throws `.reauthRequired`.
+    /// failure contract.
     private func refreshIfNeeded(staleAccessToken: String) async throws {
         // Someone else already refreshed while we were suspended — reuse it.
         if let current = tokens?.accessToken, current != staleAccessToken { return }
@@ -392,45 +429,46 @@ public actor AudiobookshelfAuth {
             try await existing.value
             return
         }
-        let task = Task { try await self.refresh() }
+        let task = Task {
+            do {
+                try await self.refresh()
+            } catch AuthError.reauthRequired {
+                // Another client refreshed at the same time: go on with its tokens.
+                if self.tokens == nil { throw AuthError.reauthRequired }
+            }
+        }
         inFlightRefresh = task
         defer { inFlightRefresh = nil }
         try await task.value
     }
 
     /// `POST /auth/refresh` with `x-refresh-token`. Persists the ROTATED pair on
-    /// success. On failure, clears tokens and throws `.reauthRequired`.
+    /// success. Only a refusal (400, 401, 403) clears the tokens and throws
+    /// `.reauthRequired`; after anything else they can be tried again.
     public func refresh() async throws {
-        guard let current = tokens?.refreshToken else {
-            forgetTokens()
-            throw AuthError.reauthRequired
-        }
+        // Each client of the account has its own copy, and a refresh token works
+        // once: what is stored is the latest. It becomes `tokens` only when
+        // refused: requests waiting for this would take it for the new pair.
+        guard let latest = storedTokens() ?? tokens else { throw AuthError.reauthRequired }
         guard let url = AudiobookshelfURL.resolve(host: host, path: "/auth/refresh") else { throw AuthError.invalidURL }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue(current, forHTTPHeaderField: "x-refresh-token")
+        req.setValue(latest.refreshToken, forHTTPHeaderField: "x-refresh-token")
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await perform(req)
-        } catch {
-            // Network failure on refresh — surface as reauth-required so the
-            // caller re-logs-in rather than silently retrying with a dead token.
+        let (data, response) = try await perform(req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if [400, 401, 403].contains(status) {
+            tokens = latest
             forgetTokens()
             throw AuthError.reauthRequired
         }
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            forgetTokens()
-            throw AuthError.reauthRequired
-        }
+        guard (200...299).contains(status) else { throw AuthError.refreshFailed(statusCode: status) }
 
         guard let payload = try? JSONDecoder().decode(RefreshResponse.self, from: data),
               let access = payload.user?.accessToken ?? payload.accessToken,
               let newRefresh = payload.refreshToken ?? payload.user?.refreshToken else {
-            forgetTokens()
-            throw AuthError.reauthRequired
+            throw AuthError.malformedResponse
         }
 
         persist(Tokens(accessToken: access, refreshToken: newRefresh))
@@ -441,13 +479,46 @@ public actor AudiobookshelfAuth {
     private func persist(_ pair: Tokens) {
         tokens = pair
         guard !isUnsaved else { return }
-        try? TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { try saveTokens(pair, tokenStoreKey) }
+        try? TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, _ in
+            if mayUse(loadTokens(tokenStoreKey), isCurrent: isCurrent) { try saveTokens(stamped(pair), tokenStoreKey) }
+        }
     }
 
+    private func storedTokens() -> Tokens? {
+        guard !isUnsaved else { return nil }
+        return TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, now in
+            guard let stored = loadTokens(tokenStoreKey), mayUse(stored, isCurrent: isCurrent) else { return nil }
+            // Not when allowed as the same user: if that sign-in is undone, the tokens from
+            // before it (another user's, maybe without `account`) would then count as ours.
+            if isCurrent { ownerSince = now }
+            return stored
+        }
+    }
+
+    /// Another account's tokens never; the same user's always; others (SSO, which doesn't say
+    /// who signed in, none, or from an older version) only if nothing happened since `ownerSince`.
+    private func mayUse(_ stored: Tokens?, isCurrent: Bool) -> Bool {
+        guard let owner = stored?.account else { return isCurrent }
+        return owner == account && (isCurrent || !username.isEmpty)
+    }
+
+    private func stamped(_ pair: Tokens) -> Tokens {
+        var pair = pair
+        pair.account = account
+        return pair
+    }
+
+    /// The server refused `tokens`.
     private func forgetTokens() {
+        let refused = tokens?.refreshToken
+        tokens = storedTokens()
+        guard tokens?.refreshToken == refused else { return }  // newer, from another client, or not ours
         tokens = nil
-        guard !isUnsaved else { return }
-        TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, _ in
+            guard let stored = loadTokens(tokenStoreKey), stored.refreshToken == refused,
+                  mayUse(stored, isCurrent: isCurrent) else { return }
+            clearTokens(tokenStoreKey)
+        }
     }
 
     // MARK: - Networking helper
@@ -456,7 +527,10 @@ public actor AudiobookshelfAuth {
         do {
             return try await session.data(for: req)
         } catch {
-            throw AuthError.network(error)
+            // Without the address, which would end up in the log.
+            let error = error as NSError
+            throw AuthError.network(NSError(domain: error.domain, code: error.code,
+                                            userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]))
         }
     }
 

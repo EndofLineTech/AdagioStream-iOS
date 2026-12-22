@@ -243,15 +243,7 @@ extension AudioPlayerService {
     /// Seek requested by the lock-screen / CarPlay scrubber. Registration and
     /// the library-mode gate live in RemoteCommandConfigurator (aqz.3).
     internal func seekFromRemoteCommand(toSeconds positionSeconds: Double) {
-        // VLCTime takes milliseconds as Int32.
-        let ms = Int32(exactly: max(0, positionSeconds * 1000).rounded()) ?? Int32(max(0, positionSeconds * 1000))
-        mediaPlayer.time = VLCTime(int: ms)
-        // Force an immediate now-playing update so the lock-screen
-        // scrubber snaps to the new position without waiting for the
-        // next timer tick.
-        lastNowPlayingElapsed = nil
-        updateNowPlayingInfoForTrack()
-        log.log("Seek via remote command: pos=\(String(format: "%.1f", positionSeconds))s, vlcTimeMs=\(ms)", category: .player)
+        seek(to: positionSeconds)
     }
 }
 

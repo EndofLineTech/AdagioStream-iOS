@@ -87,6 +87,19 @@ final class NavidromeAPITests: XCTestCase {
         }
     }
 
+    func testALoginInTheServersErrorTextIsHidden() async {
+        let message = #"bad request http:\/\/h\/rest\/ping.view?u=alice&t=tok999&s=salt1"#
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: #"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"\#(message)"}}}"#)
+        ]
+        do {
+            try await api.ping()
+            XCTFail("Expected .subsonicError but ping() returned normally")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Subsonic error 0: bad request http://h")
+        }
+    }
+
     /// Confirm the subsonicError case also surfaces code and message for non-auth failures.
     func testPingFailedCode50ThrowsSubsonicError() async {
         MockURLProtocolHandler.responseQueue = [

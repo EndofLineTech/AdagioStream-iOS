@@ -23,10 +23,12 @@ final class TestSpeaker: @unchecked Sendable {
             while lock.withLock({ isOpen }) {
                 let now = Int(Date().timeIntervalSince(start) * 48_000)
                 let wanted = min(now - due, left.count)
-                due = now
-                let got = VLCAudioCallbackBridge.pullFrames(intoLeft: &left, right: &right, maxFrames: wanted)
-                if got > 0 {
-                    lock.withLock {
+                due += wanted  // behind after a hang: it catches up, so `seconds` stays true
+                // Pulled and kept under one lock: a clear() can't fall between the two
+                // and leave audio pulled before it counted as heard after it.
+                lock.withLock {
+                    let got = VLCAudioCallbackBridge.pullFrames(intoLeft: &left, right: &right, maxFrames: wanted)
+                    if got > 0 {
                         samples.append(contentsOf: left.prefix(got))
                         _lastSound = Date()
                     }

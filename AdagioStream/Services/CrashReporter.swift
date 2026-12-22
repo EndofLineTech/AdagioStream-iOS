@@ -31,8 +31,7 @@ enum CrashReporter {
     ]
 
     static func install() {
-        let path = DebugLogger.shared.logFileURL.path
-        logFD = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        logFD = DebugLogger.shared.openDescriptorForAppending()
 
         for (sig, name) in fatalSignals {
             let text = "\n=== FATAL SIGNAL \(name) — AdagioStream terminating ===\n"
