@@ -179,11 +179,47 @@ final class ProviderStartupTests: XCTestCase {
         XCTAssertNil(manager.error)
         XCTAssertNil(manager.accountsProblem)
         XCTAssertEqual(manager.providers.map(\.name), ["New"])
-        XCTAssertEqual(try storedNames(), ["New", "Future"])
+        XCTAssertEqual(try storedNames(), ["Future", "New"])
 
         await manager.deleteProvider(added)
         XCTAssertEqual(manager.accountsProblem, .undecodable)
         XCTAssertEqual(try storedNames(), ["Future"])
+    }
+
+    // MARK: - Another device changed the accounts (beads_mobilemusic-itzz)
+
+    func testAccountsChangedOnAnotherDeviceAreKeptBySaves() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        // Meanwhile, through iCloud Keychain: Y deleted, Z added.
+        store.data = try JSONEncoder().encode([x, account("Z")])
+        await manager.addProvider(account("New"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(store.names, ["X", "Z", "New"])
+        XCTAssertEqual(manager.providers.map(\.name), ["X", "Z", "New"])
+    }
+
+    func testAnEditOfAnAccountDeletedOnAnotherDeviceIsRefused() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        store.data = try JSONEncoder().encode([y])
+        await manager.toggleProviderEnabled(x)
+        XCTAssertEqual(manager.error, "This account was deleted, so nothing was changed.")
+        XCTAssertEqual(store.names, ["Y"])
+        XCTAssertEqual(manager.providers.map(\.name), ["Y"])
+    }
+
+    func testASaveIsAbortedWhenTheAccountsCannotBeReadRightThen() async throws {
+        store.data = try encoded(["A"])
+        let manager = await loadedManager(store)
+        let before = store.data
+        store.isReadable = false
+        await manager.addProvider(account("New"))
+        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        XCTAssertEqual(store.data, before)
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
     }
 
     private func storedNames() throws -> [String] {
