@@ -288,7 +288,7 @@ extension AudioPlayerService {
                     return
                 }
                 self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                self.log.log("playAudiobook failed: \(error)", category: .player)
+                self.log.log("playAudiobook failed: \(error.redactedForLog)", category: .player)
             }
         }
     }
@@ -454,7 +454,7 @@ extension AudioPlayerService {
                     return
                 }
                 self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                self.log.log("playPodcastEpisode failed: \(error)", category: .player)
+                self.log.log("playPodcastEpisode failed: \(error.redactedForLog)", category: .player)
             }
         }
     }
@@ -1047,7 +1047,7 @@ extension AudioPlayerService {
                     await ABSProgressSyncQueue.shared.enqueue(update, via: api)
                 }
             } catch {
-                self.log.log("audiobook sync error: \(error)", category: .player)
+                self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
                 // Sent when the server can be reached again (beads_mobilemusic-mla2): the last
                 // place of a book that is switched or stopped has no later sync to make up for it.
                 await ABSProgressSyncQueue.shared.enqueue(update, via: api)

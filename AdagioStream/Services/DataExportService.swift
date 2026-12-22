@@ -21,9 +21,49 @@ public struct DataExportService {
         public let username: String?
     }
 
-    /// M3U URLs often embed credentials; the export has no importer, so redact them.
-    static func exportableM3UURL(_ url: URL) -> String {
-        DebugLogger.redactCredentials(url.absoluteString)
+    /// Addresses often embed logins: in the user info, in any path segment, in the query and after a `#`. The export
+    /// keeps only the scheme, host and port, and the last path segment when it's a stream number (`12`, `12.ts`), which
+    /// an import needs to find the server and the stream again. All else is `***`.
+    /// ponytail: a plain address loses its folders too; a future import that needs them must ask again.
+    static func exportableAddress(_ address: String) -> String {
+        guard let parts = AddressParts(address) else { return "***" }
+        // An unencoded / ? or # in a password makes its first part look like the host.
+        guard !(parts.path + parts.query + parts.fragment).unicodeScalars.contains("@") else { return "\(parts.scheme)://***" }
+        let last = parts.path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).last.map { String($0) } ?? ""
+        let keepsLast = last.range(of: streamNumber, options: [.regularExpression, .caseInsensitive]) != nil
+        let rest = keepsLast ? String(parts.path.unicodeScalars.dropLast(last.unicodeScalars.count + 1)) : parts.path
+        return "\(parts.scheme)://\(parts.login.isEmpty ? "" : "***@")\(parts.host)"
+            + (rest.contains { $0 != "/" } ? "/***" : "") + (keepsLast ? "/" + last : "")
+            + (parts.query.isEmpty ? "" : "?***") + (parts.fragment.isEmpty ? "" : "#***")
+    }
+
+    /// A number, with or without a common file extension.
+    private static let streamNumber = #"^[0-9]+(?:\.(?:"# + DebugLogger.knownExtensions + "))?$"
+
+    private static func exportableURL(_ url: URL) -> URL {
+        URL(string: exportableAddress(url.absoluteString)) ?? URL(fileURLWithPath: "/")
+    }
+
+    private static func exportable(_ playlist: CustomPlaylist) -> CustomPlaylist {
+        var playlist = playlist
+        playlist.groups = playlist.groups.map { group in
+            var group = group
+            group.entries = group.entries.map { entry in
+                var entry = entry
+                entry.streamURL = exportableURL(entry.streamURL)
+                entry.logoURL = entry.logoURL.map(exportableURL)
+                return entry
+            }
+            return group
+        }
+        return playlist
+    }
+
+    private static func exportable(_ song: SavedSong) -> SavedSong {
+        SavedSong(
+            id: song.id, trackID: song.trackID, title: song.title, artists: song.artists,
+            artworkURLString: song.artworkURLString.map(exportableAddress), channelName: song.channelName,
+            channelLogoURLString: song.channelLogoURLString.map(exportableAddress), savedAt: song.savedAt)
     }
 
     /// An export without the user's data would look complete, so there is none.
@@ -56,7 +96,7 @@ public struct DataExportService {
                     name: provider.name,
                     type: "M3U",
                     isEnabled: provider.isEnabled,
-                    serverURL: exportableM3UURL(url),
+                    serverURL: exportableAddress(url.absoluteString),
                     username: nil
                 )
             case .xtreamCodes(let host, let username, _):
@@ -64,7 +104,7 @@ public struct DataExportService {
                     name: provider.name,
                     type: "Xtream Codes",
                     isEnabled: provider.isEnabled,
-                    serverURL: host.absoluteString,
+                    serverURL: exportableAddress(host.absoluteString),
                     username: username
                 )
             case .subsonic(let host, let username, _):
@@ -72,7 +112,7 @@ public struct DataExportService {
                     name: provider.name,
                     type: "Subsonic",
                     isEnabled: provider.isEnabled,
-                    serverURL: host.absoluteString,
+                    serverURL: exportableAddress(host.absoluteString),
                     username: username
                 )
             case .audiobookshelf(let host, let username, _):
@@ -80,7 +120,7 @@ public struct DataExportService {
                     name: provider.name,
                     type: "Audiobookshelf",
                     isEnabled: provider.isEnabled,
-                    serverURL: host.absoluteString,
+                    serverURL: exportableAddress(host.absoluteString),
                     username: username
                 )
             }
@@ -105,8 +145,8 @@ public struct DataExportService {
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
             providers: providers,
             favorites: favorites ?? [],
-            savedSongs: savedSongs ?? [],
-            customPlaylists: customPlaylists ?? [],
+            savedSongs: (savedSongs ?? []).map(exportable),
+            customPlaylists: (customPlaylists ?? []).map(exportable),
             favoriteGroups: favoriteGroups ?? [],
             // Without ProviderManager's own entries, which are not group names.
             enabledGroups: enabledGroups.map { $0.filter { !$0.hasPrefix("\u{0}") } },

@@ -81,6 +81,18 @@ large jumps that delay ASC processing.
   wait too. When Siri starts a call, the book waits for the end of the call.
 - A song that is paused, or stopped by the sleep timer, in the first second after it
   goes on keeps its place instead of starting over.
+- Logins no longer reach the debug log, a shared log or an error message. The log
+  names only a server's address and port; a shared log is cleaned again first, so
+  lines from older versions are covered too.
+- The data export hides passwords and tokens. In every address it writes (servers,
+  playlists, logos and artwork), it keeps only the scheme, server and port, and the
+  last part of the path when it's a stream number such as `12` or `12.ts`; any login,
+  the rest of the path, the parameters and anything after `#` show as `***`. An
+  address whose login can't be told from its server shows as `http://***`. Account
+  user names are still exported.
+- The debug log and its previous copy are always left out of backups, and a new log
+  starts with its header again. Before, the crash reporter created the file first,
+  so neither happened.
 - The startup channel no longer replaces a song or audiobook that is already loaded,
   playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or

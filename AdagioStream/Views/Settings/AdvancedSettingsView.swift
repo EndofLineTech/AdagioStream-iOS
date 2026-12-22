@@ -5,6 +5,7 @@ struct AdvancedSettingsView: View {
     @EnvironmentObject private var viewModel: SettingsViewModel
     @State private var showClearLogsAlert = false
     @State private var showShareSheet = false
+    @State private var sharedLogURL: URL?
     @State private var showShareWarning = false
     @State private var showExportSheet = false
     @State private var exportFileURL: URL?
@@ -117,16 +118,27 @@ struct AdvancedSettingsView: View {
             Text("Delete all debug log files?")
         }
         .alert("Share Debug Logs", isPresented: $showShareWarning) {
-            Button("Share") { showShareSheet = true }
+            Button("Share") {
+                Task {
+                    sharedLogURL = await DebugLogger.shared.shareableLogFile()
+                    showShareSheet = sharedLogURL != nil
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Log files may contain channel names, server addresses, and connection details. Review the file before sharing publicly.")
         }
         .sheet(isPresented: $showShareSheet) {
             logSize = DebugLogger.shared.logFileSize()
+            if let url = sharedLogURL {
+                try? FileManager.default.removeItem(at: url)
+                sharedLogURL = nil
+            }
         } content: {
-            ShareSheet(activityItems: [DebugLogger.shared.logFileURL])
-                .presentationDetents([.medium, .large])
+            if let url = sharedLogURL {
+                ShareSheet(activityItems: [url])
+                    .presentationDetents([.medium, .large])
+            }
         }
         .alert("Clear Image Cache?", isPresented: $showClearImageCacheAlert) {
             Button("Clear", role: .destructive) {
