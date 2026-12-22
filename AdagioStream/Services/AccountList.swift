@@ -102,6 +102,8 @@ enum AccountList {
         let fields = try encoded(account)
         guard let old else { return fields }
         let before = try encoded(old)
+        // NSObject equality takes `true` for 1, but both sides come from the same encoder,
+        // so a field always has the same JSON type on each.
         return fields.filter { key, value in (value as? NSObject) != (before[key] as? NSObject) }
     }
 

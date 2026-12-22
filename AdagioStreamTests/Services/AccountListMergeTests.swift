@@ -9,9 +9,10 @@ final class AccountListMergeTests: XCTestCase {
     private var stored: Data?
     private var writes = 0
 
-    /// A device: the list it last read or saved, and the one its user changed.
+    /// A device: the list it last read or saved, and the entries of it this version can't decode.
     private struct Device {
         var base: [Provider] = []
+        var unknown: [Any] = []
     }
 
     private func account(_ name: String) -> Provider {
@@ -20,16 +21,18 @@ final class AccountListMergeTests: XCTestCase {
     }
 
     private func launch() throws -> Device {
-        Device(base: try XCTUnwrap(stored.flatMap(AccountList.decode)).known)
+        let read = try XCTUnwrap(stored.flatMap(AccountList.decode))
+        return Device(base: read.known, unknown: read.unknown)
     }
 
     @discardableResult
     private func save(_ local: [Provider], on device: inout Device) async throws -> [Provider] {
         let saved = try await AccountList.save(
-            local, base: device.base, unknown: [],
+            local, base: device.base, unknown: device.unknown,
             read: { self.stored }, write: { self.stored = $0; self.writes += 1 }
         )
         device.base = saved.known
+        device.unknown = saved.unknown
         return saved.known
     }
 
@@ -160,6 +163,41 @@ final class AccountListMergeTests: XCTestCase {
         XCTAssertFalse(saved.isEnabled)
     }
 
+    func testClearingTheGuideAddressHereIsSaved() async throws {
+        let x = Provider(name: "X", type: .m3u(url: URL(string: "https://x.example/list.m3u")!,
+                                               epgURL: URL(string: "https://x.example/guide.xml")))
+        try put([x])
+        var device = try launch()
+        var cleared = x
+        cleared.type = .m3u(url: URL(string: "https://x.example/list.m3u")!, epgURL: nil)
+        try await save([cleared], on: &device)
+        XCTAssertEqual(stored.flatMap(AccountList.decode)?.known.first?.type, cleared.type)
+    }
+
+    func testALoginChangedOnBothDevicesIsTheOneSavedLast() async throws {
+        let x = account("X")
+        try put([x])
+        var a = try launch()
+        var b = try launch()
+        var onA = x, onB = x
+        onA.type = .xtreamCodes(host: URL(string: "https://x.example")!, username: "demo-user", password: "pass-a")
+        onB.type = .xtreamCodes(host: URL(string: "https://x.example")!, username: "demo-user", password: "pass-b")
+        try await save([onA], on: &a)
+        try await save([onB], on: &b)
+        XCTAssertEqual(stored.flatMap(AccountList.decode)?.known.first?.type, onB.type)
+    }
+
+    func testAnAccountAddedHereCanBeEditedHere() async throws {
+        try put([account("X")])
+        var a = try launch()
+        let n = account("N")
+        try await save(a.base + [n], on: &a)
+        var renamed = n
+        renamed.name = "N2"
+        try await save([a.base[0], renamed], on: &a)
+        XCTAssertEqual(storedNames, ["X", "N2"])
+    }
+
     func testEditsOfDifferentAccountsAreBothKept() async throws {
         let x = account("X"), y = account("Y")
         try put([x, y])
@@ -261,6 +299,18 @@ final class AccountListMergeTests: XCTestCase {
         stored = nil
         try await save([b, n], on: &device)
         XCTAssertEqual(storedNames, ["B", "N"], "a delete here still counts")
+    }
+
+    func testUnknownEntriesSurviveANilRead() async throws {
+        let a = account("A")
+        let known = try XCTUnwrap(String(bytes: JSONEncoder().encode(a), encoding: .utf8))
+        stored = Data("[\(known),{\"id\":\"\(UUID().uuidString)\",\"name\":\"Future\",\"type\":{\"plex\":{}}}]".utf8)
+        var device = try launch()
+        XCTAssertEqual(device.unknown.count, 1)
+        stored = nil
+        try await save([a, account("N")], on: &device)
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(stored)) as? [[String: Any]])
+        XCTAssertEqual(entries.compactMap { $0["name"] as? String }, ["A", "Future", "N"])
     }
 
     func testAFailedWriteChangesNothing() async throws {

@@ -259,6 +259,22 @@ final class ProviderStartupTests: XCTestCase {
         return stored.compactMap { $0["name"] as? String }
     }
 
+    /// Review of PR #65: Delete All forgets the unknown accounts too, so a later save, which
+    /// reads nothing, doesn't bring them back.
+    func testDeleteAllForgetsUnknownAccounts() async throws {
+        let known = try XCTUnwrap(String(bytes: JSONEncoder().encode(account("A")), encoding: .utf8))
+        store.data = Data("[\(known),\(unknownAccount)]".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.hasUnknownAccounts)
+
+        manager.resetAfterDeletingAllData()
+        store.data = nil
+        XCTAssertFalse(manager.hasUnknownAccounts)
+        await manager.addProvider(account("New"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(try storedNames(), ["New"])
+    }
+
     func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
         let known: [String] = try ["A", "B"].map { name in
             try XCTUnwrap(String(bytes: JSONEncoder().encode(account(name)), encoding: .utf8))

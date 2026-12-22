@@ -265,6 +265,8 @@ public final class ProviderManager: ObservableObject {
         channelLoad?.cancel()
         providers = []
         savedProviders = []
+        // Else the next save, which reads nothing, would store them again.
+        undecodableProviders = []
         favoriteOrder = []
         favoriteGroupOrder = []
         savedEnabledGroups = nil
