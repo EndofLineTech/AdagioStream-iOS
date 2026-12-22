@@ -29,7 +29,10 @@ extension NavidromeAPI {
         let now = Int(Date().timeIntervalSince1970)
         let payload = try await fetch("getPlaylist", params: ["id": id], as: GetPlaylistPayload.self)
         let tracks = payload.playlist.entry.map { $0.toRecord(updatedAt: now) }
-        return (payload.playlist.playlistMeta, tracks)
+        var playlist = payload.playlist.playlistMeta
+        // A Navidrome answer without a version counts as old (unreadable).
+        playlist.navidromeVersion = payload.type == "navidrome" ? payload.serverVersion ?? "" : nil
+        return (playlist, tracks)
     }
 
     /// Like `getPlaylist(id:)` but also returns per-track `StarState` keyed by track ID.
@@ -73,6 +76,9 @@ extension NavidromeAPI {
     // getPlaylist
     private struct GetPlaylistPayload: Decodable {
         let playlist: PlaylistDetail
+        // Envelope fields beside the payload (OpenSubsonic).
+        let type: String?
+        let serverVersion: String?
 
         struct PlaylistDetail: Decodable {
             let playlistMeta: Playlist

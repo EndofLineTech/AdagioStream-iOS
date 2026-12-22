@@ -834,6 +834,25 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertEqual(tracks[1].trackNumber, 2)
     }
 
+    /// beads_mobilemusic-jz3d: the remove check needs Navidrome's version.
+    func testGetPlaylistReadsNavidromeVersionFromTheEnvelope() async throws {
+        let cases: [(envelope: String, expected: String?)] = [
+            (#""type":"navidrome","serverVersion":"0.64.2 (abc)","#, "0.64.2 (abc)"),
+            (#""type":"navidrome","#, ""),           // Navidrome without a version: unreadable, so old
+            (#""type":"gonic","serverVersion":"0.16","#, nil),
+            ("", nil),
+        ]
+        for (envelope, expected) in cases {
+            MockURLProtocolHandler.responseQueue = [.init(json: """
+            {"subsonic-response":{"status":"ok","version":"1.16.1",\(envelope)"playlist":{
+                "id":"pl1","name":"Mix","songCount":0,"duration":0
+            }}}
+            """)]
+            let (playlist, _) = try await api.getPlaylist(id: "pl1")
+            XCTAssertEqual(playlist.navidromeVersion, expected, envelope)
+        }
+    }
+
     func testGetPlaylistMissingEntryArrayDecodesToEmptyTracks() async throws {
         // Empty playlist — "entry" key absent; must not throw.
         let json = """
