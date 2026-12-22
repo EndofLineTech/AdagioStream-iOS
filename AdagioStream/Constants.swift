@@ -20,6 +20,7 @@ public enum Constants {
     public enum StorageKeys {
         public static let providers = "providers.json"
         public static let favorites = "favorites.json"
+        static let channelIDs = "channelIDs.json"
         public static let settings = "settings.json"
         public static let enabledGroups = "enabledGroups.json"
         public static let favoriteGroups = "favoriteGroups.json"
