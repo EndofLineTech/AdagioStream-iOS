@@ -1838,6 +1838,66 @@ final class SleepTimerPlayerTests: XCTestCase {
         await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
     }
 
+    // MARK: beads_mobilemusic-ri7v: a call or Siri during a book
+
+    func testACallPausesABookAndSavesItsPlace() async throws {
+        try await playBook([], at: 2)
+        try await post(.began)
+        XCTAssertFalse(service.isActiveSession, "paused")
+        let place = service.audiobookGlobalTime
+        XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, place, accuracy: 0.01, "saved")
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01, "the place doesn't move on")
+
+        try await post(.ended)  // iOS says not to go on
+        try await assertSilent(for: 1)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+
+        try await post(.began)  // paused already: the end of this one doesn't start it
+        try await post(.ended, shouldResume: true)
+        try await assertSilent(for: 1)
+
+        service.resume()
+        try await waitForSound()
+        try await post(.began)
+        let second = service.audiobookGlobalTime
+        try await post(.began)  // a call from Siri posts several
+        try await assertSilent(for: 1)
+        try await post(.ended, shouldResume: true)
+        try await waitForSound()
+        try await waitForPlace(from: second, accuracy: 1.5)
+    }
+
+    func testACallDuringTheSleepTimerKeepsItsTime() async throws {
+        try await playBook([], at: 2)
+        countDown(3)
+        try await waitForSound()
+        try await post(.began)
+        service.sleepTimer.tick()
+        let left = remaining
+        XCTAssertGreaterThan(left, 0)
+        try await assertSilent(for: 4)
+        XCTAssertEqual(remaining, left, accuracy: 0.001, "the call is not slept through")
+        try await post(.ended, shouldResume: true)
+        try await waitForSound()
+        try await waitForFire()
+    }
+
+    /// The call lasts longer than what is left of the chapter.
+    func testACallOverTheEndOfAChapter() async throws {
+        try await playBook([5, length], at: 1)
+        service.sleepTimer.choose(.endOfChapter(end: 5))
+        try await post(.began)
+        let place = service.audiobookGlobalTime
+        XCTAssertLessThan(place, 5)
+        try await assertSilent(for: 4.5)
+        XCTAssertEqual(timer, .endOfChapter(end: 5), "the chapter isn't over")
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01)
+        try await post(.ended, shouldResume: true)
+        try await waitForFire()
+        XCTAssertEqual(service.audiobookGlobalTime, 5)
+    }
+
     func testAFinishedDownloadStartsOver() async throws {
         let store = NavidromeStore.shared
         let downloads = try XCTUnwrap(DownloadManager.resolveStoredPath("replay.mp3"))

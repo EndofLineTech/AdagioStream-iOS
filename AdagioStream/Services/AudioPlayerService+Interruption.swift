@@ -262,6 +262,18 @@ extension AudioPlayerService {
                     return
                 }
 
+                // A book or episode pauses, which saves its place: it would go on silently, and
+                // could be heard to its end (beads_mobilemusic-ri7v). `.ended` goes on with it.
+                if let session = self.audiobookSession {
+                    if self.isActiveSession || session.isLoading {
+                        let source = self.playbackSource
+                        self.pause(bufferingRadio: false)
+                        self.interruptedSource = source
+                        return
+                    }
+                    if case .audiobook = self.interruptedSource { return }  // the same call's next .began
+                }
+
                 // Library, and radio libVLC opened itself: keep VLC alive during short interruptions — its internal
                 // network-caching buffer (typically 8s) bridges the gap
                 // without needing a cold restart.  Only fall back to
@@ -362,11 +374,29 @@ extension AudioPlayerService {
                 self.interruptionFallbackWorkItem?.cancel()
                 self.interruptionFallbackWorkItem = nil
 
+                // ri7v: the book paused at `.began` goes on only when iOS says so, and only
+                // if it is still the one loaded. A pause or a choice meanwhile cleared it.
+                if case .audiobook(let book) = self.interruptedSource {
+                    self.clearInterruptionState()
+                    self.isRidingOutInterruption = false
+                    guard shouldResume, case .audiobook(let loaded) = self.playbackSource, loaded.id == book.id else {
+                        self.log.log("Interruption ended — book not resumed (shouldResume=\(shouldResume))", category: .interruption)
+                        return
+                    }
+                    // The delay and the generation: see the library branch below.
+                    let generation = self.playbackGeneration
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard self.playbackGeneration == generation, !self.isActiveSession else { return }
+                        self.resume()
+                    }
+                    return
+                }
+
                 // d6q.8: gate on interruptedSource (not just interruptedChannel).
                 // Safe no-op guard: if nothing was captured at .began, do nothing —
-                // UNLESS an audiobook session is active. captureInterruptionSnapshot()
-                // never captures .audiobook (see its doc), so every audiobook
-                // interruption lands here. Without a restart path, a route/format
+                // UNLESS an audiobook session is active. A book that played at .began
+                // was paused and captured (ri7v, above); one that was paused already,
+                // or whose .began was missed, lands here. Without a restart path, a route/format
                 // change fired during the interruption (Siri swapping the route)
                 // can leave AVAudioEngine stopped with nothing draining VLC's ring
                 // buffer — silent playback until the user manually toggles
