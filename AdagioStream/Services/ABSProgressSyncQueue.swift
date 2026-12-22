@@ -22,6 +22,8 @@ public actor ABSProgressSyncQueue {
     private var pending: [ABSProgressUpdate] = []
     /// The stored updates are in `pending`. Until then (a locked device) nothing is saved.
     private var isLoaded = false
+    /// `removeOutdated` calls made before the file could be read, applied to what it holds.
+    private var outdated: [(key: ABSEpisodeProgressKey, limit: Int64)] = []
 
     /// - Parameter fileURL: override for tests; defaults to App Support.
     public init(fileURL: URL? = nil) {
@@ -90,13 +92,19 @@ public actor ABSProgressSyncQueue {
     }
 
     /// The server has been told a newer place for `key`.
+    /// While the file can't be read (locked since a restart) this is remembered: the server
+    /// takes any place it is sent, so the older stored one must never be flushed after it.
     public func removeOutdated(_ key: ABSEpisodeProgressKey, before date: Date) {
         loadIfNeeded()
-        guard isLoaded else { return }
         let limit = Int64(date.timeIntervalSince1970 * 1000)
+        if !isLoaded { outdated.append((key, limit)) }
         let count = pending.count
-        pending.removeAll { $0.libraryItemId == key.libraryItemId && $0.episodeId == key.episodeId && $0.lastUpdate < limit }
+        pending.removeAll { Self.isOutdated($0, key, limit) }
         if pending.count != count { persist() }
+    }
+
+    private static func isOutdated(_ update: ABSProgressUpdate, _ key: ABSEpisodeProgressKey, _ limit: Int64) -> Bool {
+        update.libraryItemId == key.libraryItemId && update.episodeId == key.episodeId && update.lastUpdate < limit
     }
 
     public var isEmpty: Bool { snapshot().isEmpty }
@@ -151,6 +159,8 @@ public actor ABSProgressSyncQueue {
                   (try? PersistenceService.shared.copyDamagedFile(at: fileURL)) != nil else { return }
         }
         pending = pending.reduce(stored ?? []) { Self.merge($0, with: $1) }
+        for (key, limit) in outdated { pending.removeAll { Self.isOutdated($0, key, limit) } }
+        outdated = []
         isLoaded = true
         persist() // also replaces a damaged file, or it would be copied at every launch
     }

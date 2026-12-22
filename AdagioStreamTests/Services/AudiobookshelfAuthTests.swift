@@ -452,6 +452,31 @@ final class AudiobookshelfAuthTests: XCTestCase {
         }
     }
 
+    /// The account is a's, then b's, then a's again, but that last save is undone. a's player
+    /// went on with the new sign-in meanwhile: it must not use b's tokens afterwards.
+    func testAnUndoneSignInNeverGivesThePlayerAnotherUsersTokens() async throws {
+        let server = startServer()
+        let player = makeAuth(seed: server.signIn("a"), username: "a")
+        let other = makeAuth(username: "b")
+        let otherPair = server.signIn("b")
+        await other.startUnsaved(with: otherPair)
+        try await other.storeTokens()
+        let again = makeAuth(username: "a")
+        await again.startUnsaved(with: server.signIn("a"))
+        try await again.storeTokens()
+        server.access = []
+        await assertWorks(player, "with the new sign-in")
+        await again.undoStoreTokens()
+        XCTAssertEqual(stored["k"], otherPair)
+
+        server.access = []
+        _ = await status(player)
+        _ = await status(makeAuth(username: "a"))
+        XCTAssertFalse(server.sent.contains(otherPair.refreshToken))
+        XCTAssertEqual(stored["k"], otherPair)
+        await assertWorks(other, "b")
+    }
+
     /// No signal while the player refreshes: nothing is lost, and it works again afterwards.
     func testNoNetworkDuringTheRefresh() async throws {
         for change in ["none", "library refreshed", "same user", "other user", "undone", "delete all"] {

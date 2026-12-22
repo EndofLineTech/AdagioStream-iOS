@@ -477,33 +477,59 @@ final class UnreadableFilesTests: XCTestCase {
         MockURLProtocolHandler.reset()
     }
 
-    /// The server has a newer place, sent before anything has read the queue.
+    /// A book played online while the phone is locked after a restart: the server has a newer
+    /// place than the queue, which can't be read yet. After the unlock, the older queued place
+    /// is never sent, also when the app is closed between the unlock and the flush.
     func testASyncBeforeTheFirstReadRemovesTheStoredOlderPlace() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 100, updated: 1))
-        let queue = ABSProgressSyncQueue(fileURL: file)
-        let key = ABSEpisodeProgressKey(libraryItemId: "b")
-        try setReadable(false, at: file)
-        await queue.enqueue(progress("b", at: 200, updated: 2))
-        await queue.removeOutdated(key, before: Date())  // the phone is locked
-        let locked = await queue.pendingPosition(forBook: "b")
-        XCTAssertEqual(locked, 200)
-        try setReadable(true, at: file)
+        for isClosedAfterUnlock in [false, true] {
+            let what = "closed after unlock: \(isClosedAfterUnlock)"
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+            let stored = ABSProgressSyncQueue(fileURL: file)
+            await stored.enqueue(progress("b", at: 20, updated: 1))
+            await stored.enqueue(progress("c", at: 5, updated: 1))
+            try setReadable(false, at: file)
 
-        let afterUnlock = ABSProgressSyncQueue(fileURL: file)
-        await afterUnlock.removeOutdated(key, before: Date())
-        MockURLProtocolHandler.reset()
-        addTeardownBlock { MockURLProtocolHandler.reset() }
-        let host = URL(string: "https://abs.example")!
-        let auth = AudiobookshelfAuth(
-            host: host, username: "u", password: "p", providerID: "queue", session: MockURLProtocolHandler.makeSession(),
-            loadTokens: { _ in .init(accessToken: "a", refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
-        )
-        let wasSent = await afterUnlock.flush(via: AudiobookshelfAPI(host: host, auth: auth))
-        XCTAssertTrue(wasSent)
-        XCTAssertTrue(MockURLProtocolHandler.capturedRequests.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            let queue = ABSProgressSyncQueue(fileURL: file)  // the start after the restart
+            await queue.enqueue(progress("b", at: 30, updated: 2))  // offline for a moment
+            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date())  // synced 0:50
+            let locked = await queue.pendingPosition(forBook: "b")
+            XCTAssertNil(locked, what)
+            try setReadable(true, at: file)
+
+            var sent: [String] = []
+            MockURLProtocolHandler.reset()
+            addTeardownBlock { MockURLProtocolHandler.reset() }
+            MockURLProtocolHandler.responder = { request in
+                sent += Self.body(of: request).map(\.libraryItemId)
+                return .init(json: "{}")
+            }
+            let host = URL(string: "https://abs.example")!
+            let auth = AudiobookshelfAuth(
+                host: host, username: "u", password: "p", providerID: "queue", session: MockURLProtocolHandler.makeSession(),
+                loadTokens: { _ in .init(accessToken: "a", refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
+            )
+            var flushing = queue
+            if isClosedAfterUnlock {
+                _ = await queue.isEmpty  // read once the phone is unlocked
+                flushing = ABSProgressSyncQueue(fileURL: file)
+            }
+            let wasSent = await flushing.flush(via: AudiobookshelfAPI(host: host, auth: auth))
+            XCTAssertTrue(wasSent, what)
+            XCTAssertEqual(sent, ["c"], what)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), what)
+        }
+    }
+
+    private nonisolated static func body(of request: URLRequest) -> [ABSProgressUpdate] {
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(buffer, count: count) }
+        }
+        return (try? JSONDecoder().decode([ABSProgressUpdate].self, from: data)) ?? []
     }
 
     func testADamagedQueueIsKeptAndDeleteAllRemovesTheQueue() async throws {

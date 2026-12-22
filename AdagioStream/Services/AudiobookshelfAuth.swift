@@ -53,17 +53,16 @@ private extension CharacterSet {
     }()
 }
 
-/// Which `AudiobookshelfAuth` may use and change the stored tokens: none from before the account
-/// was deleted or signed in to again, unless that was the same user on the same server. Another
-/// one, the player's say, goes on with the tokens it has: a refresh token works once, so sending
-/// the new sign-in's would end that.
+/// The order of sign-ins and deletes per stored item. The stored tokens say whose they are
+/// (`Tokens.account`); for those that don't say which user (SSO, or stored by an older version),
+/// an `AudiobookshelfAuth` from before the account was deleted or signed in to again may neither
+/// use nor change them. It goes on with the tokens it has: a refresh token works once, so
+/// sending the new sign-in's would end that.
 private final class TokenOwners: @unchecked Sendable {
     static let shared = TokenOwners()
     private let lock = NSLock()
     private var count = 0
-    /// `account`: who signed in; nil: deleted, or SSO, which doesn't say who.
-    typealias Change = (count: Int, account: String?)
-    private var lastByKey: [String: Change] = [:]
+    private var lastByKey: [String: Int] = [:]
     private var lastOfAll = 0
 
     var now: Int { lock.withLock { count } }
@@ -72,57 +71,40 @@ private final class TokenOwners: @unchecked Sendable {
     func delete(_ key: String?, _ clear: () -> Void) {
         lock.withLock {
             count += 1
-            if let key { lastByKey[key] = (count, nil) } else { lastOfAll = count }
+            if let key { lastByKey[key] = count } else { lastOfAll = count }
             clear()
         }
     }
 
-    /// The stored tokens if the caller may use them, and then also replace them: `now` is for its `since`.
-    func stored<Tokens>(
-        _ key: String, since start: Int, account: String?, _ load: () -> Tokens?
-    ) -> (tokens: Tokens, now: Int)? {
-        lock.withLock {
-            let last = last(key)
-            guard last.count <= start || (account != nil && account == last.account), let tokens = load() else { return nil }
-            return (tokens, count)
-        }
+    /// Runs `body` with whether nothing happened to `key` after `start`, and the count for a
+    /// new `since`.
+    func check<T>(_ key: String, since start: Int, _ body: (_ isCurrent: Bool, _ now: Int) throws -> T) rethrows -> T {
+        try lock.withLock { try body(last(key) <= start, count) }
     }
 
-    /// Runs `change` if nothing happened to `key` after `start`.
-    func ifCurrent(_ key: String, since start: Int, _ change: () throws -> Void) rethrows {
-        try lock.withLock {
-            if last(key).count <= start { try change() }
-        }
-    }
-
-    /// Like `ifCurrent`; a change that worked makes the caller the only owner. The result is for
-    /// its `since` and for `undo`.
-    func takeOver(
-        _ key: String, since start: Int, account: String?, _ change: () throws -> Void
-    ) rethrows -> (now: Int, before: Change)? {
+    /// Runs `change` if nothing happened to `key` after `start`; then the caller is the only
+    /// owner. The result is for its `since` and for `undo`.
+    func takeOver(_ key: String, since start: Int, _ change: () throws -> Void) rethrows -> (now: Int, before: Int)? {
         try lock.withLock {
             let before = last(key)
-            guard before.count <= start else { return nil }
+            guard before <= start else { return nil }
             try change()
             count += 1
-            lastByKey[key] = (count, account)
+            lastByKey[key] = count
             return (count, before)
         }
     }
 
     /// Makes the owners from before `takeOver` current again, unless something happened since.
-    func undo(_ key: String, _ taken: (now: Int, before: Change), _ change: () -> Void) {
+    func undo(_ key: String, _ taken: (now: Int, before: Int), _ change: () -> Void) {
         lock.withLock {
-            guard last(key).count == taken.now else { return }
+            guard last(key) == taken.now else { return }
             lastByKey[key] = taken.before
             change()
         }
     }
 
-    private func last(_ key: String) -> Change {
-        guard let last = lastByKey[key], last.count > lastOfAll else { return (lastOfAll, nil) }
-        return last
-    }
+    private func last(_ key: String) -> Int { max(lastByKey[key] ?? 0, lastOfAll) }
 }
 
 /// Audiobookshelf JWT auth: login, refresh with token rotation, and a
@@ -143,10 +125,18 @@ public actor AudiobookshelfAuth {
     public struct Tokens: Codable, Equatable {
         public var accessToken: String
         public var refreshToken: String
+        /// Host and user name of the account they were stored for (host only for SSO); nil when
+        /// stored by a version before 283. Never logged.
+        var account: String?
 
         public init(accessToken: String, refreshToken: String) {
             self.accessToken = accessToken
             self.refreshToken = refreshToken
+        }
+
+        /// The same pair, whoever it was stored for.
+        public static func == (lhs: Tokens, rhs: Tokens) -> Bool {
+            lhs.accessToken == rhs.accessToken && lhs.refreshToken == rhs.refreshToken
         }
     }
 
@@ -203,9 +193,9 @@ public actor AudiobookshelfAuth {
     private var isUnsaved = false
     /// What `storeTokens()` replaced, for `undoStoreTokens()`.
     private var replacedTokens: Tokens?
-    private var taken: (now: Int, before: TokenOwners.Change)?
-    /// See `TokenOwners.Change`.
-    private var account: String? { username.isEmpty ? nil : "\(host.absoluteString) \(username)" }
+    private var taken: (now: Int, before: Int)?
+    /// See `Tokens.account`.
+    private var account: String { "\(host.absoluteString) \(username)" }
 
     /// Coalesces concurrent refreshes. Two authed requests near expiry both 401
     /// on the same stale access token; without this the second refresh would POST
@@ -243,7 +233,9 @@ public actor AudiobookshelfAuth {
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad
         self.saveTokens = saveTokens ?? AudiobookshelfAuth.keychainSave
         self.clearTokens = clearTokens ?? AudiobookshelfAuth.keychainClear
-        self.tokens = self.loadTokens(tokenStoreKey)
+        let stored = self.loadTokens(tokenStoreKey)
+        // Never another account's (`mayUse`).
+        self.tokens = stored?.account == nil || stored?.account == "\(host.absoluteString) \(username)" ? stored : nil
     }
 
     // MARK: - Login
@@ -361,9 +353,9 @@ public actor AudiobookshelfAuth {
     public func storeTokens() throws {
         guard isUnsaved, let tokens else { return }
         do {
-            taken = try TokenOwners.shared.takeOver(tokenStoreKey, since: ownerSince, account: account) {
+            taken = try TokenOwners.shared.takeOver(tokenStoreKey, since: ownerSince) {
                 replacedTokens = loadTokens(tokenStoreKey)
-                try saveTokens(tokens, tokenStoreKey)
+                try saveTokens(stamped(tokens), tokenStoreKey)
             }
         } catch {
             throw AuthError.tokensNotStored
@@ -463,15 +455,33 @@ public actor AudiobookshelfAuth {
     private func persist(_ pair: Tokens) {
         tokens = pair
         guard !isUnsaved else { return }
-        try? TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) { try saveTokens(pair, tokenStoreKey) }
+        try? TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, _ in
+            if mayUse(loadTokens(tokenStoreKey), isCurrent: isCurrent) { try saveTokens(stamped(pair), tokenStoreKey) }
+        }
     }
 
     private func storedTokens() -> Tokens? {
-        guard !isUnsaved, let stored = TokenOwners.shared.stored(
-            tokenStoreKey, since: ownerSince, account: account, { loadTokens(tokenStoreKey) }
-        ) else { return nil }
-        ownerSince = stored.now
-        return stored.tokens
+        guard !isUnsaved else { return nil }
+        return TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, now in
+            guard let stored = loadTokens(tokenStoreKey), mayUse(stored, isCurrent: isCurrent) else { return nil }
+            // Not when allowed as the same user: if that sign-in is undone, the tokens from
+            // before it (another user's, maybe without `account`) would then count as ours.
+            if isCurrent { ownerSince = now }
+            return stored
+        }
+    }
+
+    /// Another account's tokens never; the same user's always; others (SSO, which doesn't say
+    /// who signed in, none, or from an older version) only if nothing happened since `ownerSince`.
+    private func mayUse(_ stored: Tokens?, isCurrent: Bool) -> Bool {
+        guard let owner = stored?.account else { return isCurrent }
+        return owner == account && (isCurrent || !username.isEmpty)
+    }
+
+    private func stamped(_ pair: Tokens) -> Tokens {
+        var pair = pair
+        pair.account = account
+        return pair
     }
 
     /// The server refused `tokens`.
@@ -480,8 +490,10 @@ public actor AudiobookshelfAuth {
         tokens = storedTokens()
         guard tokens?.refreshToken == refused else { return }  // newer, from another client, or not ours
         tokens = nil
-        TokenOwners.shared.ifCurrent(tokenStoreKey, since: ownerSince) {
-            if loadTokens(tokenStoreKey)?.refreshToken == refused { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.check(tokenStoreKey, since: ownerSince) { isCurrent, _ in
+            guard let stored = loadTokens(tokenStoreKey), stored.refreshToken == refused,
+                  mayUse(stored, isCurrent: isCurrent) else { return }
+            clearTokens(tokenStoreKey)
         }
     }
 
