@@ -9,6 +9,7 @@ public final class SettingsViewModel: ObservableObject {
 
     @Published public var settings: AppSettings
     @Published public var settingsError: String?
+    private static let notSaved = "Your settings could not be saved on this device, so nothing was changed. Try again."
     /// Why a setting was not changed.
     @Published var refusedChange: String?
     @Published private(set) var isSXMSelectionPersistenceInFlight = false
@@ -62,8 +63,7 @@ public final class SettingsViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         providerManager.$canConvertSavedIDs
-            .sink { [weak self] canConvert in
-                guard canConvert else { return }
+            .sink { [weak self] _ in
                 Task { @MainActor in await self?.convertSavedChannels() }
             }
             .store(in: &cancellables)
@@ -152,19 +152,20 @@ public final class SettingsViewModel: ObservableObject {
         await convertSavedChannels()
     }
 
-    /// Puts the account into the saved IDs of another account's channels, see `ChannelIDs.swift`.
+    /// After every load. Puts the account into the saved IDs of another account's channels once
+    /// all are loaded, see `ChannelIDs.swift`.
     /// Silent when the save fails: the old IDs still find their channels, and the next load
     /// tries again.
     func convertSavedChannels() async {
         await performOrderedSettingsPersistence {
             let manager = self.providerManager
-            guard self.hasLoadedSettings, manager.canConvertSavedIDs else { return }
+            guard self.hasLoadedSettings else { return }
+            await manager.rememberSaved(
+                startup: self.settings.startupStreamID, station: self.settings.carPlayReconnectSpecificChannel
+            )
+            guard manager.canConvertSavedIDs else { return }
             var converted = self.settings
-            if let startup = converted.startupStreamID {
-                await manager.rememberFirstAccountIDs([startup])
-                converted = self.settings // may have changed meanwhile
-                converted.startupStreamID = converted.startupStreamID.map(manager.convertedID)
-            }
+            converted.startupStreamID = converted.startupStreamID.map(manager.convertedID)
             converted.carPlayReconnectSpecificChannel = converted.carPlayReconnectSpecificChannel.map {
                 CarPlayResumeChannel(
                     channelID: manager.convertedID($0.channelID, account: $0.providerName), providerName: $0.providerName
@@ -301,7 +302,7 @@ public final class SettingsViewModel: ObservableObject {
             }
         }
         if !isSaved {
-            refusedChange = "Your settings could not be saved on this device, so nothing was changed. Try again."
+            refusedChange = Self.notSaved
         }
         audioPlayer.updateBufferDuration(settings.bufferDuration)
         return isSaved
@@ -332,6 +333,7 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func updateStartupStream(_ channelID: String?) async {
+        guard await canSave(picked: channelID) else { return }
         await change { $0.startupStreamID = channelID }
     }
 
@@ -495,7 +497,15 @@ public final class SettingsViewModel: ObservableObject {
     /// The "Specific station" CarPlay-resume target. `nil` clears it (e.g.
     /// when the user switches the mode away from `.specific`).
     public func updateCarPlayReconnectSpecificChannel(_ channel: CarPlayResumeChannel?) async {
+        guard await canSave(picked: channel?.channelID) else { return }
         await change { $0.carPlayReconnectSpecificChannel = channel }
+    }
+
+    /// See `ProviderManager.rememberPicked`. False with `refusedChange` set.
+    private func canSave(picked channelID: String?) async -> Bool {
+        guard let channelID, !(await providerManager.rememberPicked(channelID)) else { return true }
+        refusedChange = Self.notSaved
+        return false
     }
 }
 

@@ -15,6 +15,8 @@ final class GroupPreferenceTests: XCTestCase {
     private func clearFiles() async {
         await persistence.delete(Constants.StorageKeys.favoriteGroups)
         await persistence.delete(Constants.StorageKeys.enabledGroups)
+        // Accounts of other tests would be taken for these, which have the same address.
+        await persistence.delete(Constants.StorageKeys.channelIDs)
     }
 
     // MARK: - Favourite groups

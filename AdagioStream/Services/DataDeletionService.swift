@@ -15,6 +15,9 @@ struct DataDeletionService {
         AudioPlayerService.shared.stop()
         await AudioPlayerService.shared.progressEnqueue?.value
 
+        // Before the files: a load that is running must not write the channel ID record again.
+        providerManager.resetAfterDeletingAllData()
+
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
         AudiobookshelfAuth.deleteAllTokens()
