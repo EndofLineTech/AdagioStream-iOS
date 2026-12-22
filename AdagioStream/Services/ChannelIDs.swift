@@ -14,8 +14,10 @@ import Foundation
 //   unprefixed login's channel, or else that of the first account that was there when the
 //   record was made (`olderScopes`) and has it, as the old version showed it.
 // - The record is kept on this device only, out of backups. Without it (a restore, a new phone)
-//   or when it is damaged (a copy is kept), a new one is made in which no login gets the IDs
-//   without a scope: saved channels hide, but never show another login's.
+//   or when it is damaged (a copy is kept), a new one is made in which only the account noted in
+//   `ownerKey` keeps the IDs without a scope: the same account, so edited ones too (rule two).
+//   An account ID is made once, with UUID(), and an edit keeps it with the account's type, so
+//   it never stands for an unrelated provider. Other accounts' saved channels hide, none moves.
 
 extension Channel {
     /// `scope` is nil for the unprefixed login.
@@ -58,9 +60,9 @@ private extension Provider.ProviderType {
 struct ChannelIDRecord: Codable, Equatable {
     /// Test seam, as `LastPlayedItem.defaults`.
     static var defaults: UserDefaults = .standard
-    /// Set once a record was stored. Backed up, unlike the record, so a missing record after a
-    /// restore isn't taken for a first launch.
-    static let madeKey = "channelIDRecordMade"
+    /// The ID of the account with the unprefixed IDs, "" when none is there, missing before the
+    /// first record. Backed up, unlike the record: it is all a restore can go by.
+    static let ownerKey = "channelIDsUnprefixedAccount"
 
     private struct Login: Codable, Equatable {
         /// Nil: the sent IDs are used as they are.
@@ -90,8 +92,13 @@ struct ChannelIDRecord: Codable, Equatable {
         olderScopes = Set(providers.compactMap { logins[hash($0.type.identity)]?.scope })
     }
 
-    /// Instead of a record that is lost or damaged: no login gets the unprefixed IDs.
-    init(replacing: Void) { unprefixedIsFree = false }
+    /// Instead of a record that is lost or damaged: only `owner` keeps the unprefixed IDs.
+    init(replacingFor owner: Provider?) {
+        unprefixedIsFree = false
+        guard let owner, owner.type.hasChannels else { return }
+        logins[hash(owner.type.identity)] = Login(scope: nil)
+        accounts[owner.id] = hash(owner.type.identity)
+    }
 
     /// Call before loading. `providers` are all accounts in the order of the list, loaded or not.
     mutating func update(with providers: [Provider]) {
@@ -114,6 +121,9 @@ struct ChannelIDRecord: Codable, Equatable {
         guard provider.type.hasChannels else { return "" } // no channels to tell apart
         return logins[hash(provider.type.identity)].map { Channel.scopedID("", in: $0.scope) }
     }
+
+    /// The first of `providers` with the unprefixed IDs, for `ownerKey`.
+    func owner(in providers: [Provider]) -> Provider? { providers.first { $0.type.hasChannels && idPrefix(of: $0) == "" } }
 
     /// Whether the channel `id` may show an ID saved by an older version.
     func mayShowOlderID(_ id: String) -> Bool { Channel.scope(ofSaved: id).map(olderScopes.contains) ?? true }

@@ -271,7 +271,7 @@ public final class ProviderManager: ObservableObject {
         idRecord = ChannelIDRecord()
         savedIDRecord = idRecord
         isIDRecordNew = false
-        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.madeKey)
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
         unreadable = [:]
         refusedChange = nil
     }
@@ -1018,18 +1018,18 @@ public final class ProviderManager: ObservableObject {
         let file = Constants.StorageKeys.channelIDs
         guard !loaded.contains(file) else { return }
         let stored: ChannelIDRecord? = await read(file)
-        let wasMade = ChannelIDRecord.defaults.bool(forKey: ChannelIDRecord.madeKey)
+        let owner = ChannelIDRecord.defaults.string(forKey: ChannelIDRecord.ownerKey)
         guard !Task.isCancelled, unreadable[file] != .locked else {
-            idRecord = ChannelIDRecord(replacing: ()) // for this load only: nothing saved matches
+            idRecord = ChannelIDRecord(replacingFor: nil) // for this load only: nothing saved matches
             return
         }
         if let stored {
             idRecord = stored
             savedIDRecord = stored
-        } else if unreadable[file] == .undecodable || wasMade {
+        } else if unreadable[file] == .undecodable || owner != nil {
             // Damaged (saving keeps a copy), or lost with a restored backup or on a new phone.
             DebugLogger.shared.log("The channel ID record is damaged or missing: a new one is made", category: .providers)
-            idRecord = ChannelIDRecord(replacing: ())
+            idRecord = ChannelIDRecord(replacingFor: providers.first { $0.id.uuidString == owner })
         } else {
             if !isIDRecordNew { idRecord = ChannelIDRecord() }
             isIDRecordNew = true
@@ -1068,7 +1068,7 @@ public final class ProviderManager: ObservableObject {
                 return false
             }
         }
-        ChannelIDRecord.defaults.set(true, forKey: ChannelIDRecord.madeKey)
+        ChannelIDRecord.defaults.set(idRecord.owner(in: providers)?.id.uuidString ?? "", forKey: ChannelIDRecord.ownerKey)
         return true
     }
 

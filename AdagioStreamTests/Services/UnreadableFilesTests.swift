@@ -21,7 +21,7 @@ final class UnreadableFilesTests: XCTestCase {
         for file in files { await persistence.delete(file) }
         await persistence.deleteSetAsideFiles()
         // A channel ID record left by another test would give the account here scoped IDs.
-        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.madeKey)
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
     }
 
     private let locked = "can't be read right now. Unlock the device and try again."

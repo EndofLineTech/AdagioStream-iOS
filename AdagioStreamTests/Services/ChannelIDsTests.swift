@@ -297,8 +297,8 @@ final class ChannelIDsTests: XCTestCase {
     }
 
     /// Point 3 of the review. A damaged record is kept as a copy, as other damaged files are
-    /// since PR #53. Its scopes can't be known, so no account gets the IDs without one:
-    /// nothing moves, saved channels hide.
+    /// since PR #53. Its scopes can't be known, so only the account noted by its ID keeps the
+    /// IDs without one: its favourites stay, the others hide, nothing moves.
     func testADamagedRecordIsKeptAndMovesNothing() async throws {
         servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
         let (manager, _) = try await starFive(of: first, [first, second])
@@ -310,8 +310,7 @@ final class ChannelIDsTests: XCTestCase {
 
         try garbage.write(to: folder.appendingPathComponent(recordFile))
         let both = await load([first, second])
-        XCTAssertTrue(both.favoriteChannels.isEmpty)
-        XCTAssertFalse(both.channels.contains { $0.id == "5" })
+        XCTAssertEqual(both.favoriteChannels.map(\.name), ["one 5"])
         XCTAssertFalse(both.channels.contains { $0.name == "two 5" && $0.id == fiveOfSecond.id })
         let copies = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".unreadable") }
         XCTAssertEqual(copies.count, 1)
@@ -343,12 +342,11 @@ final class ChannelIDsTests: XCTestCase {
         let folder = await persistence.baseDirectoryURL()
         let saved = await favorites()
 
-        // Both accounts come back: which login had the IDs without a scope isn't known, so
-        // none gets them; the favourites hide.
+        // Both accounts come back: the first one's favourites show, nothing moves.
         try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
         let restored = await load([first, second])
-        assertFive(is: nil, restored, model)
-        XCTAssertNil(restored.channels.first { Channel.scope(ofSaved: $0.id) == nil })
+        assertFive(is: "one 5", restored, model)
+        XCTAssertNotNil(restored.channels.last.flatMap { Channel.scope(ofSaved: $0.id) })
 
         // The first account was deleted before the backup: its favourites stay hidden.
         await delete(first, from: manager)
@@ -359,20 +357,23 @@ final class ChannelIDsTests: XCTestCase {
         await assertFavorites(saved)
     }
 
-    /// F1 of the second review: after a restore, the account that had the IDs without a scope
-    /// may come back with another login (edited on another device). It must not get them.
-    func testAfterARestoreAnEditedAccountDoesNotTakeTheOldIDs() async throws {
-        servers = [first.id: channels("one", 1, 5)]
-        let (_, model) = try await starFive(of: first, [first])
-        let folder = await persistence.baseDirectoryURL()
-        try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
-        var edited = first
-        edited.type = Self.xtream("three")
-        servers[first.id] = channels("three", 1, 5)
-        let restored = await load([edited])
-        XCTAssertEqual(restored.channels.map(\.name), ["three 1", "three 5"])
-        XCTAssertFalse(restored.channels.contains { $0.id == "5" })
-        assertFive(is: nil, restored, model)
+    /// A backup restored, or a new phone: the record is gone, the account is the same. Its
+    /// favourites show, also when its host was edited on another device meanwhile (F3).
+    func testAfterARestoreTheAccountKeepsItsFavourites() async throws {
+        for isEditedElsewhere in [false, true] {
+            await clear()
+            servers = [first.id: channels("one", 1, 5)]
+            let (_, model) = try await starFive(of: first, [first])
+            let folder = await persistence.baseDirectoryURL()
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
+            var account = first
+            if isEditedElsewhere {
+                account.type = .xtreamCodes(host: Self.url("moved/"), username: "one", password: "p")
+                servers[first.id] = channels("moved", 1, 5)
+            }
+            let restored = await load([account])
+            assertFive(is: isEditedElsewhere ? "moved 5" : "one 5", restored, model)
+        }
     }
 
     /// F2 of the second review: a favourite saved before the update never opens the channel of
@@ -467,11 +468,11 @@ final class ChannelIDsTests: XCTestCase {
         #if os(iOS)
         servers = [first.id: channels("one", 1)]
         let manager = await load([first])
-        XCTAssertNotNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.madeKey))
+        XCTAssertNotNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
         await DataDeletionService.deleteAllData(settingsViewModel: settingsModel(manager), providerManager: manager)
         let exists = await persistence.fileExists(recordFile)
         XCTAssertFalse(exists)
-        XCTAssertNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.madeKey))
+        XCTAssertNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
         #endif
     }
 
