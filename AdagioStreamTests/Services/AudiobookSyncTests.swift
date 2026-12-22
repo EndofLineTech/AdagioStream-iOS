@@ -388,6 +388,18 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(sent.value, [:])
     }
 
+    /// Two accounts' marks by ID on one server become that server's mark once, not twice (review of PR #62, B6).
+    func testMarksOfOneServerAreKeptOnce() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let marked = #"[{"libraryItemId":"old","currentTime":1,"duration":1000,"progress":0.001,"isFinished":false,"lastUpdate":1,"notFor":["\#(ann.auth.providerID)","\#(bob.auth.providerID)"]}]"#
+        try Data(marked.utf8).write(to: file)
+        let queue = queue([ann, bob])
+        _ = await queue.pendingPosition(forBook: "old", via: ann)
+        let marks = await queue.snapshot().first?.notFor
+        XCTAssertEqual(marks?.count, 1)
+    }
+
     /// Two flushes of one account at once send its places once: between them the server may take
     /// a newer place, which the second one would set back (second review point 4).
     func testTwoFlushesAtOnceSendOnce() async {
@@ -463,6 +475,8 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:80/Books//")!), "abs.example/Books")
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:13378")!), "abs.example:13378")
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://[fe80::1]:8080/abs/")!), "[fe80::1]:8080/abs")
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "https://abs.example./")!), "abs.example", "a dot at the end: the same host")
+        XCTAssertEqual(ABSAccount(id: "a", host: URL(string: "https://ABS.example.")!).host, "abs.example")
 
         let typed = AudiobookshelfAPI.queueTest(host: "https://ABS.example:443/", name: "ann", userID: "user-ann")
         let same = AudiobookshelfAPI.queueTest(host: "https://abs.example", name: "ann", userID: "user-ann")

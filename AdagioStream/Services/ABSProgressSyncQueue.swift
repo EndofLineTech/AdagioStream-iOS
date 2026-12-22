@@ -175,13 +175,14 @@ public actor ABSProgressSyncQueue {
             guard !isOutdated(update, accounts) else { return nil }
             guard update.account == nil else { return update }
             var marked = update
-            // Marks by account ID, as build 289 wrote them, become the server's while the account is there.
-            marked.notFor = update.notFor?.map { id in accounts.first { $0.id == id }?.mark(for: update.libraryItemId) ?? id }
+            // Marks by account ID, as build 287 wrote them, become the server's while the account is there.
+            var marks = update.notFor?.map { id in accounts.first { $0.id == id }?.mark(for: update.libraryItemId) ?? id }
             for place in sent.values where place.libraryItemId == update.libraryItemId && place.episodeId == update.episodeId
                 && update.lastUpdate < place.limit {
-                let mark = place.owner.mark(for: update.libraryItemId)
-                if !(marked.notFor ?? []).contains(mark) { marked.notFor = (marked.notFor ?? []) + [mark] }
+                marks = (marks ?? []) + [place.owner.mark(for: update.libraryItemId)]
             }
+            var seen = Set<String>()
+            marked.notFor = marks?.filter { seen.insert($0).inserted }  // each once, in the order they came
             return marked
         }
         if pending != before { persist() }
@@ -306,7 +307,7 @@ struct ABSAccount: Sendable {
 
     init(id: String, host: URL) {
         self.id = id
-        self.host = host.host?.lowercased() ?? ""
+        self.host = (host.host?.lowercased() ?? "").replacingOccurrences(of: "\\.+$", with: "", options: .regularExpression)
         server = ABSPlaceOwner.server(host)
     }
 

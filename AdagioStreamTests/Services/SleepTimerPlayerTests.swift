@@ -1891,17 +1891,22 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(queued, "queued before it is sent"), paused, accuracy: 0.01)
         service.seekAudiobook(toGlobal: 5)
         service.seekAudiobook(toGlobal: 7)
-        try await Task.sleep(nanoseconds: 2_500_000_000)
+        try await wait(4, "for the newest place") { syncs(of: "held").count >= before + 2 }
+        var left = await queue.pendingPosition(forBook: "held", via: account)
+        for _ in 0..<150 where left != nil {  // until the newest is sent and out of the queue
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left = await queue.pendingPosition(forBook: "held", via: account)
+        }
+        XCTAssertNil(left, "sent, so out of the queue")
         let sent = syncs(of: "held").dropFirst(before)
         XCTAssertEqual(sent.count, 2, "the place passed over isn't sent")
         if sent.count == 2 { XCTAssertGreaterThan(sent.last!.timeIntervalSince(sent.first!), 0.9, "one at a time") }
-        let left = await queue.pendingPosition(forBook: "held", via: account)
-        XCTAssertNil(left, "sent, so out of the queue")
         await queue.removeOutdated(key, before: Date(), via: account)
     }
 
     /// Stopped while an older place is on its way: the last one goes at once, the session is closed
-    /// after it, and it is sent again once the older one is done (Android's kpl5).
+    /// after it, and it is sent again once the older one is done (Android's kpl5), also when a
+    /// library flush sent it from the queue meanwhile (review of PR #62, F1).
     func testTheLastPlaceGoesAtOnceAndAgainAfterAnOlderOne() async throws {
         let queue = ABSProgressSyncQueue.shared
         let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
@@ -1915,6 +1920,10 @@ final class SleepTimerPlayerTests: XCTestCase {
         let batches = server.requests.filter { $0.path.hasSuffix("/batch/update") }.count
         service.stopFromUser()
         try await wait(0.5, "for the last place, at once") { syncs(of: "held-last").count == before + 2 }
+        MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
+        defer { MockURLProtocolHandler.reset() }
+        let flushed = await queue.flush(via: account)  // the library opens: the last place goes, out of the queue
+        XCTAssertTrue(flushed)
         try await wait(4, "for the close") { server.requests.contains { $0.path.hasSuffix("/session/held-last/close") } }
         try await wait(4, "for it again") { server.requests.filter { $0.path.hasSuffix("/batch/update") }.count > batches }
         let sent = syncs(of: "held-last").dropFirst(before)

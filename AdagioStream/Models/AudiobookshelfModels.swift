@@ -414,7 +414,7 @@ public struct ABSProgressUpdate: Codable, Equatable {
     var owner: String?
     var account: String?
     /// Only on one without an owner: the servers that had a newer place, see `ABSPlaceOwner.mark`,
-    /// so it is never theirs (Android's `notFor`). Account IDs from build 289. Never sent either.
+    /// so it is never theirs (Android's `notFor`). Account IDs from build 287. Never sent either.
     var notFor: [String]?
 
     public init(libraryItemId: String, episodeId: String? = nil, currentTime: Double, duration: Double, isFinished: Bool = false, lastUpdate: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {

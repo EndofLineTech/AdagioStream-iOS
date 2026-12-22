@@ -1014,17 +1014,17 @@ extension AudioPlayerService {
         // queued update carries `episodeId`; a book's is unchanged (nil).
         let key = session.progressKey
         let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0)
-        let enqueue = Task { [progressEnqueue] in
-            await progressEnqueue?.value
-            await ABSProgressSyncQueue.shared.enqueue(update, via: api)
-        }
-        progressEnqueue = enqueue
-        _ = force
+        let enqueue = enqueuePlace(update, via: api)
         if session.isOffline { return enqueue }
 
         // Sent out of turn, an older place may land after it: sent again from the queue once that's done.
-        let again = { _ = await ABSProgressSyncQueue.shared.flush(via: api) }
-        return placeSends.run("\(key.libraryItemId) \(key.episodeId ?? "")", wait: !isLast, again: again) { outOfTurn in
+        // Queued again first, as a flush may have sent it and taken it out meanwhile (Android's runFinalSync).
+        let again: @MainActor () async -> Void = {
+            await self.enqueuePlace(update, via: api).value
+            _ = await ABSProgressSyncQueue.shared.flush(via: api)
+        }
+        let item = "\(api.auth.providerID) \(key.libraryItemId) \(key.episodeId ?? "")"
+        return placeSends.run(item, wait: !isLast, again: again) { outOfTurn in
             await enqueue.value
             do {
                 let status = try await api.syncSession(
@@ -1055,6 +1055,16 @@ extension AudioPlayerService {
                 self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
             }
         }
+    }
+
+    /// Queues `update` after the places queued before it. Delete All My Data waits for it.
+    private func enqueuePlace(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) -> Task<Void, Never> {
+        let enqueue = Task { [progressEnqueue] in
+            await progressEnqueue?.value
+            await ABSProgressSyncQueue.shared.enqueue(update, via: api)
+        }
+        progressEnqueue = enqueue
+        return enqueue
     }
 
     /// Where `key` is now, when it is the item playing: picked again, /play answers before its last

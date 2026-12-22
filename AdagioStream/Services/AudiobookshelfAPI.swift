@@ -355,7 +355,8 @@ struct ABSPlaceOwner {
     /// Changing it strands the queued places of accounts whose user is in the owner hash.
     static func server(_ url: URL) -> String {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let name = parts.host, !name.isEmpty else { return "" }
-        let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if !host.contains(":") { host = host.replacingOccurrences(of: "\\.+$", with: "", options: .regularExpression) }  // a dot at the end is the same host
         let defaultPort = ["http": 80, "https": 443][parts.scheme?.lowercased() ?? ""]
         let port = parts.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
         var path = parts.percentEncodedPath
