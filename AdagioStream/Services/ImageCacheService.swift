@@ -58,7 +58,7 @@ public actor ImageCacheService {
 
         if let diskImage, Self.isFresh(modifiedAt: modificationDate(of: fileURL)) {
             memoryCache.setObject(diskImage, forKey: nsKey)
-            logger.log("HIT \(url.lastPathComponent)", category: .imageCache)
+            logger.log("HIT \(url.redactedForLog)", category: .imageCache)
             return diskImage
         }
 
@@ -71,18 +71,18 @@ public actor ImageCacheService {
             let (data, _) = try await URLSession.shared.data(from: url)
 
             guard let img = UIImage(data: data) else {
-                logger.log("MISS (invalid data) \(url.lastPathComponent)", category: .imageCache)
+                logger.log("MISS (invalid data) \(url.redactedForLog)", category: .imageCache)
                 return offlineFallback(diskImage, nsKey: nsKey, url: url, generation: generation)
             }
 
             logger.log(diskImage == nil
-                ? "MISS (fetched) \(url.lastPathComponent)"
-                : "STALE (refreshed) \(url.lastPathComponent)", category: .imageCache)
+                ? "MISS (fetched) \(url.redactedForLog)"
+                : "STALE (refreshed) \(url.redactedForLog)", category: .imageCache)
             memoryCache.setObject(img, forKey: nsKey)
             saveToDisk(data: data, fileURL: fileURL, key: key)
             return img
         } catch {
-            logger.log("MISS (error) \(url.lastPathComponent): \(error.localizedDescription)", category: .imageCache)
+            logger.log("MISS (error) \(url.redactedForLog): \(error.localizedDescription)", category: .imageCache)
             return offlineFallback(diskImage, nsKey: nsKey, url: url, generation: generation)
         }
     }
@@ -114,7 +114,7 @@ public actor ImageCacheService {
             memoryCache.setObject(img, forKey: nsKey)
             return img
         } catch {
-            logger.log("MISS (error) \(url.lastPathComponent)", category: .imageCache)
+            logger.log("MISS (error) \(url.redactedForLog)", category: .imageCache)
             return nil
         }
     }
@@ -218,7 +218,7 @@ public actor ImageCacheService {
     private func offlineFallback(_ diskImage: UIImage?, nsKey: NSString, url: URL, generation: Int) -> UIImage? {
         guard let diskImage, generation == clearGeneration else { return nil }
         memoryCache.setObject(diskImage, forKey: nsKey)
-        logger.log("STALE (offline fallback) \(url.lastPathComponent)", category: .imageCache)
+        logger.log("STALE (offline fallback) \(url.redactedForLog)", category: .imageCache)
         return diskImage
     }
 

@@ -2,23 +2,73 @@ import XCTest
 @testable import AdagioStream
 
 /// beads_mobilemusic-gnm.3: the export has no importer (write-only data
-/// portability dump), so M3U URLs carrying credentials are redacted.
+/// portability dump), so addresses carrying credentials are redacted.
 final class DataExportServiceTests: XCTestCase {
     func testExportedM3UURLDropsCredentials() {
-        let q = DataExportService.exportableM3UURL(URL(string: "http://h.example:8080/get.php?username=alice&password=sesame&type=m3u")!)
+        let q = DataExportService.exportableAddress("http://h.example:8080/get.php?username=alice&password=sesame&type=m3u")
         XCTAssertFalse(q.contains("alice"))
         XCTAssertFalse(q.contains("sesame"))
         XCTAssertTrue(q.contains("h.example:8080"))
-        let u = DataExportService.exportableM3UURL(URL(string: "https://bob:hunter2@h.example/list.m3u")!)
+        let u = DataExportService.exportableAddress("https://bob:hunter2@h.example/list.m3u")
         XCTAssertFalse(u.contains("bob"))
         XCTAssertFalse(u.contains("hunter2"))
-        let p = DataExportService.exportableM3UURL(URL(string: "http://h.example:8080/movie/alice/sesame/42.mkv")!)
+        let p = DataExportService.exportableAddress("http://h.example:8080/movie/alice/sesame/42.mkv")
         XCTAssertFalse(p.contains("alice"))
         XCTAssertFalse(p.contains("sesame"))
     }
 
-    func testExportedM3UURLKeepsPlainURL() {
-        XCTAssertEqual(DataExportService.exportableM3UURL(URL(string: "https://cdn.example.com/lists/radio.m3u")!),
-                       "https://cdn.example.com/lists/radio.m3u")
+    func testAnExportedAddressKeepsOnlyServerAndStreamNumber() {
+        XCTAssertEqual(DataExportService.exportableAddress("https://cdn.example.com/lists/radio.m3u"),
+                       "https://cdn.example.com/***")
+    }
+
+    /// beads_mobilemusic-1l6h: no password, token or login inside an address, in servers, playlists and loved songs.
+    /// An account's user name is still exported on its own (parity-59e); this test doesn't cover that.
+    @MainActor
+    func testTheExportHoldsNoPasswordOrTokenInAnAddress() async throws {
+        let persistence = PersistenceService.shared
+        let files = [Constants.StorageKeys.customPlaylists, Constants.StorageKeys.savedSongs]
+        func clear() async { for file in files { await persistence.delete(file) } }
+        await clear()
+        func url(_ text: String) throws -> URL { try XCTUnwrap(URL(string: text)) }
+        let entry = CustomPlaylistEntry(
+            name: "Jazz", streamURL: try url("http://tv.example:8080/live/erin/pw5/12.ts"),
+            logoURL: try url("http://logo.example/a.png?token=tok999"), sourceChannelID: "12")
+        let plain = CustomPlaylistEntry(name: "Plain", streamURL: try url("https://radio.example/a%20b/jazz.mp3"))
+        let playlist = CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "G", entries: [entry, plain])])
+        let song = SavedSong(trackID: "t", title: "Song", artists: ["A"], artworkURLString: "https://art.example/600x600bb.jpg",
+                             channelName: "C", channelLogoURLString: "http://erin:pw5@logo.example/b.png")
+        try await persistence.save([playlist], to: files[0])
+        try await persistence.save([song], to: files[1])
+
+        let host = try url("http://erin:pw5@server.example:8080")
+        let accounts = [
+            Provider(name: "X", type: .xtreamCodes(host: host, username: "x", password: "pw6")),
+            Provider(name: "S", type: .subsonic(host: host, username: "x", password: "pw6")),
+            Provider(name: "B", type: .audiobookshelf(host: host, username: "x", password: "pw6")),
+            Provider(name: "M", type: .m3u(url: try url("http://list.example/get.php?username=erin&password=pw5"), epgURL: nil)),
+        ]
+        let stored = try JSONEncoder().encode(accounts)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { stored }, save: { _ in }))
+        await manager.loadProviders()
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        let file = try DataExportService.writeExportFile(data)
+        let json = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "\\/", with: "/")
+        try? FileManager.default.removeItem(at: file)
+        await clear()
+
+        for secret in ["erin", "pw5", "pw6", "tok999"] { XCTAssertFalse(json.contains(secret), secret) }
+        XCTAssertEqual(data.providers.map(\.serverURL), Array(repeating: "http://***@server.example:8080", count: 3)
+            + ["http://list.example/***?***"])
+        // What a later import needs to find the channel again.
+        let kept = data.customPlaylists[0].groups[0].entries
+        XCTAssertEqual(kept[0].streamURL.absoluteString, "http://tv.example:8080/***/12.ts")
+        XCTAssertEqual(kept[0].sourceChannelID, "12")
+        XCTAssertEqual(kept[1].streamURL.absoluteString, "https://radio.example/***")
+        XCTAssertEqual(data.savedSongs[0].artworkURLString, "https://art.example/***")
+        XCTAssertEqual(data.savedSongs[0].id, song.id)
     }
 }
