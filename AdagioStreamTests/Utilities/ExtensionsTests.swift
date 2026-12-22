@@ -96,4 +96,39 @@ final class ExtensionsTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(URL(string: address)).redactedForLog, expected)
         }
     }
+
+    // MARK: - URL.displayHost (beads_mobilemusic-ihg0, matches Android UrlSanitizer.host)
+
+    /// On screen a stream address shows only its host, as written: never the scheme, port,
+    /// path, query, user name or password (Xtream and many M3U addresses carry the login).
+    func testDisplayHostShowsOnlyTheHost() throws {
+        for (address, expected) in [
+            ("http://tv.example.com:8080/live/alice/s3cret/12345.ts", "tv.example.com"),
+            ("http://tv.example.com:8080/get.php?username=alice&password=s3cret&type=m3u_plus", "tv.example.com"),
+            ("https://alice:s3cret@iptv.example.com/playlist.m3u8", "iptv.example.com"),
+            ("http://alice@iptv.example.com/x.ts", "iptv.example.com"),
+            ("http://192.168.1.20:8000/stream?token=s3cret#frag", "192.168.1.20"),
+            ("rtsp://radio.example.org", "radio.example.org"),
+            ("http://[2001:db8::1]:8080/x", "[2001:db8::1]"),
+            ("http://TV.Example.com/x", "TV.Example.com"),
+        ] {
+            XCTAssertEqual(try XCTUnwrap(URL(string: address)).displayHost, expected, address)
+        }
+    }
+
+    /// No host, or an `@` after the host (unclear where a password ends): no line at all.
+    func testDisplayHostIsNilWithoutAClearHost() throws {
+        for address in [
+            "tv.example.com/live/alice/s3cret/1.ts",
+            "alice:s3cret@tv.example.com/1.ts",
+            "file:///var/mobile/a.mp3",
+            "http://",
+            "http:///live/alice/s3cret/1.ts",
+            "http://alice:s3cret@",
+            "http://tv.example.com/live/alice@x/1.ts",
+            "http://tv.example.com/get.php?username=alice&password=s3@cret",
+        ] {
+            XCTAssertNil(try XCTUnwrap(URL(string: address)).displayHost, address)
+        }
+    }
 }

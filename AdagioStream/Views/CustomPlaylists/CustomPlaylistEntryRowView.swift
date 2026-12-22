@@ -19,14 +19,15 @@ struct CustomPlaylistEntryRowView: View {
                     Text(entry.name)
                         .font(.body)
                         .foregroundStyle(.primary)
-                    // uxd.4: the raw stream URL was read verbatim by VoiceOver
-                    // (e.g. "h t t p s colon slash slash..."); it's visual-only
-                    // context, not part of the row's accessible name.
-                    Text(entry.streamURL.absoluteString)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .accessibilityHidden(true)
+                    // ihg0: the host alone; the full address can carry the user name and password.
+                    // uxd.4: visual-only context, not part of the row's accessible name.
+                    if let host = entry.streamURL.displayHost {
+                        Text(host)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityHidden(true)
+                    }
                 }
 
                 Spacer()
