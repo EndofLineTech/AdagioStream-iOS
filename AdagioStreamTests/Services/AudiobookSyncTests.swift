@@ -371,7 +371,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
         }
     }
 
-    /// A mark by account ID, as build 289 wrote, becomes the server's while that account is there.
+    /// A mark by account ID, as build 287 wrote, becomes the server's while that account is there.
     func testAMarkByAccountIDBecomesTheServers() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         let marked = #"[{"libraryItemId":"old","currentTime":1,"duration":1000,"progress":0.001,"isFinished":false,"lastUpdate":1,"notFor":["\#(ann.auth.providerID)"]}]"#
@@ -386,6 +386,22 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertNil(resumed)
         await queue.flush(via: again)
         XCTAssertEqual(sent.value, [:])
+    }
+
+    /// A place queued by build 287 under a host with a dot at the end: its owner hash has the dot, and
+    /// it is still its account's to resume and send (second review of PR #62, F-A).
+    func testAPlaceQueuedUnderAHostWithADotStaysItsAccounts() async throws {
+        let ann = AudiobookshelfAPI.queueTest(host: "https://abs.example.", name: "ann", userID: "user-ann")
+        let owner = await ann.placeOwner()
+        var stored = place("b", at: 30)
+        stored.account = owner.account
+        stored.owner = ABSPlaceOwner(account: owner.account, server: "abs.example.", users: owner.users).key(for: "b")
+        try JSONEncoder().encode([stored]).write(to: file)
+        let queue = queue([ann])
+        let resumed = await queue.pendingPosition(forBook: "b", via: ann)
+        XCTAssertEqual(resumed, 30)
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, ["abs.example.": [["b"]]])
     }
 
     /// Two accounts' marks by ID on one server become that server's mark once, not twice (review of PR #62, B6).
@@ -475,7 +491,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:80/Books//")!), "abs.example/Books")
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:13378")!), "abs.example:13378")
         XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://[fe80::1]:8080/abs/")!), "[fe80::1]:8080/abs")
-        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "https://abs.example./")!), "abs.example", "a dot at the end: the same host")
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "https://abs.example./")!), "abs.example.", "in the owner hash: as before")
         XCTAssertEqual(ABSAccount(id: "a", host: URL(string: "https://ABS.example.")!).host, "abs.example")
 
         let typed = AudiobookshelfAPI.queueTest(host: "https://ABS.example:443/", name: "ann", userID: "user-ann")

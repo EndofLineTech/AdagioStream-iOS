@@ -25,6 +25,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// It refuses every part of "/range" but the start, and to refresh a token.
     private let refusesSeeks = OSAllocatedUnfairLock(initialState: false)
+    /// It takes queued places (the batch update); else it answers 404.
+    private let takesBatches = OSAllocatedUnfairLock(initialState: false)
     /// Token checks, counted from 0. It keeps those in `held` waiting.
     private struct Checks { var count = 0, held = 0..<0 }
     private let checks = OSAllocatedUnfairLock(initialState: Checks())
@@ -43,7 +45,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks, takesBatches] connection in
             let path = connection.request.path
             if path.contains("/me/progress/") {
                 let number = checks.withLock { $0.count += 1; return $0.count - 1 }
@@ -71,6 +73,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if path.contains("slow") { usleep(500_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if path.hasSuffix("/batch/update"), takesBatches.withLock({ $0 }) { return _ = connection.head("200 OK", ["Content-Length: 0"]) }
             if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
@@ -1918,6 +1921,8 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.pause()
         try await wait(2, "for the pause's sync") { syncs(of: "held-last").count == before + 1 }
         let batches = server.requests.filter { $0.path.hasSuffix("/batch/update") }.count
+        takesBatches.withLock { $0 = true }
+        defer { takesBatches.withLock { $0 = false } }
         service.stopFromUser()
         try await wait(0.5, "for the last place, at once") { syncs(of: "held-last").count == before + 2 }
         MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
@@ -1931,6 +1936,12 @@ final class SleepTimerPlayerTests: XCTestCase {
         let again = server.requests.last { $0.path.hasSuffix("/batch/update") }?.date ?? .distantPast
         XCTAssertGreaterThan(close, sent.last ?? .distantFuture, "closed after the last place")
         XCTAssertGreaterThan(again.timeIntervalSince(sent.first ?? .distantFuture), 0.9, "again after the older one")
+        var left = await queue.pendingPosition(forBook: "held-last", via: account)
+        for _ in 0..<150 where left != nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left = await queue.pendingPosition(forBook: "held-last", via: account)
+        }
+        XCTAssertNil(left, "the server took it again")
         await queue.removeOutdated(key, before: Date(), via: account)
     }
 

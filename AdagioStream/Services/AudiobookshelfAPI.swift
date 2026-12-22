@@ -355,8 +355,8 @@ struct ABSPlaceOwner {
     /// Changing it strands the queued places of accounts whose user is in the owner hash.
     static func server(_ url: URL) -> String {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let name = parts.host, !name.isEmpty else { return "" }
-        var host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if !host.contains(":") { host = host.replacingOccurrences(of: "\\.+$", with: "", options: .regularExpression) }  // a dot at the end is the same host
+        // ponytail: a dot at the end stays (Android trims it): it is in the owner hash of places already queued.
+        let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         let defaultPort = ["http": 80, "https": 443][parts.scheme?.lowercased() ?? ""]
         let port = parts.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
         var path = parts.percentEncodedPath
