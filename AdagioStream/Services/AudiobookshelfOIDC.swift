@@ -76,10 +76,10 @@ public enum AudiobookshelfOIDC {
 
     /// Extracts a short, safe error snippet from a failed-response body: at most
     /// 200 chars, single-lined. ABS mobile errors are plain text ("No session",
-    /// "Error in callback"); an IdP HTML/JSON error is truncated. Never called on
+    /// "Error in callback"); an IdP HTML/JSON error is truncated, after its logins are hidden. Never called on
     /// a success body, so it can't leak a token payload.
     static func safeErrorDetail(from data: Data) -> String? {
-        guard let raw = String(data: data, encoding: .utf8)?
+        guard let raw = String(data: data, encoding: .utf8).map(DebugLogger.redactCredentials)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let oneLine = raw.replacingOccurrences(of: "\n", with: " ")
         return oneLine.count > 200 ? String(oneLine.prefix(200)) + "…" : oneLine

@@ -69,6 +69,11 @@ large jumps that delay ASC processing.
 
 ### Fixed
 
+- Logins no longer reach the debug log, a shared log, the data export or an error
+  message. The log names only a server's address and port; a shared log is cleaned
+  again first, so lines from older versions are covered too. The export keeps servers
+  and stream numbers but hides user names, passwords and tokens in every address,
+  logos and artwork included.
 - The startup channel no longer replaces a song or audiobook that is already loaded,
   playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or

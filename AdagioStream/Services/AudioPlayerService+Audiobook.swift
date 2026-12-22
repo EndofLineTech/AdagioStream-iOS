@@ -287,7 +287,7 @@ extension AudioPlayerService {
                     return
                 }
                 self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                self.log.log("playAudiobook failed: \(error)", category: .player)
+                self.log.log("playAudiobook failed: \(error.redactedForLog)", category: .player)
             }
         }
     }
@@ -451,7 +451,7 @@ extension AudioPlayerService {
                     return
                 }
                 self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                self.log.log("playPodcastEpisode failed: \(error)", category: .player)
+                self.log.log("playPodcastEpisode failed: \(error.redactedForLog)", category: .player)
             }
         }
     }
@@ -1034,7 +1034,7 @@ extension AudioPlayerService {
                     }
                 }
             } catch {
-                self.log.log("audiobook sync error: \(error)", category: .player)
+                self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
             }
         }
         _ = force // force only affects whether the caller bypassed the tick throttle

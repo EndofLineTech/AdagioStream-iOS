@@ -84,61 +84,16 @@ final class ExtensionsTests: XCTestCase {
 
     // MARK: - URL.redactedForLog
 
-    func testRedactedForLogRedactsXtreamPathCredentials() {
-        let url = URL(string: "http://example.com/live/alice/sesame/123.ts")!
-        XCTAssertEqual(url.redactedForLog, "http://***/live/***/***/123.ts")
-    }
-
-    func testRedactedForLogRedactsBareAndMoviePathCredentials() {
-        for s in ["http://h.example:8080/alice/sesame/123.ts", "http://h.example:8080/movie/alice/sesame/123.mkv"] {
-            let r = URL(string: s)!.redactedForLog
-            XCTAssertFalse(r.contains("alice"), s)
-            XCTAssertFalse(r.contains("sesame"), s)
-            XCTAssertTrue(r.contains("h.example:8080"), s)
+    func testRedactedForLogKeepsSchemeHostPortAndExtensionOnly() throws {
+        for (address, expected) in [
+            ("http://example.com/live/alice/sesame/123.ts", "http://example.com (.ts)"),
+            ("http://h.example:8080/alice/sesame/123.ts", "http://h.example:8080 (.ts)"),
+            ("https://bob:hunter2@h.example/x.mp3", "https://h.example (.mp3)"),
+            ("http://example.com/player_api.php?username=alice&password=sesame", "http://example.com (.php)"),
+            ("http://navidrome.example.com/rest/ping.view?u=alice&p=sesame&v=1.16.1", "http://navidrome.example.com"),
+            ("https://abs.example.com/audiobookshelf/s/item/abc/track.m4b?token=eyJh.sig&width=400", "https://abs.example.com (.m4b)"),
+        ] {
+            XCTAssertEqual(try XCTUnwrap(URL(string: address)).redactedForLog, expected)
         }
-    }
-
-    func testRedactedForLogRedactsUserinfo() {
-        let r = URL(string: "https://bob:hunter2@h.example/x.mp3")!.redactedForLog
-        XCTAssertFalse(r.contains("bob"))
-        XCTAssertFalse(r.contains("hunter2"))
-    }
-
-    func testRedactedForLogRedactsXtreamQueryCredentials() {
-        let url = URL(string: "http://example.com/player_api.php?username=alice&password=sesame&action=get_live_streams")!
-        let redacted = url.redactedForLog
-        XCTAssertFalse(redacted.contains("alice"))
-        XCTAssertFalse(redacted.contains("sesame"))
-        XCTAssertTrue(redacted.contains("username=%2A%2A%2A") || redacted.contains("username=***"))
-    }
-
-    func testRedactedForLogRedactsSubsonicQueryCredentials() {
-        // beads_mobilemusic-t96.6: Subsonic auth uses u/p/t/s query params
-        // instead of Xtream's username/password.
-        let url = URL(string: "http://navidrome.example.com/rest/ping.view?u=alice&p=sesame&t=abcdef&s=salt123&v=1.16.1&c=AdagioStream&f=json")!
-        let redacted = url.redactedForLog
-        XCTAssertFalse(redacted.contains("alice"))
-        XCTAssertFalse(redacted.contains("sesame"))
-        XCTAssertFalse(redacted.contains("abcdef"))
-        XCTAssertFalse(redacted.contains("salt123"))
-        // Non-credential params survive untouched.
-        XCTAssertTrue(redacted.contains("v=1.16.1"))
-        XCTAssertTrue(redacted.contains("c=AdagioStream"))
-    }
-
-    func testRedactedForLogRedactsABSTokenParam() {
-        // ymf.3: ABS stream/cover URLs carry a live JWT access token in ?token=.
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig"
-        let url = URL(string: "https://abs.example.com/audiobookshelf/s/item/abc/track.m4b?token=\(jwt)&width=400")!
-        let redacted = url.redactedForLog
-        XCTAssertFalse(redacted.contains(jwt), "the access token must not appear in logs")
-        XCTAssertTrue(redacted.contains("token=***"))
-        XCTAssertTrue(redacted.contains("width=400"), "non-credential params survive")
-
-        // token= mid-query (not just at start) must also be redacted.
-        let mid = URL(string: "https://abs.example.com/audiobookshelf/api/items/abc/cover?width=400&token=\(jwt)")!
-        let midRedacted = mid.redactedForLog
-        XCTAssertFalse(midRedacted.contains(jwt), "mid-query token must not appear in logs")
-        XCTAssertTrue(midRedacted.contains("token=***"))
     }
 }

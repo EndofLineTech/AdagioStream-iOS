@@ -72,11 +72,10 @@ extension String {
 // MARK: - URL
 
 extension URL {
-    /// Returns a redacted version of this URL safe for logging. Delegates to
-    /// `DebugLogger.redactCredentials` so every log path shares one redactor
-    /// (beads_mobilemusic-gnm.3).
+    /// What the log may know of this address: scheme, host, port and a common file
+    /// extension (`http://h:8080 (.ts)`). Never the path, which can hold a login.
     public var redactedForLog: String {
-        DebugLogger.redactCredentials(absoluteString)
+        DebugLogger.loggedAddress(absoluteString)
     }
 
     /// Builds an Xtream Codes API URL with the given action and optional

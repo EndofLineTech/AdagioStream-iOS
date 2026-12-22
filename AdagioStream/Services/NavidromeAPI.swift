@@ -578,7 +578,7 @@ public struct NavidromeAPI {
     ) throws {
         guard status == "ok" else {
             let code = error?.code ?? 0
-            let message = error?.message ?? "Unknown error"
+            let message = DebugLogger.redactCredentials(error?.message ?? "Unknown error")
             // Subsonic codes 40 / 41 are auth failures.
             if code == 40 || code == 41 {
                 throw APIError.authenticationFailed
