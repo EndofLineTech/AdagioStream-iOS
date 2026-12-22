@@ -18,7 +18,10 @@ extension AudioPlayerService {
     internal func makeSleepTimer() -> SleepTimerRunner {
         SleepTimerRunner(player: .init(
             heard: { [unowned self] in soundHeard },
-            bookPosition: { [unowned self] in sleepBookPosition },
+            bookPosition: { [unowned self] in
+                settleAudiobookTarget()  // in the background the player is looked at every 10 s
+                return sleepBookPosition
+            },
             systemVolume: {
                 let session = AVAudioSession.sharedInstance()
                 return (session.currentRoute.outputs.first?.uid ?? "", session.outputVolume)
@@ -67,19 +70,86 @@ extension AudioPlayerService {
     internal func sleepPause(_ fired: SleepTimer) {
         log.log("Sleep timer fired: \(fired)", category: .player)
         if let session = audiobookSession, let position = sleepBookPosition {
-            var place = position
+            var place = isAtEndOfItem ? session.currentFile.endOffset : position
             // Far past it, the end was the wrong one, and would lose the place.
             if case .endOfChapter(let end) = fired, position < end + 5 { place = end }
             holdForSleep(at: place, end: session.currentFile.endOffset)
         } else if case .library = playbackSource {
-            holdForSleep(at: NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue), end: trackDuration)
+            let elapsed = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
+            holdForSleep(at: isAtEndOfItem ? trackDuration ?? elapsed : elapsed, end: trackDuration)
         }
         pause(bufferingRadio: false)
     }
 
+    /// The player is done with the loaded item, to its end or not.
+    internal var isPlayerDone: Bool { hasPlayerEnded || (audiobookSession?.phase ?? .ready) != .ready }
+
+    /// It is done because the item has ended. When the connection is lost the
+    /// player ends as well, after what it had received.
+    internal var isAtEndOfItem: Bool {
+        if audiobookSession?.phase == .ended { return true }
+        if audiobookSession?.isLoading == true { return false }
+        guard hasPlayerEnded, !isSeekCutOff else { return false }
+        if mediaPlayer.media?.url?.isFileURL == true { return true }
+        func known(_ length: Double?) -> Double? { length.flatMap { $0 > 0 ? $0 : nil } }
+        let place = placeOfEnd
+        return Self.hasEnded(at: place, serverLength: known(audiobookSession?.currentFile.duration ?? trackDuration),
+                             playerLength: known(Double(mediaPlayer.media?.length.intValue ?? 0) / 1000), isSecondEnd: isSecondEnd(at: place))
+    }
+
+    /// Whether a stream that stopped at `place` is over, or was cut off. Wrongly
+    /// over loses the listener's place; wrongly cut off only asks for Play.
+    nonisolated static func hasEnded(at place: Double, serverLength: Double?, playerLength: Double?, isSecondEnd: Bool) -> Bool {
+        let isPlayersEnd = playerLength.map { $0 - place < 10 }
+        guard let serverLength else { return isPlayersEnd ?? true }
+        if serverLength - place < 10 { return true }
+        // The server's length may be a little wrong.
+        return place >= serverLength * 0.95 && (isPlayersEnd ?? isSecondEnd)
+    }
+
+    /// Seconds into the loaded file.
+    private var placeOfEnd: Double {
+        // The player's last time is a second or more early, and a seek may not be settled.
+        let time = Double(mediaPlayer.time.intValue) / 1000
+        guard let session = audiobookSession, let target = audiobookTarget else { return time }
+        return max(time, target.position - session.currentFile.startOffset)
+    }
+
+    /// It was cut off here before, and not because the network went or changed.
+    internal func isSecondEnd(at place: Double) -> Bool {
+        guard let lostAt = audiobookSession?.lostAt else { return false }
+        return abs(place - lostAt.place) <= 2 && lostAt.networkChanges == networkPathMonitor.changes
+    }
+
+    /// Whatever pauses at the end: the very end can't be reopened, so Play goes
+    /// on with what follows.
+    internal func holdAtEndOfItem() {
+        guard isActiveSession, isAtEndOfItem, sleepHold == nil else { return }
+        if let file = audiobookSession?.currentFile {
+            holdForSleep(at: file.endOffset, end: file.endOffset)
+        } else if case .library = playbackSource {
+            let end = trackDuration ?? trackElapsed
+            holdForSleep(at: end, end: end)
+        }
+    }
+
+    /// The last of what was received has been heard. Play, or the network when
+    /// it comes back, opens the same file here.
+    internal func audiobookConnectionLost() {
+        // Something else is about to replace it.
+        guard openingGeneration != playbackGeneration else { return isBuffering = true }
+        let lostAt = AudiobookSession.Cut(place: placeOfEnd, networkChanges: networkPathMonitor.changes)
+        holdForSleep(at: audiobookCurrentGlobalTime, end: nil)
+        pause(bufferingRadio: false)
+        audiobookSession?.lostAt = lostAt
+        movingOnSince = Date()
+        error = "The connection was lost. Press Play to go on from here."
+    }
+
     private func holdForSleep(at position: Double, end: Double?) {
         guard let source = playbackSource else { return }
-        let atEnd = end.map { position >= $0 - SleepTimer.endTolerance } ?? false
+        // Further past the end, another file is being opened there.
+        let atEnd = end.map { abs(position - $0) <= SleepTimer.endTolerance } ?? false
         sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: position, atEnd: atEnd)
         if let session = audiobookSession {
             if atEnd {
@@ -94,17 +164,15 @@ extension AudioPlayerService {
         }
     }
 
-    /// Called when libVLC has played an on-demand item to its end. True: the
-    /// timer pauses here, or is about to, and nothing next may be opened.
+    /// Called when an on-demand item has been heard to its end. True: the timer
+    /// has paused here, and nothing next may be opened.
     internal func sleepTimerTakesEndOfItem() -> Bool {
-        let unheard = Double(VLCAudioCallbackBridge.bufferedFrames) / Double(AudioOutput.sampleRate)
-        let timer = sleepTimer.timer
         if case .radio = playbackSource { return false }  // nothing would follow
-        switch timer {
+        switch sleepTimer.timer {
         case .off: return false
         case .countdown(let remaining, _):
-            // It would run out in the last of this sound. Already faded: pause now.
-            guard remaining <= unheard else { return false }
+            // Less than a tick left. Already faded: pause now.
+            guard remaining <= 0.1 else { return false }
         case .endOfTrack:
             guard case .library = playbackSource else { return false }
         case .endOfEpisode:
@@ -115,29 +183,12 @@ extension AudioPlayerService {
             else { return false }
         }
         if let track = currentTrack, let api = queueAPI { fireSubmissionScrobbleIfNeeded(trackID: track.id, via: api) }
-        guard timer.isEndOfItem, unheard > 0, AudioOutput.shared.isRunning else {
-            pauseAtEndOfItem()
-            return true
-        }
-        // The last of it is still on its way to the speaker.
-        DispatchQueue.main.asyncAfter(deadline: .now() + unheard) { [weak self, mediaPlayer] in
-            guard let self, isActiveSession, self.mediaPlayer === mediaPlayer else { return }
-            // Turned off in that last second: go on as if it had never been set.
-            if sleepTimer.timer == timer { pauseAtEndOfItem() } else { goOnAfterEndOfItem() }
-        }
-        return true
-    }
-
-    private func pauseAtEndOfItem() {
         let end = audiobookSession?.currentFile.endOffset ?? trackDuration ?? trackElapsed
         holdForSleep(at: end, end: end)
         log.log("Sleep timer: paused at the end of the item", category: .player)
         pause(bufferingRadio: false)
         sleepTimer.finishAtEndOfItem()
-    }
-
-    private func goOnAfterEndOfItem() {
-        if audiobookSession != nil { audiobookFileEnded() } else { advance() }
+        return true
     }
 
     /// The place to show and save while the timer holds the loaded item.
@@ -150,7 +201,15 @@ extension AudioPlayerService {
     /// followed. False when it didn't.
     internal func resumeAfterEndOfItem() -> Bool {
         guard sleepHoldPosition != nil, sleepHold?.atEnd == true else { return false }
-        goOnAfterEndOfItem()
+        if let session = audiobookSession {
+            session.phase = .ready  // opening what follows may have failed before
+            isActiveSession = true  // so that a tap cancels it
+            audiobookFileEnded()
+            isActiveSession = audiobookSession != nil && isActiveSession
+            isBuffering = isActiveSession
+        } else {
+            advance()
+        }
         return true
     }
 }

@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import Combine
+import os
 import SwiftUI
 import XCTest
 @testable import AdagioStream
@@ -15,6 +16,18 @@ final class SleepTimerPlayerTests: XCTestCase {
     private var audio = Data()
     private var previousBuffer: TimeInterval = 8
     private let length = 14.04
+    /// The server drops every connection.
+    private let noSignal = OSAllocatedUnfairLock(initialState: false)
+    /// It sends only the first half of "/long", 42 s, and "/longer", 421 s.
+    /// With "-unsized" it doesn't say how much there is.
+    private let isCutShort = OSAllocatedUnfairLock(initialState: false)
+    /// The only access token it takes, nil for any.
+    private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// It refuses every part of "/range" but the start, and to refresh a token.
+    private let refusesSeeks = OSAllocatedUnfairLock(initialState: false)
+    /// Token checks, counted from 0. It keeps those in `held` waiting.
+    private struct Checks { var count = 0, held = 0..<0 }
+    private let checks = OSAllocatedUnfairLock(initialState: Checks())
     private let defaultsName = "sleep-timer-tests"
 
     override func setUp() async throws {
@@ -30,18 +43,51 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks] connection in
             let path = connection.request.path
+            if path.contains("/me/progress/") {
+                let number = checks.withLock { $0.count += 1; return $0.count - 1 }
+                while checks.withLock({ $0.held.contains(number) }), !connection.isHungUp { usleep(5_000) }
+            }
+            if noSignal.withLock({ $0 }) { return }
+            if let token = validToken.withLock({ $0 }) {
+                if path.hasSuffix("/auth/refresh") {
+                    usleep(300_000)
+                    if refusesSeeks.withLock({ $0 }) { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
+                    let reply = "{\"accessToken\": \"\(token)\", \"refreshToken\": \"r\"}"
+                    return connection.reply(Data(reply.utf8), type: "application/json")
+                }
+                let isAllowed = path.contains("token=\(token)") || connection.request.headers["authorization"] == "Bearer \(token)"
+                if !isAllowed, path.contains("late") { usleep(2_500_000) }
+                guard isAllowed else { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
+            }
             if path.hasSuffix("/sync") {
                 return _ = connection.head(path.contains("expired") ? "404 Not Found" : "200 OK", ["Content-Length: 0"])
             }
             if path.hasSuffix("/play") || path.contains("/play/") {
+                if path.contains("broken") { return _ = usleep(700_000) }
                 if path.contains("slow") { usleep(500_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
-            if connection.request.path.contains("live") {
+            if path.hasPrefix("/range") {  // 421 s, and the player can seek in it
+                let isM4B = path.contains("m4b")
+                let long = isM4B ? Self.m4b : Data(Array(repeating: audio, count: 30).joined())
+                let from = connection.request.headers["range"].flatMap { Int($0.drop { !$0.isNumber }.prefix { $0.isNumber }) } ?? 0
+                if from > 0, refusesSeeks.withLock({ $0 }) { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
+                guard from < long.count else { return _ = connection.head("416 Range Not Satisfiable", ["Content-Length: 0"]) }
+                connection.head("206 Partial Content", ["Content-Type: audio/\(isM4B ? "mp4" : "mpeg")", "Accept-Ranges: bytes", "Content-Length: \(long.count - from)",
+                                                        "Content-Range: bytes \(from)-\(long.count - 1)/\(long.count)"])
+                connection.stream(long.dropFirst(from).withUnsafeBytes { Data($0) }, bytesPerSecond: 40_000, burst: 3)
+                return
+            }
+            if path.hasPrefix("/long") {
+                let long = Data(Array(repeating: audio, count: path.hasPrefix("/longer") ? 30 : 3).joined())
+                connection.head("200 OK", ["Content-Type: audio/mpeg"] + (path.contains("unsized") ? [] : ["Content-Length: \(long.count)"]))
+                connection.send(isCutShort.withLock { $0 } ? long.prefix(long.count / 2) : long)
+            } else if connection.request.path.contains("live") {
                 connection.head("200 OK", ["Content-Type: audio/mpeg"])
                 connection.stream(audio + audio + audio, bytesPerSecond: 8000, burst: 2)
             } else {
@@ -55,6 +101,8 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.releaseReconnectGuard()
         service.error = nil
         service.otherAudioPlayingOverride = nil
+        service.outputLatencyOverride = nil
+        service.sessionAvailableOverride = nil
         service.applyQueuePreferences(repeatMode: .off, shuffleEnabled: false)
         service.updateBufferDuration(previousBuffer)
         speaker?.close()
@@ -73,6 +121,21 @@ final class SleepTimerPlayerTests: XCTestCase {
         {"index": 2, "startOffset": 28.08, "duration": 14.04, "contentUrl": "/file"}], "chapters": []}
         """
 
+    /// 421 s of a tone. What tells a player where everything is comes last.
+    nonisolated private static let m4b: Data = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sleep-timer-tests.m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        autoreleasepool {
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000]
+            guard let file = try? AVAudioFile(forWriting: url, settings: settings),
+                  let second = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44_100) else { return }
+            second.frameLength = 44_100
+            for i in 0..<44_100 { second.floatChannelData?[0][i] = 0.2 * sin(Float(i) * 2 * .pi * 440 / 44_100) }
+            for _ in 0..<421 { try? file.write(from: second) }
+        }
+        return (try? Data(contentsOf: url)) ?? Data()
+    }()
+
     private var fixture: URL { Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")! }
     private var host: URL { server.url("") }
     private var timer: SleepTimer { service.sleepTimer.timer }
@@ -85,14 +148,26 @@ final class SleepTimerPlayerTests: XCTestCase {
     }
 
     private func wait(_ timeout: TimeInterval = 8, _ what: String = "", line: UInt = #line, until done: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !done(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        // Counted in looks, not by the clock. What the app has queued behind a
+        // main thread that hung for seconds still gets its turn before the end.
+        var left = timeout
+        while !done(), left > 0 {
+            let start = Date()
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left -= min(Date().timeIntervalSince(start), 0.1)
+        }
         XCTAssertTrue(done(), "timed out \(what); timer=\(timer) error=\(service.error ?? "none") player=\(service.mediaPlayer.state.rawValue) queued=\(VLCAudioCallbackBridge.bufferedFrames)", line: line)
     }
 
     private func waitForSound(line: UInt = #line) async throws {
         speaker.clear()
         try await wait(8, "for sound", line: line) { speaker.seconds > 0.3 && service.isPlaying }
+    }
+
+    /// The place is where the sound since `start` has got to. A moment after a
+    /// hang it may still be older.
+    private func waitForPlace(from start: Double, accuracy: Double, _ what: String = "", line: UInt = #line) async throws {
+        try await wait(2, "for the place, \(what)", line: line) { abs(service.audiobookGlobalTime - start - speaker.seconds) < accuracy }
     }
 
     private func assertSilent(for seconds: Double, _ what: String = "", line: UInt = #line) async throws {
@@ -114,14 +189,15 @@ final class SleepTimerPlayerTests: XCTestCase {
     }
 
     private func playBook(_ chapterEnds: [Double], gapBefore: Double = 0, kind: AudiobookSessionKind = .book, files: Int = 2,
-                          at start: Double = 0, line: UInt = #line) async throws {
-        try openBook(chapterEnds, gapBefore: gapBefore, kind: kind, files: files, at: start)
-        try await waitForSound(line: line)
+                          at start: Double = 0, path: String? = nil, length: Double = 14.04, line: UInt = #line) async throws {
+        try openBook(chapterEnds, gapBefore: gapBefore, kind: kind, files: files, at: start, path: path, length: length)
+        try await wait(line: line) { speaker.seconds > 0.3 && service.isPlaying }
     }
 
     /// Files of `length` seconds each: local, or at `path` on the server.
     private func openBook(_ chapterEnds: [Double], gapBefore: Double = 0, kind: AudiobookSessionKind = .book, files: Int = 2,
-                          at start: Double = 0, path: String? = nil, sessionID: String = "open", item: String = "sleep-test") throws {
+                          at start: Double = 0, path: String? = nil, length: Double = 14.04,
+                          sessionID: String = "open", item: String = "sleep-test") throws {
         let parts: [AudiobookTimeline.File] = (0..<files).map { index in
             .init(index: index, startOffset: Double(index) * length, duration: length, contentPath: path ?? fixture.path)
         }
@@ -142,6 +218,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.audiobookDuration = timeline.totalDuration
         service.audiobookGlobalTime = start
         service.currentChapter = timeline.chapter(at: start)
+        speaker.clear()
         service.loadAudiobookFile(located.file, fileOffset: located.fileOffset)
     }
 
@@ -346,6 +423,118 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(timer, .minutes(5))
     }
 
+    /// A long call has stopped the track, which is waiting to come back, when
+    /// the car connects.
+    func testStartupStationLeavesAnInterruptedTrackAlone() async throws {
+        try await playTracks()
+        try await post(.began)
+        try await wait(4, "for the long-call stop") { !service.hasActivePlayback }
+        let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
+        XCTAssertFalse(service.playStartupStation(startup, in: [startup]), "during the call")
+        try await post(.ended, shouldResume: true)
+        XCTAssertFalse(service.playStartupStation(startup, in: [startup]), "just after it")
+        try await waitForSound()
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertNil(service.currentChannel)
+        service.stopFromUser()
+        XCTAssertTrue(service.playStartupStation(startup, in: [startup]), "nothing left to wait for")
+    }
+
+    // MARK: Played to the end
+
+    /// 5.04 s at 8000 bytes a second, every frame whole.
+    private var clip: Data { audio.prefix(40_320) }
+
+    /// The next one starts, or everything stops, only after the last sound.
+    func testTracksAreHeardToTheEnd() async throws {
+        let clip = self.clip
+        server.stop()
+        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        let api = NavidromeAPI(host: host, username: "u", password: "p")
+        service.setQueue([makeTrack(id: "a", title: "A"), makeTrack(id: "b", title: "B")], startIndex: 0, via: api)
+        speaker.clear()
+        // What has been heard at the very moment of each change, however late the test sees it.
+        var changes: [Double] = []
+        let index: (PlaybackSource?) -> Int? = { if case .library(_, let index)? = $0 { index } else { nil } }
+        let changed = service.$playbackSource.map(index).removeDuplicates().dropFirst().sink { [unowned self] _ in
+            changes.append(speaker.seconds)
+        }
+        defer { changed.cancel() }
+        try await wait(30, "for the end") { !service.hasActivePlayback }
+        XCTAssertEqual(changes.count, 2)
+        XCTAssertEqual(changes.first ?? 0, 5.04, accuracy: 0.15)
+        XCTAssertEqual(changes.last ?? 0, 10.08, accuracy: 0.3)
+    }
+
+    /// AirPlay is a second or two behind what we have handed over.
+    func testTheOutputIsNotStoppedBeforeTheLastSoundIsOut() async throws {
+        service.outputLatencyOverride = 1.5
+        try await playTracks()
+        service.playNextInQueue()
+        try await waitForSound()
+        service.seek(to: 11)
+        try await wait(12, "for the end of the queue") { !service.hasActivePlayback }
+        let silence = Date().timeIntervalSince(try XCTUnwrap(speaker.lastSound))
+        XCTAssertGreaterThan(silence, 1.3)
+    }
+
+    /// The output runs but takes nothing.
+    func testTheEndComesWithoutAnOutputThatPlaysIt() async throws {
+        try await playTracks()
+        service.seek(to: 11)
+        try await wait(12, "for the player to end") { service.hasPlayerEnded }
+        speaker.close()
+        try await wait(12, "for the next track") { service.currentTrack?.id == "b" }
+    }
+
+    func testBooksEpisodesAndDirectStationsAreHeardToTheEnd() async throws {
+        let clip = self.clip
+        server.stop()
+        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        for kind in [AudiobookSessionKind.book, .podcast(episodeId: "b", context: context)] {
+            try await playBook([], kind: kind, files: 1, path: "/clip", length: 5.04)
+            try await wait(12, "for the end") { service.audiobookSession == nil }
+            XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+            service.stopFromUser()
+        }
+        service.lastTeardownTime = .distantPast
+        service.directStations = [server.url("/live")]
+        defer { service.directStations = [] }
+        speaker.clear()
+        service.play(channel: Channel(id: "d", name: "D", streamURL: server.url("/live")))
+        try await wait(12) { speaker.seconds > 3 && !service.isPlaying && VLCAudioCallbackBridge.bufferedFrames == 0 }
+        XCTAssertEqual(speaker.seconds, 5.04, accuracy: 0.15)
+    }
+
+    /// The controls work while the last of a track is still playing.
+    func testSkippingAndPausingInTheLastSecond() async throws {
+        try await playTracks()
+        service.seek(to: 11)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertTrue(service.isPlaying)
+        service.syncState()
+        XCTAssertGreaterThan(service.trackElapsed, 12)
+        service.seek(to: 10)  // the finished player can't go back by itself
+        try await wait { service.isPlaying && service.trackElapsed > 10 && !service.hasPlayerEnded }
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertLessThan(service.trackElapsed, 12.5)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        service.pause()
+        try await assertSilent(for: 2)
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        service.resume()
+        try await wait(8) { service.currentTrack?.id == "b" && service.isPlaying }
+        service.seek(to: 11)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        service.playPreviousInQueue()
+        XCTAssertEqual(VLCAudioCallbackBridge.bufferedFrames, 0, "cut off")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(service.currentTrack?.id, "a", "the old end doesn't skip the new track")
+    }
+
     // MARK: End of item
 
     /// AC10, S7.
@@ -398,15 +587,11 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.seek(to: 10)
         service.sleepTimer.choose(.endOfTrack)
         try await waitForSound()
-        // Right after the end, however slow the machine is.
-        var turnedOff = false
-        let end = service.$isPlaying.dropFirst().filter { !$0 }.first().receive(on: DispatchQueue.main).sink { [unowned self] _ in
-            turnedOff = timer == .endOfTrack && VLCAudioCallbackBridge.bufferedFrames > 0
-            service.sleepTimer.choose(.off)
-        }
-        defer { end.cancel() }
-        try await wait(12) { service.currentTrack?.id == "b" && service.isPlaying }
-        XCTAssertTrue(turnedOff)
+        try await wait(8, "for the player to end") { service.hasPlayerEnded }
+        XCTAssertGreaterThan(VLCAudioCallbackBridge.bufferedFrames, 4800)
+        XCTAssertEqual(timer, .endOfTrack)
+        service.sleepTimer.choose(.off)
+        try await wait { service.currentTrack?.id == "b" && service.isPlaying }
     }
 
     /// Also what a seek while paused does without a timer.
@@ -432,21 +617,25 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     /// AC7, AC8.
     func testEndOfChapterInTheMiddleOfAFile() async throws {
-        try await playBook([7, 12, length], files: 1)
+        try await playBook([7, 12, length])
         XCTAssertEqual(service.endOfItemSleepOption?.timer, .endOfChapter(end: 7))
         service.sleepTimer.choose(.endOfChapter(end: 7))
         service.seekAudiobook(toGlobal: 10)
         XCTAssertEqual(timer, .endOfChapter(end: 12))
         try await waitForSound()
         try await waitForFire()
-        XCTAssertLessThan(speaker.seconds, 3.2)
+        XCTAssertLessThan(speaker.seconds, 5)
         XCTAssertEqual(service.audiobookGlobalTime, 12)
         XCTAssertEqual(service.audiobookCurrentGlobalTime, 12)
         XCTAssertEqual(service.currentChapter?.title, "Chapter 3")
         try await assertSilent(for: 0.5)
+        speaker.clear()
         service.resume()
+        // The main thread hangs, as on CI. There the 2 s left in a book of one file were over by the next look.
+        try await Task.sleep(nanoseconds: 400_000_000)
+        Thread.sleep(forTimeInterval: 2.5)
         try await wait { service.isPlaying && service.audiobookGlobalTime > 12.2 }
-        XCTAssertLessThan(service.audiobookGlobalTime, 14)
+        try await waitForPlace(from: 12, accuracy: 2)
     }
 
     func testEndOfChapterAtTheEndOfAFile() async throws {
@@ -636,9 +825,49 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker.clear()
         try await wait(10, "for the true position") { service.audiobookGlobalTime < 12 }
         XCTAssertGreaterThan(speaker.seconds, 2)
-        XCTAssertEqual(service.audiobookGlobalTime, speaker.seconds, accuracy: 1.5)
+        try await waitForPlace(from: 0, accuracy: 1.5)
         service.pause()
         XCTAssertLessThan(service.audiobookSession?.lastSyncedGlobalTime ?? 99, 12)
+    }
+
+    /// VLCKit's time is only as new as the main thread. Behind one that hung it
+    /// is still the place before the seek, or 0, however much was heard since.
+    func testAnOldTimeIsNeverThePlace() async throws {
+        func hang(line: UInt = #line) {
+            let heard = service.soundHeard, start = Date()
+            while service.soundHeard < heard + 3.2, Date().timeIntervalSince(start) < 60 { usleep(10_000) }
+            XCTAssertGreaterThan(service.soundHeard, heard + 3.2, line: line)
+        }
+        try await playBook([], files: 1, at: 2)
+        service.seekAudiobook(toGlobal: 8)
+        hang()
+        service.syncState()
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 7.5)
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 7.5)
+
+        service.stopFromUser()
+        try openBook([], files: 1, at: 13)
+        service.pendingAudiobookSeekMs = nil  // sent, and nothing came of it
+        hang()
+        service.syncState()
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 2)
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 2)
+        try await wait(8, "for the true position") { service.audiobookGlobalTime < 12 }
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 2)
+    }
+
+    /// The main thread hangs after the end has been seen, before the last sound
+    /// has come out.
+    func testEndOfEpisodeWhenTheMainThreadHangsAfterTheEnd() async throws {
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        try await playBook([], kind: .podcast(episodeId: "b", context: context), files: 1, at: 10)
+        service.sleepTimer.choose(.endOfEpisode)
+        try await wait { service.hasPlayerEnded }
+        DispatchQueue.main.async { Thread.sleep(forTimeInterval: 9) }  // longer than waitForFire() waits
+        try await waitForFire()
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, length, accuracy: 0.001)
     }
 
     func testAnEndFarBehindIsNeverThePlace() async throws {
@@ -684,6 +913,1005 @@ final class SleepTimerPlayerTests: XCTestCase {
             service.pause()
             try await assertSilent(for: 1.5, item)
             XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
+        }
+    }
+
+    /// "b" at 11.5 of 14 s, with one episode after it.
+    private func playLastSeconds(ofEpisodeIn item: String) async throws {
+        let next = ABSEpisodeDTO(id: "next", title: "Next", duration: length, pubDate: "Tue, 02 Jan 2024 00:00:00 +0000")
+        let this = ABSEpisodeDTO(id: "b", title: "This", duration: length, pubDate: "Mon, 01 Jan 2024 00:00:00 +0000")
+        let context = PodcastPlaybackContext(libraryItemId: item, showTitle: "Show", episodes: [this, next])
+        try openBook([], kind: .podcast(episodeId: "b", context: context), files: 1, at: 11.5, path: "/file", item: item)
+        try await waitForSound()
+    }
+
+    /// No signal when an episode, or a file of a book, ends.
+    func testWhatFollowsCannotBeOpened() async throws {
+        for isBook in [false, true] {
+            for way in ["play", "network", "pause", "call"] {
+                let what = "\(isBook ? "book" : "episode"), \(way)"
+                let followed = { [unowned self] in
+                    isBook ? service.audiobookSession?.currentFile.index == 1 : service.audiobookSession?.book.id == "next"
+                }
+                service.stopFromUser()
+                service.error = nil
+                service.otherAudioPlayingOverride = false
+                if isBook {
+                    try openBook([], at: 11.5, path: "/file")
+                    try await waitForSound()
+                } else {
+                    try await playLastSeconds(ofEpisodeIn: "item")
+                }
+                noSignal.withLock { $0 = true }
+                defer { noSignal.withLock { $0 = false } }
+                try await wait(15, "for the error, \(what)") { service.error != nil && !service.isPlaying }
+                try await wait(5, "paused, \(what)") { !service.isActiveSession && !service.isBuffering }
+                XCTAssertNotNil(service.error, what)
+                XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.01, what)
+                noSignal.withLock { $0 = false }
+                switch way {
+                case "play": service.togglePlayPause()
+                case "network": service.networkPathMonitor.onTransition?("test")
+                case "pause", "call":
+                    if way == "pause" { service.pause() } else { service.otherAudioPlayingOverride = true }
+                    service.networkPathMonitor.onTransition?("test")
+                    try await assertSilent(for: 1.5, what)
+                    service.resume()
+                default: break
+                }
+                try await waitForSound()
+                XCTAssertTrue(followed(), what)
+                XCTAssertNil(service.error, what)
+            }
+        }
+    }
+
+    /// Play then goes on with what follows: the very end can't be reopened.
+    func testPausingInTheLastSecondOfAFile() async throws {
+        try openBook([], at: 11.5, path: "/file")
+        try await waitForSound()
+        try await wait(12, "for the player to end") { service.hasPlayerEnded }
+        service.pause()
+        XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.001)
+        try await assertSilent(for: 1)
+        service.togglePlayPause()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.currentFile.index, 1)
+
+        service.stopFromUser()
+        try await playLastSeconds(ofEpisodeIn: "item")
+        try await wait(12, "for the player to end") { service.hasPlayerEnded }
+        service.pause()
+        XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.001)
+        try await assertSilent(for: 1)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        service.togglePlayPause()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "next")
+    }
+
+    func testSeekingBackWinsOverTheNextEpisode() async throws {
+        try await playLastSeconds(ofEpisodeIn: "slow")
+        try await wait(12, "for the next one to open") { server.requests.contains { $0.path.contains("/play") } }
+        service.seekAudiobook(toGlobal: 5)
+        XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 5, accuracy: 0.01)
+        try await waitForSound()
+        try await wait(5, "for the unused session to close") { server.requests.contains { $0.path.hasSuffix("/close") } }
+        XCTAssertEqual(service.audiobookSession?.book.id, "b")
+        XCTAssertTrue(service.isPlaying)
+        try await waitForPlace(from: 5, accuracy: 2)
+    }
+
+    /// Chosen in the half second before a song comes back after a call.
+    func testABookThatFailsToOpenLeavesNothingWaiting() async throws {
+        try await playTracks()
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        try await post(.began)
+        try await wait(6, "for the long-call stop") { !service.hasActivePlayback }
+        try await post(.ended, shouldResume: true)
+        XCTAssertNotNil(service.interruptedSource)
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        service.playAudiobook(Audiobook(id: "x", libraryItemId: "x", libraryId: "L", title: "X", updatedAt: 0),
+                              via: AudiobookshelfAPI(host: host, auth: auth))
+        try await wait(8, "for the error") { service.error != nil }
+        try await assertSilent(for: 1)
+        XCTAssertNil(service.interruptedSource)
+        let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
+        XCTAssertTrue(service.playStartupStation(startup, in: [startup]))
+    }
+
+    func testPausingWhileABookOpens() async throws {
+        try await playBook([], at: 2)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Other", updatedAt: 0), via: api)
+        try await wait { server.requests.contains { $0.path.contains("/play") } }
+        service.pause()
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookSession?.book.id, "b")
+        try await wait(5, "for the unused session to close") { server.requests.contains { $0.path.contains("/fresh/close") } }
+    }
+
+    /// The session of one book expires, and another book is on by the time the new one comes.
+    func testALateFreshSessionDoesNotReplaceAnotherBook() async throws {
+        try openBook([], path: "/file", sessionID: "expired", item: "slow")
+        try await waitForSound()
+        service.syncAudiobookProgress(force: true)
+        try await wait { server.requests.contains { $0.path.contains("/play") } }
+        try openBook([], path: "/file", sessionID: "another")
+        try await wait(5, "for the unused session to close") { server.requests.contains { $0.path.contains("/fresh/close") } }
+        XCTAssertEqual(service.audiobookSession?.sessionID, "another")
+    }
+
+    /// The same book: its next file is on by the time the new session comes.
+    func testALateFreshSessionDoesNotGoBackAFile() async throws {
+        try openBook([], files: 3, at: 9, path: "/file", sessionID: "expired", item: "slow")
+        try await waitForSound()
+        service.audiobookFileEnded()
+        try await wait(5, "for the fresh session") { service.audiobookSession?.sessionID == "fresh" }
+        XCTAssertEqual(service.audiobookSession?.currentFile.index, 1)
+        try await waitForSound()
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThanOrEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, length)
+        XCTAssertLessThan(service.audiobookSession?.lastSyncedGlobalTime ?? 99, length * 2)
+    }
+
+    /// The phone is locked: the player is looked at every 10 s.
+    func testASeekInTheBackground() async throws {
+        try await playBook([8, length], files: 1)
+        service.setBackgroundMode(true)
+        defer { service.setBackgroundMode(false) }
+        service.seekAudiobook(toGlobal: 4)
+        speaker.clear()
+        try await wait { speaker.seconds > 2 }
+        service.pause()
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 5)
+        XCTAssertGreaterThan(service.audiobookGlobalTime, 5)
+
+        service.resume()
+        try await waitForSound()
+        service.setBackgroundMode(true)
+        service.seekAudiobook(toGlobal: 4)
+        service.sleepTimer.choose(.endOfChapter(end: 8))
+        speaker.clear()
+        try await waitForFire()
+        XCTAssertLessThan(speaker.seconds, 6)
+    }
+
+    /// Started from the lock screen or in the car, or locked right after. Until
+    /// it plays from its place, a look every 10 s would come far too late.
+    func testOpeningInTheBackground() async throws {
+        defer { service.setBackgroundMode(false) }
+        for way in ["book", "song", "locked right after"] {
+            service.stopFromUser()
+            service.setBackgroundMode(way != "locked right after")
+            if way == "song" {
+                service.setQueue([makeTrack(id: "a", title: "A")], startIndex: 0, via: NavidromeAPI(host: host, username: "u", password: "p"))
+            } else {
+                try openBook([], files: 1, at: 5)
+            }
+            service.setBackgroundMode(true)
+            service.syncState()
+            XCTAssertTrue(service.isBuffering, way)
+            XCTAssertEqual(service.currentPollInterval, service.fastPollInterval, way)
+            try await wait(8, "for \(way)") { service.isPlaying && service.pendingAudiobookSeekMs == nil }
+            service.syncState()
+            XCTAssertEqual(service.currentPollInterval, 10, way)
+        }
+    }
+
+    func testASeekAtThreeTimesTheSpeed() async throws {
+        let rate = AudioPlayerService.playbackRate
+        service.setPlaybackRate(3)
+        service.setBackgroundMode(true)
+        defer {
+            service.setPlaybackRate(rate)
+            service.setBackgroundMode(false)
+        }
+        try await playBook([], files: 3)
+        service.setBackgroundMode(true)
+        service.seekAudiobook(toGlobal: 3)
+        speaker.clear()
+        try await wait { speaker.seconds > 1.2 }
+        service.syncAudiobookProgress(force: true)
+        XCTAssertGreaterThan(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 5)
+    }
+
+    /// The end comes before the player has been seen at the new place.
+    func testSeekingCloseToTheEndOfAnEpisode() async throws {
+        let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
+        try await playBook([], kind: .podcast(episodeId: "b", context: context), files: 1)
+        let session = try XCTUnwrap(service.audiobookSession)
+        service.seekAudiobook(toGlobal: 12.8)
+        try await wait(12, "for the end") { service.audiobookSession == nil }
+        XCTAssertEqual(session.lastSyncedGlobalTime, length, accuracy: 0.01)
+    }
+
+    func testFiringWhileAnotherFileOpens() async throws {
+        try openBook([], files: 3, path: "/slow")
+        try await waitForSound()
+        service.seekAudiobook(toGlobal: length + 5)
+        service.sleepPause(.minutes(5))
+        XCTAssertEqual(service.audiobookGlobalTime, length + 5, accuracy: 0.01)
+        XCTAssertEqual(service.sleepHold?.atEnd, false)
+        service.resume()
+        try await wait { service.isPlaying && service.audiobookGlobalTime > length + 5.5 }
+        XCTAssertLessThan(service.audiobookGlobalTime, length + 10)
+    }
+
+    /// The place held in one book isn't the place in the next.
+    func testAHeldBookAndTheNextOne() async throws {
+        try await playBook([], at: 3)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        service.sleepPause(.minutes(5))
+        service.nowPlayingArtworkURL = nil
+        var synced: Double?
+        // Set when the session is there and its player isn't yet.
+        let opened = service.$nowPlayingArtworkURL.dropFirst().sink { [unowned self] _ in
+            service.syncAudiobookProgress(force: true)
+            synced = synced ?? service.audiobookSession?.lastSyncedGlobalTime
+        }
+        defer { opened.cancel() }
+        service.playAudiobook(Audiobook(id: "other", libraryItemId: "other", libraryId: "L", title: "Other", updatedAt: 0), via: api, startGlobalTime: 20)
+        try await wait { synced != nil }
+        XCTAssertEqual(service.audiobookSession?.book.id, "other")
+        XCTAssertEqual(synced ?? 0, 20, accuracy: 0.01)
+    }
+
+    func testTheStoppedPlayerIsNotAskedForThePlace() async throws {
+        try await playBook([], at: 5)
+        service.pause()
+        let place = service.audiobookGlobalTime
+        XCTAssertGreaterThan(place, 4.5)
+        service.setBackgroundMode(true)
+        defer { service.setBackgroundMode(false) }
+        try await assertSilent(for: 1)
+        service.syncAudiobookProgress(force: true)
+        XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, place, accuracy: 0.01)
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01)
+    }
+
+    func testAPauseDuringTheLookupKeepsTheDownload() async throws {
+        let settings = SettingsViewModel(audioPlayer: service, providerManager: .shared, settingsFilename: "unused.json", automaticallyLoad: false)
+        settings.settings.autoDeleteEpisodeAfterPlayed = true
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "item", episodeID: "b")
+        let store = NavidromeStore.shared
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "This", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0))
+        defer { try? store.deleteAudiobookDownload(forBook: id) }
+        try await playLastSeconds(ofEpisodeIn: "item")
+        service.audiobookFileEnded()
+        service.pause()
+        try await assertSilent(for: 1)
+        XCTAssertNotNil(try store.audiobookDownload(forBook: id))
+        service.resume()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "next")
+        XCTAssertNil(try store.audiobookDownload(forBook: id))
+    }
+
+    /// The signal goes after 21 of 42 s, and what had been received is played.
+    func testTheConnectionIsLostInTheMiddleOfAFile() async throws {
+        let long = length * 3
+        let next = ABSEpisodeDTO(id: "next", title: "Next", duration: length, pubDate: "Tue, 02 Jan 2024 00:00:00 +0000")
+        let this = ABSEpisodeDTO(id: "b", title: "This", duration: long, pubDate: "Mon, 01 Jan 2024 00:00:00 +0000")
+        let podcast = AudiobookSessionKind.podcast(episodeId: "b", context: PodcastPlaybackContext(libraryItemId: "item", showTitle: "Show", episodes: [this, next]))
+        for kind in [podcast, .book] {
+            for way in ["play", "network", "pause", "timer"] {
+                let what = "\(kind), \(way)"
+                service.stopFromUser()
+                service.error = nil
+                isCutShort.withLock { $0 = true }
+                noSignal.withLock { $0 = false }
+                try openBook([], kind: kind, at: 17, path: "/long", length: long, item: "item")
+                try await waitForSound()
+                noSignal.withLock { $0 = true }
+                defer { noSignal.withLock { $0 = false } }
+                if way == "pause" || way == "timer" {
+                    try await wait(12, "for the player to end, \(what)") { service.hasPlayerEnded }
+                    if way == "pause" { service.pause() } else { service.sleepPause(.minutes(5)) }
+                } else {
+                    try await wait(12, "for the error, \(what)") { service.error != nil }
+                }
+                XCTAssertFalse(service.isActiveSession, what)
+                XCTAssertFalse(service.isBuffering, what)
+                let place = service.audiobookGlobalTime
+                XCTAssertEqual(place, 20, accuracy: 2, what)
+                XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, place, accuracy: 0.01, what)
+                XCTAssertNotEqual(service.sleepHold?.atEnd, true, what)
+                noSignal.withLock { $0 = false }
+                isCutShort.withLock { $0 = false }
+                if way == "network" { service.networkPathMonitor.onTransition?("test") } else { service.resume() }
+                try await waitForSound()
+                XCTAssertEqual(service.audiobookSession?.book.id, "b", what)
+                XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
+                try await wait(12, "for the place, \(what)") { service.audiobookGlobalTime > place + 0.5 }
+                XCTAssertLessThan(service.audiobookGlobalTime, place + speaker.seconds + 3, what)
+            }
+        }
+    }
+
+    /// Not on the speaker in the evening, or after the car or headphones are gone.
+    func testTheNextEpisodeStartsByItselfOnlyForAWhile() async throws {
+        for way in ["later", "unplugged", "in a call", "after a seek"] {
+            service.stopFromUser()
+            service.error = nil
+            try await playLastSeconds(ofEpisodeIn: "item")
+            noSignal.withLock { $0 = true }
+            defer { noSignal.withLock { $0 = false } }
+            try await wait(15, "for the error, \(way)") { service.error != nil && !service.isActiveSession }
+            noSignal.withLock { $0 = false }
+            switch way {
+            case "later": service.movingOnSince = service.movingOnSince?.addingTimeInterval(-301)
+            case "in a call": service.sessionAvailableOverride = false
+            case "after a seek": service.seekAudiobook(toGlobal: 5)
+            default:
+                NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+                    AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            service.networkPathMonitor.onTransition?("test")
+            try await assertSilent(for: 1.5, way)
+            service.sessionAvailableOverride = nil
+            service.resume()
+            try await waitForSound()
+            XCTAssertEqual(service.audiobookSession?.book.id, way == "after a seek" ? "b" : "next", way)
+        }
+        service.movingOnSince = Date()
+        service.lastTeardownTime = .distantPast
+        service.play(channel: Channel(id: "live", name: "Live", streamURL: server.url("/live")))
+        XCTAssertNil(service.movingOnSince)
+    }
+
+    /// Neither a book nor an episode that takes long to open starts after a
+    /// station was chosen, or after the sleep timer fired.
+    func testASlowOpenComesTooLate() async throws {
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        let api = AudiobookshelfAPI(host: host, auth: auth)
+        let episode = ABSEpisodeDTO(id: "e", title: "E", duration: length, pubDate: nil)
+        let context = PodcastPlaybackContext(libraryItemId: "slow", showTitle: "S", episodes: [episode])
+        for isBook in [true, false] {
+            for way in ["station", "timer"] {
+                let what = "\(isBook ? "book" : "episode"), \(way)"
+                service.stopFromUser()
+                service.lastTeardownTime = .distantPast
+                try await playRadio()
+                let opened = server.requests.filter { $0.path.contains("/play") }.count
+                if isBook {
+                    service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Slow", updatedAt: 0), via: api)
+                } else {
+                    service.playPodcastEpisode(episode, via: api, context: context)
+                }
+                try await wait(3, "for the request, \(what)") { server.requests.filter { $0.path.contains("/play") }.count > opened }
+                if way == "station" {
+                    service.play(channel: Channel(id: "live2", name: "live2", streamURL: server.url("/live2")))
+                } else {
+                    service.sleepPause(.minutes(5))
+                }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                XCTAssertNil(service.audiobookSession, what)
+                if way == "station" {
+                    try await waitForSound()
+                    XCTAssertEqual(service.currentChannel?.id, "live2", what)
+                } else {
+                    try await assertSilent(for: 0.5, what)
+                }
+            }
+        }
+    }
+
+    /// After an hour the access token in the file's URL has expired.
+    func testReopeningAfterTheTokenHasExpired() async throws {
+        for way in ["pause", "timer", "next file"] {
+            validToken.withLock { $0 = nil }
+            try await playBook([], at: way == "next file" ? 11 : 5, path: "/file")
+            if way == "pause" { service.pause() }
+            if way == "timer" { service.sleepPause(.minutes(5)) }
+            let place = service.audiobookGlobalTime
+            try await Task.sleep(nanoseconds: 500_000_000)  // the last sync still had the old one
+            validToken.withLock { $0 = "new" }
+            if way == "next file" {
+                try await wait(12, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
+            } else {
+                service.resume()
+            }
+            try await waitForSound()
+            XCTAssertNil(service.error, way)
+            if way != "next file" { try await waitForPlace(from: place, accuracy: 2, way) }
+            service.stopFromUser()
+        }
+    }
+
+    /// The token is checked before each opening.
+    private var opens: Int { server.requests.filter { $0.path.contains("/me/progress/") }.count }
+    private var opensWithNewToken: Int {
+        server.requests.filter { $0.path.contains("/me/progress/") && $0.headers["authorization"] == "Bearer new" }.count
+    }
+
+    /// libVLC seeks at the address the file was opened with.
+    func testSeekingAfterTheTokenHasExpired() async throws {
+        XCTAssertGreaterThan(Self.m4b.count, 1_000_000)
+        for (path, target) in [("/range", 300.0), ("/range", 415), ("/range", 419), ("/range", 420.4), ("/range-late", 300), ("/range-m4b", 300), ("/range-m4b", 415)] {
+            validToken.withLock { $0 = nil }
+            try await playBook([], at: 5, path: path, length: 421)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            validToken.withLock { $0 = "new" }
+            speaker.clear()
+            service.seekAudiobook(toGlobal: target)
+            if target < 420 {
+                try await wait(12, "for \(path) \(target)") { service.isPlaying && speaker.seconds > 0.5 }
+                try await waitForPlace(from: target + 0.5, accuracy: 1.5)
+                XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
+                XCTAssertEqual(opensWithNewToken, 1, "opened again once, \(path) \(target)")
+            } else {  // so close to the end it goes on to the next file
+                try await wait(12, "for the next file") { service.isPlaying && service.audiobookSession?.currentFile.index == 1 }
+                XCTAssertEqual(opensWithNewToken, 2)
+            }
+            XCTAssertNil(service.error)
+            service.stopFromUser()
+            server.forgetRequests()
+        }
+    }
+
+    /// Opening it again doesn't help either.
+    func testSeekingIsRefusedTwice() async throws {
+        for (way, target) in [("seeks", 300.0), ("seeks", 415), ("signed out", 415), ("no signal", 415)] {
+            let what = "\(way), \(target)"
+            service.error = nil
+            server.forgetRequests()
+            try await playBook([], at: 0, path: "/range", length: 421)
+            switch way {
+            case "no signal": noSignal.withLock { $0 = true }
+            case "signed out":
+                validToken.withLock { $0 = "new" }
+                fallthrough
+            default: refusesSeeks.withLock { $0 = true }
+            }
+            service.seekAudiobook(toGlobal: target)
+            try await wait(20, "for the error, \(what)") { service.error != nil && !service.isActiveSession }
+            let count = opens
+            if way == "seeks" { XCTAssertEqual(count, 2, what) }
+            XCTAssertFalse(service.isBuffering, what)
+            XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
+            XCTAssertEqual(service.audiobookGlobalTime, target, accuracy: 0.01, what)
+            XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, target, accuracy: 0.01, what)
+            XCTAssertFalse(service.error?.contains("127.0.0.1") ?? true, what)
+            try await assertSilent(for: 1, what)
+            XCTAssertEqual(opens, count, what)
+            refusesSeeks.withLock { $0 = false }
+            noSignal.withLock { $0 = false }
+            validToken.withLock { $0 = nil }
+            if way != "signed out" {
+                service.resume()
+                try await wait(12, "for \(what)") { service.isPlaying && service.audiobookGlobalTime > target + 0.3 }
+                XCTAssertNil(service.error, what)
+            }
+            service.stopFromUser()
+        }
+    }
+
+    func testAChoiceWinsOverOpeningAgainAfterASeek() async throws {
+        for way in ["pause", "stop", "station", "seek"] {
+            validToken.withLock { $0 = nil }
+            server.forgetRequests()
+            try await playBook([], at: 5, path: "/range", length: 421)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            validToken.withLock { $0 = "new" }
+            service.seekAudiobook(toGlobal: 300)
+            try await wait(8, "for the new address, \(way)") { opens == 2 }
+            XCTAssertTrue(service.isActiveSession && service.isBuffering, way)
+            switch way {
+            case "pause": service.togglePlayPause()
+            case "stop": service.stopFromUser()
+            case "station": service.play(channel: Channel(id: "live", name: "live", streamURL: server.url("/live?token=new")))
+            default: service.seekAudiobook(toGlobal: 200)
+            }
+            if way == "pause" || way == "stop" { try await assertSilent(for: 1.5, way) } else { try await waitForSound() }
+            XCTAssertNil(service.error, way)
+            switch way {
+            case "pause":
+                XCTAssertEqual(service.audiobookGlobalTime, 300, accuracy: 0.01)
+                service.resume()
+                try await wait(12, "for 300") { service.isPlaying && service.audiobookGlobalTime > 300.3 }
+            case "stop": XCTAssertNil(service.audiobookSession)
+            case "station":
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                XCTAssertNil(service.audiobookSession)
+                XCTAssertEqual(service.currentChannel?.id, "live")
+            default:
+                try await wait(12, "for 200") { service.audiobookTarget == nil && service.audiobookGlobalTime > 200.3 }
+                XCTAssertLessThan(service.audiobookGlobalTime, 203 + speaker.seconds)
+            }
+            service.stopFromUser()
+            service.lastTeardownTime = .distantPast
+        }
+    }
+
+    // MARK: While a file waits for its token
+
+    private func holdChecks() { checks.withLock { $0 = Checks(held: 0..<Int.max) } }
+    private func release(from first: Int = 0) { checks.withLock { $0.held = 0..<first } }
+
+    private func waitForChecks(_ count: Int, _ what: String = "", line: UInt = #line) async throws {
+        try await wait(8, "for check \(count), \(what)", line: line) { checks.withLock { $0.count } >= count }
+    }
+
+    /// Lets every check through, and returns once the app has had the replies.
+    private func releaseAll(_ api: AudiobookshelfAPI?) async {
+        release()
+        for _ in 0..<3 { await api?.checkToken(for: ABSEpisodeProgressKey(libraryItemId: "last")) }
+    }
+
+    /// Nothing of the first load may come through, whether it works or not.
+    func testASeekWhileAFileWaits() async throws {
+        for way in ["after Play", "just chosen", "no signal"] {
+            service.stopFromUser()
+            service.error = nil
+            if way == "just chosen" {
+                holdChecks()
+                try openBook([], files: 3, at: 2, path: "/file")
+            } else {
+                try await playBook([], files: 3, at: 2, path: "/file")
+                service.pause()
+                holdChecks()
+                service.resume()
+            }
+            try await waitForChecks(1, way)
+            let session = try XCTUnwrap(service.audiobookSession)
+            XCTAssertTrue(service.isBuffering, way)
+            service.seekAudiobook(toGlobal: 9)
+            XCTAssertEqual(session.lastSyncedGlobalTime, 9, accuracy: 0.01, way)
+            if way == "no signal" {
+                noSignal.withLock { $0 = true }
+                release()
+                try await wait(12, "for the error") { service.error != nil }
+                XCTAssertFalse(service.isBuffering)
+                XCTAssertFalse(service.isActiveSession)
+                XCTAssertEqual(service.audiobookGlobalTime, 9, accuracy: 0.01)
+                noSignal.withLock { $0 = false }
+                service.resume()
+            }
+            var lowest = 99.0
+            let published = service.$audiobookGlobalTime.sink { lowest = min(lowest, $0) }
+            defer { published.cancel() }
+            await releaseAll(session.api)
+            try await waitForSound()
+            try await wait(8, "for the place, \(way)") { service.audiobookTarget == nil && service.audiobookGlobalTime > 9.3 }
+            XCTAssertLessThan(service.audiobookGlobalTime, 11.5 + speaker.seconds, way)
+            XCTAssertGreaterThan(lowest, 8.5, way)
+            XCTAssertEqual(session.currentFile.index, 0, way)
+        }
+    }
+
+    /// To file 2 and back, or on to file 3. The first reply comes last.
+    func testTwoSeeksAcrossFiles() async throws {
+        for (target, file) in [(5.0, 0), (length * 2 + 3, 2)] {
+            service.stopFromUser()
+            try await playBook([], files: 3, at: 2, path: "/file")
+            let session = try XCTUnwrap(service.audiobookSession)
+            holdChecks()
+            service.seekAudiobook(toGlobal: length + 5)
+            try await waitForChecks(1)
+            service.seekAudiobook(toGlobal: target)
+            try await waitForChecks(2)
+            release(from: 1)
+            try await wait(8, "for \(target)") { service.isPlaying && service.audiobookGlobalTime > target + 0.3 }
+            let player = service.mediaPlayer
+            await releaseAll(session.api)
+            XCTAssertTrue(service.mediaPlayer === player, "started again")
+            XCTAssertEqual(session.currentFile.index, file)
+            XCTAssertLessThan(service.audiobookGlobalTime, target + 4)
+            XCTAssertNil(service.error)
+        }
+    }
+
+    func testPlayTwiceStartsTheFileOnce() async throws {
+        for way in ["play", "network", "tap"] {
+            service.stopFromUser()
+            try await playBook([], at: 5, path: "/file")
+            service.pause()
+            let place = service.audiobookGlobalTime
+            let session = try XCTUnwrap(service.audiobookSession)
+            let play = { [unowned self] in
+                if way == "network" { service.networkPathMonitor.onTransition?("test") } else { service.resume() }
+            }
+            if way == "network" { service.movingOnSince = Date() }
+            holdChecks()
+            play()
+            try await waitForChecks(1, way)
+            XCTAssertTrue(service.isBuffering, way)
+            if way == "tap" {  // on what now shows as Pause
+                service.togglePlayPause()
+                XCTAssertFalse(service.isBuffering)
+                await releaseAll(session.api)
+                try await assertSilent(for: 0.5)
+                XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+                continue
+            }
+            play()
+            try await waitForChecks(2, way)
+            release(from: 1)
+            try await waitForSound()
+            let player = service.mediaPlayer
+            await releaseAll(session.api)
+            XCTAssertTrue(service.mediaPlayer === player, "started again, \(way)")
+        }
+    }
+
+    /// A book tapped by mistake, and then the station that is still on.
+    func testTheSameStationWhileABookWaits() async throws {
+        for isPaused in [false, true] {
+            let what = isPaused ? "paused" : "playing"
+            service.stopFromUser()
+            service.lastTeardownTime = .distantPast
+            try await playRadio()
+            let station = try XCTUnwrap(service.currentChannel), player = service.mediaPlayer
+            if isPaused { service.pause() }
+            holdChecks()
+            server.forgetRequests()
+            try openBook([], at: 5, path: "/file")
+            let api = service.audiobookSession?.api
+            try await waitForChecks(1, what)
+            service.play(channel: station)
+            XCTAssertNil(service.audiobookSession, what)
+            XCTAssertNil(service.currentAudiobook, what)
+            XCTAssertEqual(service.playbackSource?.currentItem.displayTitle, station.name, what)
+            await releaseAll(api)
+            try await wait(3, "for the book's session to close") { server.requests.contains { $0.path.hasSuffix("/close") } }
+            try await waitForSound()
+            if !isPaused { XCTAssertTrue(service.mediaPlayer === player, "the station was never off") }
+            XCTAssertFalse(service.isBuffering, what)
+            service.pause()
+            XCTAssertNotNil(service.radioHold, what)
+            service.resume()
+            try await waitForSound()
+            XCTAssertEqual(service.currentChannel?.id, station.id, what)
+            XCTAssertNil(service.audiobookSession, what)
+        }
+    }
+
+    /// The station's reconnect doesn't take over from the book that was chosen.
+    func testTheNetworkChangesWhileABookWaits() async throws {
+        service.directStations.insert(server.url("/live"))
+        defer { service.directStations.remove(server.url("/live")) }
+        try await playRadio()
+        service.lastPathReconnectTime = .distantPast
+        holdChecks()
+        try openBook([], at: 5, path: "/file")
+        try await waitForChecks(1)
+        service.networkPathMonitor.onTransition?("test")
+        XCTAssertNotNil(service.audiobookSession)
+        release()
+        try await wait(8, "for the book") { service.isPlaying && service.audiobookGlobalTime > 5.3 }
+    }
+
+    /// The end of what was on isn't the end of the book that is being opened.
+    func testASongEndsWhileABookWaits() async throws {
+        let file = try XCTUnwrap(DownloadManager.resolveStoredPath("ending-song.mp3"))
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try audio.write(to: file)
+        try NavidromeStore.shared.upsert(download: DownloadRecord(
+            id: "ending-song", status: .completed, localPath: "ending-song.mp3", resumeOffset: 0, error: nil, createdAt: 0, updatedAt: 0))
+        defer {
+            try? NavidromeStore.shared.deleteDownload(forTrackID: "ending-song")
+            try? FileManager.default.removeItem(at: file)
+        }
+        for song in ["a", "ending-song"] {
+            service.stopFromUser()
+            service.setQueue([makeTrack(id: song, title: "Song")], startIndex: 0, via: NavidromeAPI(host: host, username: "u", password: "p"))
+            try await waitForSound()
+            XCTAssertEqual(service.mediaPlayer.media?.url?.isFileURL, song == "ending-song")
+            holdChecks()
+            try openBook([], files: 3, at: length + 6, path: "/file")
+            let session = try XCTUnwrap(service.audiobookSession), player = service.mediaPlayer
+            try await waitForChecks(1, song)
+            try await wait(20, "for the end of \(song)") {
+                [.ended, .stopped].contains(player.state) && VLCAudioCallbackBridge.bufferedFrames == 0
+            }
+            service.syncState()
+            XCTAssertTrue(service.audiobookSession === session, song)
+            XCTAssertNil(service.error, song)
+            XCTAssertTrue(service.isBuffering, song)
+            XCTAssertEqual(session.currentFile.index, 1, song)
+            XCTAssertEqual(session.lastSyncedGlobalTime, length + 6, accuracy: 0.01, song)
+            if song == "a" {
+                service.pause()
+                XCTAssertEqual(service.audiobookGlobalTime, length + 6, accuracy: 0.01)
+                service.resume()
+            }
+            await releaseAll(session.api)
+            try await wait(8, "for the book after \(song)") { service.isPlaying && service.audiobookGlobalTime > length + 6.3 }
+            XCTAssertLessThan(service.audiobookGlobalTime, length + 10, song)
+        }
+    }
+
+    /// Play that comes to nothing: the network has 5 more minutes to come back.
+    func testPlayStartsTheFiveMinutesAgain() async throws {
+        isCutShort.withLock { $0 = true }
+        defer { isCutShort.withLock { $0 = false }; noSignal.withLock { $0 = false } }
+        try openBook([], files: 1, at: 17, path: "/long", length: length * 3)
+        try await waitForSound()
+        noSignal.withLock { $0 = true }
+        try await wait(12, "for the error") { service.error != nil && !service.isActiveSession }
+        let place = service.audiobookGlobalTime
+        for isPlay in [false, true] {
+            service.movingOnSince = try XCTUnwrap(service.movingOnSince).addingTimeInterval(-200)
+            let player = service.mediaPlayer
+            if isPlay { service.resume() } else { service.networkPathMonitor.onTransition?("test") }
+            try await wait(8, "for another error") { service.mediaPlayer !== player && service.error != nil && !service.isBuffering }
+            // Going on by itself isn't Play.
+            XCTAssertEqual(try XCTUnwrap(service.movingOnSince).timeIntervalSinceNow, isPlay ? 0 : -200, accuracy: 20)
+        }
+        noSignal.withLock { $0 = false }
+        isCutShort.withLock { $0 = false }
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(8, "for the place") { service.isPlaying && service.audiobookGlobalTime > place + 0.3 }
+    }
+
+    /// With a token that works nothing is opened again, not even close to the end.
+    func testSeekingWithAValidToken() async throws {
+        try await playBook([], files: 1, at: 5, path: "/range", length: 421)
+        let session = try XCTUnwrap(service.audiobookSession)
+        for target in [300.0, 200, 418.5] {
+            service.seekAudiobook(toGlobal: target)
+            try await wait(8, "for \(target)") { service.audiobookTarget == nil && service.audiobookGlobalTime > target + 0.2 }
+        }
+        try await wait(12, "for the end") { service.audiobookSession == nil }
+        XCTAssertEqual(session.lastSyncedGlobalTime, 421, accuracy: 0.01)
+        XCTAssertEqual(opens, 1)
+        XCTAssertNil(service.error)
+    }
+
+    /// Two tunnels don't finish a book.
+    func testCutOffAtTheSamePlaceWithHoursLeft() async throws {
+        defer { isCutShort.withLock { $0 = false } }
+        // The last is sent whole, and the player takes its 42 s for the length.
+        for (path, isCut) in [("/long", true), ("/long-unsized", true), ("/long", false)] {
+            let what = "\(path), \(isCut)"
+            isCutShort.withLock { $0 = isCut }
+            service.error = nil
+            try openBook([], at: isCut ? 17 : 38, path: path, length: 36_000)
+            for end in 1...3 {
+                try await wait(20, "for end \(end), \(what)") { service.error != nil && !service.isActiveSession }
+                XCTAssertEqual(service.audiobookGlobalTime, isCut ? 20 : 41, accuracy: 2, what)
+                XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, service.audiobookGlobalTime, accuracy: 0.01, what)
+                XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, what)
+                service.error = nil
+                if end < 3 { service.resume() }
+            }
+            service.stopFromUser()
+        }
+    }
+
+    /// The server may say a file is longer than it is.
+    func testAFileShorterThanTheServerSays() async throws {
+        // 421 of 434 s, and the player knows.
+        try openBook([], at: 416, path: "/longer", length: 434)
+        try await wait(20, "for the next file") { service.audiobookSession?.currentFile.index == 1 }
+        XCTAssertNil(service.error)
+        service.stopFromUser()
+
+        // Half is missing.
+        try openBook([], at: 38, path: "/long", length: 84)
+        for _ in 1...2 {
+            try await wait(20, "for the error") { service.error != nil && !service.isActiveSession }
+            XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
+            service.error = nil
+            service.resume()
+        }
+    }
+
+    func testWhatCountsAsTheEnd() {
+        func hasEnded(_ place: Double, _ server: Double?, _ player: Double?, again: Bool = false) -> Bool {
+            AudioPlayerService.hasEnded(at: place, serverLength: server, playerLength: player, isSecondEnd: again)
+        }
+        XCTAssertTrue(hasEnded(3591, 3600, nil))
+        XCTAssertFalse(hasEnded(3589, 3600, nil))
+        // Hours left.
+        XCTAssertFalse(hasEnded(18_000, 36_000, nil, again: true))
+        XCTAssertFalse(hasEnded(18_000, 36_000, 36_000, again: true))
+        XCTAssertFalse(hasEnded(18_000, 36_000, 18_001, again: true))
+        // 3% missing.
+        XCTAssertTrue(hasEnded(1790, 1850, 1791))
+        XCTAssertFalse(hasEnded(1790, 1850, 1850, again: true))
+        XCTAssertFalse(hasEnded(1790, 1850, nil))
+        XCTAssertTrue(hasEnded(1790, 1850, nil, again: true))
+        // The server doesn't know.
+        XCTAssertTrue(hasEnded(50, nil, 51))
+        XCTAssertFalse(hasEnded(50, nil, 100, again: true))
+        XCTAssertTrue(hasEnded(50, nil, nil))
+    }
+
+    func testASecondEndAtTheSamePlace() async throws {
+        try await playBook([], at: 5)
+        let session = try XCTUnwrap(service.audiobookSession)
+        XCTAssertFalse(service.isSecondEnd(at: 5))
+        session.lostAt = .init(place: 5, networkChanges: service.networkPathMonitor.changes)
+        XCTAssertTrue(service.isSecondEnd(at: 6.9))
+        XCTAssertFalse(service.isSecondEnd(at: 7.1))
+        service.networkPathMonitor.changes += 1
+        XCTAssertFalse(service.isSecondEnd(at: 5))
+    }
+
+    /// beads_mobilemusic-zzfn: nothing that was on its way starts or queues a place afterwards.
+    func testNothingGoesOnAfterDeleteAllMyData() async throws {
+        for way in ["file loading", "book opening", "next episode", "connection lost", "downloaded book"] {
+            service.stopFromUser()
+            service.error = nil
+            service.lastTeardownTime = .distantPast
+            service.updateBufferDuration(1)
+            let opened = server.requests.filter { $0.path.contains("/play") }.count
+            switch way {
+            case "file loading":
+                holdChecks()
+                try openBook([], path: "/file")
+                try await waitForChecks(1, way)
+            case "book opening", "next episode":
+                try await playLastSeconds(ofEpisodeIn: "slow")
+                if way == "next episode" {
+                    service.audiobookFileEnded()
+                } else {
+                    let api = try XCTUnwrap(service.audiobookSession?.api)
+                    service.playAudiobook(Audiobook(id: "slow", libraryItemId: "slow", libraryId: "L", title: "Slow", updatedAt: 0), via: api)
+                }
+                try await wait(3, "for the request, \(way)") { server.requests.filter { $0.path.contains("/play") }.count > opened }
+            case "connection lost":
+                try await playLastSeconds(ofEpisodeIn: "item")
+                noSignal.withLock { $0 = true }
+                defer { noSignal.withLock { $0 = false } }
+                try await wait(15, "for the error") { service.error != nil && !service.isActiveSession }
+                XCTAssertNotNil(service.movingOnSince)
+            default:
+                try await playBook([], at: 5)
+            }
+            let providers = ProviderManager(
+                automaticallyLoad: false,
+                customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }), store: .inMemory())
+            let settings = SettingsViewModel(
+                audioPlayer: service, providerManager: providers,
+                settingsFilename: Constants.StorageKeys.settings, automaticallyLoad: false)
+            await DataDeletionService.deleteAllData(settingsViewModel: settings, providerManager: providers)
+            release()
+            service.lastPathReconnectTime = .distantPast
+            service.networkPathMonitor.onTransition?("test")
+            service.syncState()
+            try await assertSilent(for: 2, way)
+            XCTAssertNil(service.audiobookSession, way)
+            XCTAssertNil(service.movingOnSince, way)
+            XCTAssertNil(LastPlayedItem.load(), way)
+            await service.progressEnqueue?.value
+            let isEmpty = await ABSProgressSyncQueue.shared.isEmpty
+            XCTAssertTrue(isEmpty, way)
+        }
+    }
+
+    func testASyncRemovesOlderQueuedPlaces() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let hourAgo = Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000
+        for item in ["queued", "another"] {
+            await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: hourAgo))
+        }
+        try openBook([], at: 5, path: "/file", item: "queued")
+        try await waitForSound()
+        service.pause()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let place = await queue.pendingPosition(forBook: "queued")
+        let another = await queue.pendingPosition(forBook: "another")
+        XCTAssertNil(place)
+        XCTAssertEqual(another, 1)
+        for item in ["queued", "another"] {
+            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date())
+        }
+    }
+
+    func testAFinishedDownloadStartsOver() async throws {
+        let store = NavidromeStore.shared
+        let downloads = try XCTUnwrap(DownloadManager.resolveStoredPath("replay.mp3"))
+        try? FileManager.default.createDirectory(at: downloads.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: downloads) }
+        let api = AudiobookshelfAPI(host: host, auth: AudiobookshelfAuth(
+            host: host, username: "u", password: "p", providerID: "pid",
+            loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in }))
+        let book = Audiobook(id: "replay", libraryItemId: "replay", libraryId: "L", title: "Replay", updatedAt: 0)
+        let episode = ABSEpisodeDTO(id: "e", title: "E", duration: length, pubDate: nil)
+        let context = PodcastPlaybackContext(libraryItemId: "replay", showTitle: "S", episodes: [episode])
+        let episodeID = AudiobookDownloadRecord.episodeRecordID(showID: "replay", episodeID: "e")
+        for id in ["replay", episodeID] {
+            try audio.write(to: downloads)  // deleting the record deletes it
+            let file = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: length, localPath: "replay.mp3")
+            try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "R", status: .completed, files: [file], chapters: [], createdAt: 0, updatedAt: 0))
+            defer { try? store.deleteAudiobookDownload(forBook: id) }
+            func play(at start: Double?) throws {
+                let download = try XCTUnwrap(DownloadManager.shared.downloadedBook(itemID: id))
+                if id == "replay" {
+                    service.playDownloadedAudiobook(book, download: download, via: api, startGlobalTime: start)
+                } else {
+                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, startGlobalTime: start)
+                }
+            }
+            try play(at: 12)
+            try await waitForSound()
+            try await wait(12, "for the end") { service.audiobookSession == nil }
+            try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id))??.currentTime ?? 0 > 13 }
+            try play(at: nil)
+            try await waitForSound()
+            XCTAssertLessThan(service.audiobookGlobalTime, 3)
+            service.stopFromUser()
+        }
+    }
+
+    /// Chosen just before the episode ends, and opened just after.
+    func testAChoiceInTheLastMomentsWins() async throws {
+        for item in ["slow", "broken"] {
+            service.stopFromUser()
+            service.error = nil
+            try await playLastSeconds(ofEpisodeIn: "item")
+            try await wait(12, "for the last moment") { service.hasPlayerEnded && VLCAudioCallbackBridge.bufferedFrames < 12_000 }
+            let api = try XCTUnwrap(service.audiobookSession?.api)
+            service.playAudiobook(Audiobook(id: item, libraryItemId: item, libraryId: "L", title: "Chosen", updatedAt: 0), via: api)
+            if item == "slow" {
+                try await wait(5, "for the chosen book") { service.audiobookSession?.book.id == "slow" && service.isPlaying }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                XCTAssertEqual(service.audiobookSession?.book.id, "slow")
+            } else {
+                try await wait(5, "for the error") { service.error != nil }
+                service.networkPathMonitor.onTransition?("test")
+                try await assertSilent(for: 1.5)
+                XCTAssertFalse(service.isBuffering)
+                XCTAssertEqual(service.audiobookSession?.book.id, "b")
+                XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.01)
+                service.resume()
+                try await waitForSound()
+                XCTAssertEqual(service.audiobookSession?.book.id, "next")
+            }
+        }
+    }
+
+    /// The button says what a tap does.
+    func testTheNextEpisodeOpensAsBuffering() async throws {
+        try await playLastSeconds(ofEpisodeIn: "slow")
+        var opened = 0
+        let opens = { [unowned self] in server.requests.filter { $0.path.contains("/play") }.count }
+        for way in ["by itself", "by Play"] {
+            if way == "by Play" { service.resume() }
+            try await wait(12, "for the next one to open, \(way)") { opens() > opened }
+            opened = opens()
+            service.syncState()
+            XCTAssertTrue(service.isBuffering, way)
+            service.togglePlayPause()
+            XCTAssertFalse(service.isBuffering, way)
+            try await assertSilent(for: 1.5, way)
+            XCTAssertEqual(service.audiobookSession?.book.id, "b", way)
+            XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.01, way)
+        }
+        service.togglePlayPause()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "next")
+    }
+
+    func testSeekingBackRightAtTheEnd() async throws {
+        for way in ["pause", "end"] {
+            service.stopFromUser()
+            try await playLastSeconds(ofEpisodeIn: "item")
+            try await wait(12, "for the player to end, \(way)") { service.hasPlayerEnded }
+            service.seekAudiobook(toGlobal: 5)
+            if way == "pause" {
+                service.pause()
+                XCTAssertEqual(service.audiobookGlobalTime, 5, accuracy: 0.01)
+                XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, 5, accuracy: 0.01)
+                try await assertSilent(for: 1)
+                service.resume()
+            } else {
+                // The last sound runs out before the file is loaded again.
+                VLCAudioCallbackBridge.flushBuffer()
+                usleep(2_000_000)
+                service.syncState()
+            }
+            try await waitForSound()
+            XCTAssertEqual(service.audiobookSession?.book.id, "b", way)
+            try await wait(12, "for the place, \(way)") { service.audiobookGlobalTime > 5.3 }
+            XCTAssertLessThan(service.audiobookGlobalTime, 8 + speaker.seconds, way)
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 #if canImport(UIKit)
 import UIKit
@@ -96,6 +97,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     // MARK: - Private state
 
     private let store: NavidromeStore
+    private var isStoreRead = false
+    private var reread: AnyCancellable?
     private let downloadsDirectory: URL
 
     /// The background URLSession.  `self` is the delegate.
@@ -271,7 +274,22 @@ public final class DownloadManager: NSObject, ObservableObject {
 
         super.init()
 
-        // Hydrate the observable snapshots on init.
+        readStore()
+        // Started before the first unlock: read it when that is possible.
+        if !isStoreRead {
+            reread = NotificationCenter.storedDataMayBeReadable.sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, !self.isStoreRead else { return }
+                    self.readStore()
+                }
+            }
+        }
+    }
+
+    private func readStore() {
+        guard (try? store.writer) != nil else { return }
+        isStoreRead = true
+        // Hydrate the observable snapshots.
         refreshDownloads()
         refreshAudiobookDownloads()
 

@@ -72,6 +72,66 @@ final class KeychainSaveTests: XCTestCase {
         XCTAssertEqual(synchronizable, kSecAttrSynchronizableAny as String)
     }
 
+    /// Only "not found" means there is nothing to migrate (beads_mobilemusic-zzfn).
+    @MainActor
+    func testTheMigrationIsOnlyDoneWhenTheItemsCouldBeRead() throws {
+        let suite = "KeychainSaveTests.migration"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.removePersistentDomain(forName: suite)
+        let diagnostics = MigrationDiagnostics(defaults: defaults)
+        for status in [errSecInteractionNotAllowed, errSecNotAvailable] {
+            KeychainSyncMigrator.migrate(diagnostics: diagnostics, keychain: .init(copyMatching: { _, _ in status }))
+            XCTAssertFalse(diagnostics.migrationCompleted)
+        }
+        KeychainSyncMigrator.migrate(diagnostics: diagnostics, keychain: .init(copyMatching: { _, _ in errSecItemNotFound }))
+        XCTAssertTrue(diagnostics.migrationCompleted)
+    }
+
+    /// Another device synced its accounts already: they stay, and this device's are added.
+    @MainActor
+    func testTheMigrationKeepsSyncedAccounts() throws {
+        let suite = "KeychainSaveTests.merge"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for canUpdate in [false, true] {
+            defaults.removePersistentDomain(forName: suite)
+            let diagnostics = MigrationDiagnostics(defaults: defaults)
+            var items: [Bool: Data] = [
+                false: Data(#"[{"id":"A","name":"old"},{"id":"B"}]"#.utf8), true: Data(#"[{"id":"A","name":"new"},{"id":"C"}]"#.utf8)
+            ]
+            func isSynced(_ query: CFDictionary) -> Bool {
+                (query as? [String: Any])?[kSecAttrSynchronizable as String] as? Bool ?? false
+            }
+            KeychainSyncMigrator.migrate(diagnostics: diagnostics, keychain: .init(
+                copyMatching: { query, result in
+                    guard let data = items[isSynced(query)] else { return errSecItemNotFound }
+                    result?.pointee = data as CFData
+                    return errSecSuccess
+                },
+                update: { query, changes in
+                    guard let data = (changes as? [String: Any])?[kSecValueData as String] as? Data else {
+                        return errSecDuplicateItem // the local item can't become a second synced one
+                    }
+                    guard canUpdate else { return errSecInteractionNotAllowed }
+                    items[isSynced(query)] = data
+                    return errSecSuccess
+                },
+                add: { _, _ in errSecDuplicateItem },
+                delete: { query in
+                    items[isSynced(query)] = nil
+                    return errSecSuccess
+                }
+            ))
+            let synced = try XCTUnwrap(items[true])
+            let accounts = try XCTUnwrap(JSONSerialization.jsonObject(with: synced) as? [[String: String]])
+            XCTAssertEqual(accounts.map { $0["id"] }, canUpdate ? ["A", "C", "B"] : ["A", "C"])
+            XCTAssertEqual(accounts.first?["name"], "new")
+            XCTAssertEqual(items[false] == nil, canUpdate)
+            XCTAssertEqual(diagnostics.migrationCompleted, canUpdate)
+        }
+    }
+
     func testAFailedAddIsReported() {
         addStatus = errSecNotAvailable
         XCTAssertThrowsError(try save("new"))

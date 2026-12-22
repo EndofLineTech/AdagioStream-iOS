@@ -59,6 +59,7 @@ final class NetworkPathMonitorTests: XCTestCase {
         send(.satisfied, .wifi)
         send(.unsatisfied, nil)
         XCTAssertEqual(transitions, [])
+        XCTAssertEqual(monitor.changes, 1)
         XCTAssertEqual(monitor.summary, "unsatisfied via none")
     }
 
@@ -66,6 +67,7 @@ final class NetworkPathMonitorTests: XCTestCase {
         send(.satisfied, .wifi)
         send(.satisfied, .wifi)
         XCTAssertEqual(transitions, [])
+        XCTAssertEqual(monitor.changes, 0)
     }
 
     func testInterfaceAppearingFromNoneIsNotATransition() {

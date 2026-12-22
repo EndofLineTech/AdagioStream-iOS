@@ -399,7 +399,7 @@ extension AudioPlayerService {
 
     /// LIVE pill / CarPlay button: drop the buffer and join the broadcast.
     public func skipToLive() {
-        guard isTimeShifted, let channel = currentChannel else { return }
+        guard isTimeShifted, let channel = currentChannel, !isPlayRefusedDuringCall else { return }
         log.log("skipToLive", category: .player)
         playLiveAfterTimeShift(channel, userInitiated: true)
         announce("Live")

@@ -1,6 +1,7 @@
 #if os(iOS)
 import Accelerate
 import AVFoundation
+import os
 import XCTest
 @testable import AdagioStream
 
@@ -346,6 +347,40 @@ final class LosslessPauseTests: XCTestCase {
         XCTAssertEqual(service.radioDelay, 5, accuracy: 0.5)
         XCTAssertEqual(Double(heard.count) / 48_000 - (after + 1 - 100), 14, accuracy: 0.7, "all of the first part was heard")
         XCTAssertEqual(server.requests.count, 2)
+    }
+
+    /// Without the buffer, libVLC opens the station itself.
+    func testADirectStationThatCannotOpenAtFirst() async throws {
+        let audio = try media("live-radio-fixture.mp3")
+        for status in ["403 Forbidden", "503 Busy"] {
+            server?.stop()
+            let wasProbed = OSAllocatedUnfairLock(initialState: false)
+            server = LocalStreamServer { connection in
+                if connection.request.method == "HEAD" { wasProbed.withLock { $0 = true } }
+                guard status.hasPrefix("503"), connection.request.method == "GET", wasProbed.withLock({ $0 }) else {
+                    return _ = connection.head(status)
+                }
+                connection.head("200 OK", ["Content-Type: audio/mpeg"])
+                connection.stream(audio, bytesPerSecond: 8000, burst: 3)
+            }
+            service.directStations = [server.url("/x")]
+            service.error = nil
+            speaker.clear()
+            service.play(channel: Channel(id: status, name: "E", streamURL: server.url("/x")))
+            let start = Date()
+            while service.error == nil, speaker.seconds < 0.3, Date().timeIntervalSince(start) < 20 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if status.hasPrefix("403") {
+                XCTAssertEqual(service.error, "Authentication failed — check your provider credentials.")
+                XCTAssertFalse(service.isBuffering)
+            } else {
+                XCTAssertNil(service.error)
+                XCTAssertGreaterThan(speaker.seconds, 0.2)
+            }
+            service.stopFromUser()
+            service.releaseReconnectGuard()
+        }
     }
 
     /// The buffered path must fail with the same words as the old one.

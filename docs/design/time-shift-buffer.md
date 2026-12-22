@@ -195,6 +195,9 @@ Notes:
 | E17 | **Storage full** (less than 64 MB free) when pausing | No buffer. Pause behaves like plain `Paused`. Log it, no user alert. |
 | E18 | **Rapid pause/play** (< 1 s) | Resume in place. A sub-minimum buffer is treated as live with zero delay, so no LIVE pill flashes. |
 | E19 | **SXM / metadata** while behind | Track metadata shown is "now airing", not "now hearing". Acceptable for v1, see Q3. |
+| E20 | **Call or Siri before the station has been heard** (waiting to connect, connecting, retrying) | Nothing starts during the call. Afterwards it plays live. |
+| E21 | **Play or LIVE during a call**, when the system won't give the app the audio | Refused: nothing changes, the saved audio is kept, and playback still resumes after the call. |
+| E22 | **Reconnecting live fails with an error, then the network returns** (E4/E5) | The retry still shows `Back to live`. The listener's own Play doesn't. |
 
 ## 7. UI copy
 

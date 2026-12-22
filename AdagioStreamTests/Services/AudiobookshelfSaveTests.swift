@@ -124,6 +124,99 @@ final class AudiobookshelfSaveTests: XCTestCase {
         }
     }
 
+    /// beads_mobilemusic-yf64: each screen has its own `AudiobookshelfAuth`, so a refresh can
+    /// end after another one deleted the account.
+    func testARefreshThatEndsAfterTheDeleteStoresNothing() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let refreshing = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let (refresh, finish) = await startRefresh(refreshing)
+        let wasDeleted = await manager.deleteProvider(provider)
+        XCTAssertTrue(wasDeleted)
+        finish()
+        try await refresh.value
+        XCTAssertNil(store.tokens)
+
+        // The same account can be added again.
+        answer(librariesStatus: 200)
+        let wasSaved = await manager.addProvider(account("old", password: "p"))
+        XCTAssertTrue(wasSaved)
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    /// Delete All My Data knows no account IDs, so it covers every sign-in in use.
+    func testARefreshThatEndsAfterDeleteAllStoresNothing() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let auth = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let (refresh, finish) = await startRefresh(auth)
+        AudiobookshelfAuth.deleteAllTokens { self.store.tokens = nil }
+        finish()
+        try await refresh.value
+        XCTAssertNil(store.tokens)
+    }
+
+    /// The player still has the sign-in from before: it may neither replace nor clear the new one.
+    func testAnOlderSignInLeavesTheNewTokensAlone() async throws {
+        let provider = account("old")
+        for status in [200, 401] {
+            let manager = makeManager(stored: provider)
+            let older = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+            let (refresh, finish) = await startRefresh(older, status: status)
+            let signIn = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+            let pair = Tokens(accessToken: "signed-in", refreshToken: "signed-in-refresh")
+            await signIn.startUnsaved(with: pair)
+            try await signIn.storeTokens()
+            finish()
+            _ = await refresh.result
+            XCTAssertEqual(store.tokens, pair, "answer \(status)")
+
+            // The new sign-in itself goes on.
+            answerRefresh()
+            try await signIn.refresh()
+            XCTAssertEqual(store.tokens, new)
+        }
+    }
+
+    /// The account was not saved after all: the older sign-in is the current one again.
+    func testAnUndoneSignInLetsTheOlderOneGoOn() async throws {
+        let provider = account("old")
+        let manager = makeManager(stored: provider)
+        let older = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        let signIn = try XCTUnwrap(manager.audiobookshelfAuthMaker?(provider))
+        await signIn.startUnsaved(with: Tokens(accessToken: "x", refreshToken: "y"))
+        try await signIn.storeTokens()
+        await signIn.undoStoreTokens()
+        XCTAssertEqual(store.tokens, old)
+        answerRefresh()
+        try await older.refresh()
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    private func answerRefresh(status: Int = 200) {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in
+            .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}", statusCode: status)
+        }
+    }
+
+    /// A refresh that has sent its request and gets the answer after `finish`.
+    private func startRefresh(
+        _ auth: AudiobookshelfAuth, status: Int = 200
+    ) async -> (refresh: Task<Void, Error>, finish: () -> Void) {
+        let started = expectation(description: "refresh started")
+        let answer = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { _ in
+            started.fulfill()
+            _ = answer.wait(timeout: .now() + 5)
+            return .init(json: "{\"user\":{\"accessToken\":\"new-access\"},\"refreshToken\":\"new-refresh\"}", statusCode: status)
+        }
+        let refresh = Task { try await auth.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        return (refresh, { _ = answer.signal() })
+    }
+
     /// Renaming an SSO account has no new sign-in: it is checked with the stored tokens,
     /// and a refreshed pair is kept even if the check then fails (the old pair is used up).
     func testSavingAnSSOAccountWithoutSigningInUsesTheStoredTokens() async {

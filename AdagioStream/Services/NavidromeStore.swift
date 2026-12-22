@@ -29,35 +29,48 @@ public final class NavidromeStore {
     // MARK: - Shared production instance
 
     /// Production singleton backed by a `DatabasePool` at the standard path.
-    /// Lazily initialised; throws are surfaced as `fatalError` because a
-    /// missing Application Support directory is an unrecoverable state.
-    public static let shared: NavidromeStore = {
-        do {
-            return try NavidromeStore()
-        } catch {
-            fatalError("NavidromeStore: failed to open production database — \(error)")
-        }
-    }()
+    public static let shared = NavidromeStore(open: {
+        try openPool(at: StorageLocation.applicationSupport
+            .appendingPathComponent(Constants.appName, isDirectory: true)
+            .appendingPathComponent(Constants.StorageKeys.navidromeCache))
+    })
 
     // MARK: - Public writer
 
     /// The underlying GRDB writer.  Expose this so record types added in
     /// a6f.9 can perform reads and writes without the store growing a large
     /// query API surface prematurely.
-    public let writer: any DatabaseWriter
+    ///
+    /// Opened at the first use. Throws while that fails, which it does before the first unlock
+    /// (CarPlay can start the app then); the next use tries again. The file is never replaced.
+    public var writer: any DatabaseWriter {
+        get throws {
+            try lock.withLock {
+                if let opened { return opened }
+                let writer = try open()
+                try Self.migrator.migrate(writer)
+                opened = writer
+                return writer
+            }
+        }
+    }
+
+    private let open: () throws -> any DatabaseWriter
+    private let lock = NSLock()
+    private var opened: (any DatabaseWriter)?
 
     // MARK: - Initialisers
 
-    /// Opens (or creates) the production SQLite database at
-    /// `<Application Support>/Adagio Stream/navidrome.sqlite`, applies all
-    /// pending migrations, and hardens file-protection attributes on the
-    /// database file and its WAL sidecars.
-    public convenience init() throws {
-        let appSupport = StorageLocation.applicationSupport
-        let dbDir = appSupport.appendingPathComponent(Constants.appName, isDirectory: true)
-        try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
+    init(open: @escaping () throws -> any DatabaseWriter) {
+        self.open = open
+    }
 
-        let dbURL = dbDir.appendingPathComponent(Constants.StorageKeys.navidromeCache)
+    /// Opens (or creates) the SQLite database at `dbURL` and hardens file-protection
+    /// attributes on the database file and its WAL sidecars.
+    static func openPool(at dbURL: URL) throws -> DatabasePool {
+        try FileManager.default.createDirectory(
+            at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
 
         var config = Configuration()
         config.prepareDatabase { db in
@@ -71,15 +84,14 @@ public final class NavidromeStore {
         // Apply file-protection after the pool is open so the main file, WAL
         // journal, and shared-memory file all exist on disk.
         NavidromeStore.applyFileProtection(to: dbURL)
-
-        try self.init(writer: pool)
+        return pool
     }
 
     /// Injectable initialiser — pass any `DatabaseWriter` (a `DatabaseQueue`
     /// for in-memory tests, a `DatabasePool` for production).
-    public init(writer: any DatabaseWriter) throws {
-        self.writer = writer
-        try Self.migrator.migrate(writer)
+    public convenience init(writer: any DatabaseWriter) throws {
+        self.init(open: { writer })
+        _ = try self.writer
     }
 
     // MARK: - File-protection helpers

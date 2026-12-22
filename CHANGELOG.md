@@ -70,10 +70,39 @@ large jumps that delay ASC processing.
 ### Fixed
 
 - The startup channel no longer replaces a song or audiobook that is already loaded,
-  playing or paused, when the app opens or CarPlay connects.
+  playing, paused or interrupted by a call, when the app opens or CarPlay connects.
 - An audiobook or podcast keeps its place when it is paused, stopped, interrupted or
   sent to the background while it is still opening or jumping to another spot.
 - Moving to another spot in a paused song is kept when you press play.
+- Songs, audiobooks and podcasts are heard to the very end. The last second or two
+  used to be cut off.
+- If the next episode, or the next file of a book, can't be opened for lack of signal,
+  it opens when the network is back within 5 minutes, or when you press Play once.
+- Losing the connection in the middle of an episode or book no longer marks it finished
+  or skips the rest. It goes on from the same place.
+- Pausing in the last second of a book file or episode and pressing Play goes on with
+  what comes next. After the last one, Play closes the player.
+- Progress saved offline no longer sets an audiobook or episode back on the server after
+  you have listened further online.
+- An audiobook that has been open for long no longer signs you out of Audiobookshelf.
+- Losing the network, or a server that is busy, no longer signs you out of Audiobookshelf.
+- Moving to another spot in an audiobook or episode that has been open for long no longer
+  stops it.
+- Going on to the next episode no longer skips one that has minutes left.
+- Playing an audiobook or episode again after a long pause no longer fails with an error.
+- A finished download starts from the beginning when you play it again.
+- What you choose in the last moments of an episode is no longer replaced by the next
+  episode.
+- A station that was still connecting when a call came in no longer starts during the
+  call. It plays live afterwards.
+- Pressing Play or LIVE during a call no longer throws away the saved audio.
+- An audiobook or episode that takes long to open no longer replaces a station or song
+  started in the meantime.
+- "This stream couldn't be played" no longer shows for a station or song that has only
+  just started to load.
+- The stream quality is shown in real kbps. It was 8 times too low.
+- The lock screen and CarPlay show the program title as soon as its guide arrives.
+- The buffer setting changes when you let go of the slider.
 - Removed redundant `NSAllowsArbitraryLoadsForMedia` from Info.plist;
   the key is not needed alongside the per-domain ATS exceptions already
   in place (ATS hygiene).

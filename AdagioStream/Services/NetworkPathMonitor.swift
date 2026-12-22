@@ -23,6 +23,9 @@ final class NetworkPathMonitor {
     /// Fired on the main actor with a human-readable reason.
     var onTransition: ((String) -> Void)?
 
+    /// How often the network went, came back or changed its interface.
+    var changes = 0
+
     private let source: Source?
     private var monitor: NWPathMonitor?
     private let queue = DispatchQueue(label: "com.adagiostream.pathmonitor")
@@ -83,6 +86,7 @@ final class NetworkPathMonitor {
             && primary != nil
             && primary != previousPrimary
 
+        if path.status != previousStatus || primary != previousPrimary { changes += 1 }
         lastStatus = path.status
         lastPrimary = primary
 

@@ -72,6 +72,7 @@ final class LocalStreamServer: @unchecked Sendable {
     private var _maxOpen = 0
 
     var requests: [Request] { lock.withLock { _requests } }
+    func forgetRequests() { lock.withLock { _requests = [] } }
     /// Most connections the client ever had open at once.
     var maxOpen: Int { lock.withLock { _maxOpen } }
 
@@ -127,14 +128,13 @@ final class LocalStreamServer: @unchecked Sendable {
             let headers = Dictionary(lines.dropFirst().compactMap { line -> (String, String)? in
                 line.firstIndex(of: ":").map { (line[..<$0].lowercased(), line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces)) }
             }, uniquingKeysWith: { $1 })
-            // Closing with any of the body unread would reset the connection,
-            // and the client might never see the reply.
-            let received = head.range(of: Data("\r\n\r\n".utf8)).map { head.distance(from: $0.upperBound, to: head.endIndex) } ?? 0
-            var unread = (headers["content-length"].flatMap { Int($0) } ?? 0) - received
-            while unread > 0 {
-                let count = recv(client, &buffer, buffer.count, 0)
+            // A body left unread would reset the connection on close.
+            let headLength = head.range(of: Data("\r\n\r\n".utf8))!.upperBound
+            var bodyLeft = (headers["content-length"].flatMap(Int.init) ?? 0) - (head.count - headLength)
+            while bodyLeft > 0 {
+                let count = recv(client, &buffer, min(bodyLeft, buffer.count), 0)
                 guard count > 0 else { return }
-                unread -= count
+                bodyLeft -= count
             }
             let request = Request(path: first[1], method: first[0], headers: headers, date: Date())
             let connection = Connection(fd: client, request: request)

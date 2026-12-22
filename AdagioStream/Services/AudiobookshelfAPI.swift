@@ -242,6 +242,12 @@ public struct AudiobookshelfAPI {
         try? await get("/api/me/progress/\(libraryItemId)/\(episodeId)")
     }
 
+    /// Refreshes the access token if the server no longer takes it. What it
+    /// answers otherwise doesn't matter.
+    func checkToken(for key: ABSEpisodeProgressKey) async {
+        let _: ABSMediaProgressDTO? = try? await get(key.progressPath)
+    }
+
     /// `GET /api/me` — the batched alternative to per-episode `episodeProgress`
     /// GETs (E3 / 5aj.1). Returns every one of this user's progress records
     /// (books AND podcast episodes) in one request; each carries
