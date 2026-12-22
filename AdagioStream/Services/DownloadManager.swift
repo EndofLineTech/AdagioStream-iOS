@@ -632,7 +632,8 @@ public final class DownloadManager: NSObject, ObservableObject {
             chapters: chapters,
             error: nil,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            accountID: api.auth.providerID  // the owner: only its auto-delete removes this copy (oi1h)
         )
         try? store.upsert(audiobookDownload: record)
         refreshAudiobookDownloads()
@@ -685,6 +686,17 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Deletes a downloaded book: cancels any in-flight file tasks, removes the
     /// on-disk directory + manifest row.
     public func deleteBookDownload(itemID: String) {
+        cancelBookTasks(itemID: itemID)
+        // Remove the whole book directory (covers files not yet in the manifest).
+        if let bookDir = Self.bookDirectoryURL(bookID: itemID) {
+            try? FileManager.default.removeItem(at: bookDir)
+        }
+        try? store.deleteAudiobookDownload(forBook: itemID)
+        forgetBookRetryState(bookID: itemID)
+        refreshAudiobookDownloads()
+    }
+
+    private func cancelBookTasks(itemID: String) {
         backgroundSession.getAllTasks { tasks in
             for task in tasks {
                 if let desc = task.taskDescription,
@@ -693,13 +705,6 @@ public final class DownloadManager: NSObject, ObservableObject {
                 }
             }
         }
-        // Remove the whole book directory (covers files not yet in the manifest).
-        if let bookDir = Self.bookDirectoryURL(bookID: itemID) {
-            try? FileManager.default.removeItem(at: bookDir)
-        }
-        try? store.deleteAudiobookDownload(forBook: itemID)
-        forgetBookRetryState(bookID: itemID)
-        refreshAudiobookDownloads()
     }
 
     /// The offline `AudiobookTimeline` for a fully-downloaded book, or `nil` if
@@ -764,6 +769,23 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Deletes one episode's download (file + record).
     public func deleteEpisodeDownload(showID: String, episodeID: String) {
         deleteBookDownload(itemID: AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID))
+    }
+
+    /// Auto-delete after played (6b5.4): deletes the episode's download only
+    /// when `accountID`, the account that just finished it, owns it
+    /// (beads_mobilemusic-oi1h). Accounts can share an episode id and the row is
+    /// the one copy on the device; a row with no owner is kept. The owner is
+    /// checked before cancelling a download in progress (another owner's keeps
+    /// going) and again in the write that deletes the row.
+    func deletePlayedEpisode(showID: String, episodeID: String, accountID: String) {
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID)
+        guard (try? store.audiobookDownload(forBook: id))?.accountID == accountID else { return }
+        cancelBookTasks(itemID: id)
+        guard let record = try? store.deleteAudiobookDownload(forBook: id, ownedBy: accountID) else { return }
+        for path in record.files.compactMap(\.localPath) { Self.removeStoredFile(atPath: path) }
+        if let dir = Self.bookDirectoryURL(bookID: id) { try? FileManager.default.removeItem(at: dir) }
+        forgetBookRetryState(bookID: id)
+        refreshAudiobookDownloads()
     }
 
     /// Records that one book file finished downloading: stamps its `localPath`
