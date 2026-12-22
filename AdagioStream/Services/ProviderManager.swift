@@ -271,7 +271,7 @@ public final class ProviderManager: ObservableObject {
         idRecord = ChannelIDRecord()
         savedIDRecord = idRecord
         isIDRecordNew = false
-        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.madeKey)
         unreadable = [:]
         refusedChange = nil
     }
@@ -992,7 +992,7 @@ public final class ProviderManager: ObservableObject {
     func channelID(savedAs id: String) -> String {
         if channelIndex.contains(id) { return channelIndex.shownID(id) }
         guard idRecord.olderIDs.contains(id) else { return id }
-        return channelIndex.otherAccountsIDs(for: id).first.map(channelIndex.shownID) ?? id
+        return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID).map(channelIndex.shownID) ?? id
     }
 
     func channel(savedAs id: String) -> Channel? {
@@ -1003,7 +1003,7 @@ public final class ProviderManager: ObservableObject {
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs id: String, account name: String?) -> Channel? {
         guard idRecord.olderIDs.contains(id) else { return channel(savedAs: id) }
-        return visibleChannels.first { $0.sourceID == id && $0.providerName == name }
+        return visibleChannels.first { $0.sourceID == id && $0.providerName == name && idRecord.mayShowOlderID($0.id) }
     }
 
     /// Call before saving the ID of a channel the user picked, and don't save it when this
@@ -1018,18 +1018,18 @@ public final class ProviderManager: ObservableObject {
         let file = Constants.StorageKeys.channelIDs
         guard !loaded.contains(file) else { return }
         let stored: ChannelIDRecord? = await read(file)
-        let owner = ChannelIDRecord.defaults.string(forKey: ChannelIDRecord.ownerKey)
+        let wasMade = ChannelIDRecord.defaults.bool(forKey: ChannelIDRecord.madeKey)
         guard !Task.isCancelled, unreadable[file] != .locked else {
-            idRecord = ChannelIDRecord(replacingFor: nil) // for this load only: nothing saved matches
+            idRecord = ChannelIDRecord(replacing: ()) // for this load only: nothing saved matches
             return
         }
         if let stored {
             idRecord = stored
             savedIDRecord = stored
-        } else if unreadable[file] == .undecodable || owner != nil {
+        } else if unreadable[file] == .undecodable || wasMade {
             // Damaged (saving keeps a copy), or lost with a restored backup or on a new phone.
             DebugLogger.shared.log("The channel ID record is damaged or missing: a new one is made", category: .providers)
-            idRecord = ChannelIDRecord(replacingFor: providers.first { $0.id.uuidString == owner })
+            idRecord = ChannelIDRecord(replacing: ())
         } else {
             if !isIDRecordNew { idRecord = ChannelIDRecord() }
             isIDRecordNew = true
@@ -1048,7 +1048,7 @@ public final class ProviderManager: ObservableObject {
         ids.formUnion([settings?.startupStreamID, settings?.carPlayReconnectSpecificChannel?.channelID].compactMap { $0 })
         if case .channel(let id, _) = LastPlayedItem.load() { ids.insert(id) }
         if let id = UserDefaults.standard.string(forKey: "lastPlayedChannelID") { ids.insert(id) }
-        idRecord.noteOlderIDs(ids, hasAccounts: providers.contains { $0.type.hasChannels })
+        idRecord.noteOlderIDs(ids, accounts: providers)
         isIDRecordNew = false
         loaded.insert(Constants.StorageKeys.channelIDs)
     }
@@ -1068,7 +1068,7 @@ public final class ProviderManager: ObservableObject {
                 return false
             }
         }
-        ChannelIDRecord.defaults.set(idRecord.owner(in: providers)?.id.uuidString ?? "", forKey: ChannelIDRecord.ownerKey)
+        ChannelIDRecord.defaults.set(true, forKey: ChannelIDRecord.madeKey)
         return true
     }
 

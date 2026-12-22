@@ -297,8 +297,8 @@ final class ChannelIDsTests: XCTestCase {
     }
 
     /// Point 3 of the review. A damaged record is kept as a copy, as other damaged files are
-    /// since PR #53. Its scopes can't be known, so no account gets the IDs without one,
-    /// except the one remembered by its account ID: nothing moves, some favourites hide.
+    /// since PR #53. Its scopes can't be known, so no account gets the IDs without one:
+    /// nothing moves, saved channels hide.
     func testADamagedRecordIsKeptAndMovesNothing() async throws {
         servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
         let (manager, _) = try await starFive(of: first, [first, second])
@@ -308,10 +308,10 @@ final class ChannelIDsTests: XCTestCase {
         let folder = await persistence.baseDirectoryURL()
         let garbage = Data("not json".utf8)
 
-        // With the first account still there, its favourites stay; the other one's hide.
         try garbage.write(to: folder.appendingPathComponent(recordFile))
         let both = await load([first, second])
-        XCTAssertEqual(both.favoriteChannels.map(\.name), ["one 5"])
+        XCTAssertTrue(both.favoriteChannels.isEmpty)
+        XCTAssertFalse(both.channels.contains { $0.id == "5" })
         XCTAssertFalse(both.channels.contains { $0.name == "two 5" && $0.id == fiveOfSecond.id })
         let copies = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".unreadable") }
         XCTAssertEqual(copies.count, 1)
@@ -343,11 +343,12 @@ final class ChannelIDsTests: XCTestCase {
         let folder = await persistence.baseDirectoryURL()
         let saved = await favorites()
 
-        // Both accounts come back: the first one's favourites show, nothing moves.
+        // Both accounts come back: which login had the IDs without a scope isn't known, so
+        // none gets them; the favourites hide.
         try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
         let restored = await load([first, second])
-        assertFive(is: "one 5", restored, model)
-        XCTAssertNotNil(restored.channels.last.flatMap { Channel.scope(ofSaved: $0.id) })
+        assertFive(is: nil, restored, model)
+        XCTAssertNil(restored.channels.first { Channel.scope(ofSaved: $0.id) == nil })
 
         // The first account was deleted before the backup: its favourites stay hidden.
         await delete(first, from: manager)
@@ -356,6 +357,75 @@ final class ChannelIDsTests: XCTestCase {
         XCTAssertNil(withoutFirst.channels.first { $0.id == "5" })
         assertFive(is: nil, withoutFirst, model)
         await assertFavorites(saved)
+    }
+
+    /// F1 of the second review: after a restore, the account that had the IDs without a scope
+    /// may come back with another login (edited on another device). It must not get them.
+    func testAfterARestoreAnEditedAccountDoesNotTakeTheOldIDs() async throws {
+        servers = [first.id: channels("one", 1, 5)]
+        let (_, model) = try await starFive(of: first, [first])
+        let folder = await persistence.baseDirectoryURL()
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(recordFile))
+        var edited = first
+        edited.type = Self.xtream("three")
+        servers[first.id] = channels("three", 1, 5)
+        let restored = await load([edited])
+        XCTAssertEqual(restored.channels.map(\.name), ["three 1", "three 5"])
+        XCTAssertFalse(restored.channels.contains { $0.id == "5" })
+        assertFive(is: nil, restored, model)
+    }
+
+    /// F2 of the second review: a favourite saved before the update never opens the channel of
+    /// a login that wasn't there then, also after the old account is deleted.
+    func testAnOlderFavouriteNeverOpensANewProvidersChannel() async throws {
+        try await persistence.save(["5"], to: Keys.favorites)
+        try await persistence.save(settings(startup: "5", station: "5", "First"), to: settingsFile)
+        servers = [first.id: channels("one", 1, 5)]
+        let manager = await load([first])
+        let model = settingsModel(manager)
+        await model.loadSettings()
+        assertFive(is: "one 5", manager, model)
+
+        await delete(first, from: manager)
+        let other = Provider(name: "First", type: second.type)
+        servers[other.id] = channels("two", 1, 5)
+        let added = await manager.addProvider(other, enableAllGroups: true)
+        XCTAssertTrue(added)
+        XCTAssertEqual(manager.channels.map(\.name), ["two 1", "two 5"])
+        assertFive(is: nil, manager, model)
+        let restarted = await load(manager.providers)
+        XCTAssertTrue(restarted.favoriteChannels.isEmpty)
+
+        await addAgain(first, to: manager)
+        assertFive(is: "one 5", manager, model)
+        await assertFavorites(["5"])
+    }
+
+    /// F3 of the second review, as on Android: an account whose server or user name is edited
+    /// keeps its favourites, startup channel and CarPlay station.
+    func testEditingAnAccountsLoginKeepsItsSavedChannels() async throws {
+        for account in [first, second] {
+            await clear()
+            servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
+            let (manager, model) = try await starFive(of: account, [first, second])
+            let saved = await favorites()
+            var edited = account
+            edited.type = Self.xtream("three")
+            servers[account.id] = channels("three", 1, 5)
+            let updated = await manager.updateProvider(edited)
+            XCTAssertTrue(updated)
+            assertFive(is: "three 5", manager, model)
+            let restarted = await load(manager.providers)
+            assertFive(is: "three 5", restarted, model)
+            await assertFavorites(saved)
+
+            // The old login added again is another account now: it doesn't take them back.
+            let old = Provider(name: "Old", type: account.type)
+            servers[old.id] = channels("old", 1, 5)
+            let added = await restarted.addProvider(old, enableAllGroups: true)
+            XCTAssertTrue(added)
+            assertFive(is: "three 5", restarted, model)
+        }
     }
 
     /// Point 4 of the review: an account the record doesn't know gets no IDs at all.
@@ -397,11 +467,11 @@ final class ChannelIDsTests: XCTestCase {
         #if os(iOS)
         servers = [first.id: channels("one", 1)]
         let manager = await load([first])
-        XCTAssertNotNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
+        XCTAssertNotNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.madeKey))
         await DataDeletionService.deleteAllData(settingsViewModel: settingsModel(manager), providerManager: manager)
         let exists = await persistence.fileExists(recordFile)
         XCTAssertFalse(exists)
-        XCTAssertNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.ownerKey))
+        XCTAssertNil(ChannelIDRecord.defaults.object(forKey: ChannelIDRecord.madeKey))
         #endif
     }
 
@@ -653,15 +723,18 @@ final class ChannelIDsTests: XCTestCase {
 
     // MARK: - The reviewer's fuzz property
 
-    /// Random adds, deletes, edits, stars and restarts: two accounts with different logins
-    /// never share a scope, and a starred channel never shows another login's channel.
+    /// Random adds, deletes, edits, stars and restarts. Two accounts with different logins
+    /// never share a scope. A star stays with its account through edits of its server or user
+    /// name (unless another account still has the old login, or the new one had a scope), shows
+    /// no other login's channel, and shows while an account with its login is there.
     func testTwoLoginsNeverShareIDsAndAStarNeverMoves() async throws {
         var random = SplitMix(seed: 55)
         for run in 0..<40 {
             await clear()
             servers = [:]
             var manager = await load([])
-            var starredOn: [String: String] = [:] // saved ID → login it was starred on
+            var model = ScopeModel()
+            var starScope: [String: Int] = [:] // saved ID → scope in `model`
             var steps: [String] = []
             for _ in 0..<9 {
                 let login = ["a", "b", "c"][random.next(3)]
@@ -687,12 +760,13 @@ final class ChannelIDsTests: XCTestCase {
                     guard !unstarred.isEmpty else { continue }
                     let channel = unstarred[random.next(unstarred.count)]
                     await manager.toggleFavorite(channel)
-                    if await favorites().contains(channel.id) { starredOn[channel.id] = Self.login(channel) }
+                    if await favorites().contains(channel.id) { starScope[channel.id] = model.scopes[Self.login(channel)] }
                     steps.append("star \(channel.name)")
                 default:
                     manager = await load(manager.providers)
                     steps.append("restart")
                 }
+                model.update(manager.providers.map { ($0.id, Self.login($0)) })
                 let context = "run \(run): \(steps)"
                 var loginOfScope: [String: String] = [:]
                 for channel in manager.channels {
@@ -700,13 +774,35 @@ final class ChannelIDsTests: XCTestCase {
                     let known = loginOfScope.updateValue(Self.login(channel), forKey: scope)
                     XCTAssertTrue(known == nil || known == Self.login(channel), context)
                 }
-                for (id, login) in starredOn {
-                    if let shown = manager.channel(savedAs: id) { XCTAssertEqual(Self.login(shown), login, "\(context) \(id)") }
+                let present = Set(manager.providers.map(Self.login))
+                for (id, scope) in starScope {
+                    let holder = model.scopes.first { $0.value == scope }?.key
+                    let shown = manager.channel(savedAs: id)
+                    if let shown { XCTAssertEqual(Self.login(shown), holder, "\(context) \(id)") }
+                    if let holder, present.contains(holder) { XCTAssertNotNil(shown, "\(context) \(id) on \(holder)") }
                 }
                 for shown in manager.favoriteChannels {
-                    let isStarred = starredOn.contains { $0.value == Self.login(shown) && manager.channel(savedAs: $0.key)?.id == shown.id }
+                    let isStarred = starScope.keys.contains { manager.channel(savedAs: $0)?.id == shown.id }
                     XCTAssertTrue(isStarred, context)
                 }
+            }
+        }
+    }
+
+    /// What the rules say about scopes, written out apart from the app's code.
+    private struct ScopeModel {
+        var scopes: [String: Int] = [:] // login → scope
+        var accounts: [UUID: String] = [:] // account → its login at the last load
+        mutating func update(_ current: [(id: UUID, login: String)]) {
+            for (id, login) in current {
+                if let old = accounts[id], old != login, scopes[login] == nil, let scope = scopes[old],
+                   !current.contains(where: { $0.id != id && $0.login == old }) {
+                    scopes[login] = scope // edited: the account keeps its scope
+                    scopes[old] = nil
+                } else if scopes[login] == nil {
+                    scopes[login] = scopes.count + accounts.count + 1000 // any new value
+                }
+                accounts[id] = login
             }
         }
     }
