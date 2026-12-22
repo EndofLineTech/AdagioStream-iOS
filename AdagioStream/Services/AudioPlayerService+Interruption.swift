@@ -387,6 +387,12 @@ extension AudioPlayerService {
                     let generation = self.playbackGeneration
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                         guard self.playbackGeneration == generation, !self.isActiveSession else { return }
+                        // Siri ended, but the call it started has the session: the call's end goes on.
+                        if self.isSessionRefused {
+                            self.log.log("Interruption ended — session still refused, book waits", category: .interruption)
+                            self.interruptedSource = .audiobook(book)
+                            return
+                        }
                         self.resume()
                     }
                     return

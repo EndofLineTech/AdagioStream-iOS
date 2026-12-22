@@ -1877,6 +1877,21 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await waitForPlace(from: second, accuracy: 1.5)
     }
 
+    /// Siri ends but the call it started goes on: the book waits for the call's end (point 4).
+    func testABookWaitsForTheCallSiriStarted() async throws {
+        try await playBook([], at: 2)
+        try await post(.began)  // Siri
+        let place = service.audiobookGlobalTime
+        service.sessionAvailableOverride = false  // the call has the session
+        try await post(.ended, shouldResume: true)
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+        service.sessionAvailableOverride = nil
+        try await post(.ended, shouldResume: true)  // the call
+        try await waitForSound()
+        try await waitForPlace(from: place, accuracy: 1.5)
+    }
+
     func testACallDuringTheSleepTimerKeepsItsTime() async throws {
         try await playBook([], at: 2)
         countDown(3)
