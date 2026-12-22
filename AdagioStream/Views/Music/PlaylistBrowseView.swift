@@ -13,7 +13,7 @@
 //
 //   PlaylistDetailView:
 //     • Toolbar "Rename" → rename alert
-//     • Edit mode → swipe-to-delete on track rows → removeTracksFromPlaylist (by index)
+//     • Edit mode → swipe-to-delete on track rows → removeTracksFromPlaylist (row + song ID)
 //     • Track context menu → "Add to Playlist" → NavidromeAddToPlaylistSheet
 //
 // Track playback: tapping a row calls
@@ -367,7 +367,8 @@ struct PlaylistDetailView: View {
                                 Task {
                                     await viewModel.removeTracksFromPlaylist(
                                         playlistId: playlist.id,
-                                        indexes: [index]
+                                        index: index,
+                                        songId: track.id
                                     )
                                 }
                             } label: {

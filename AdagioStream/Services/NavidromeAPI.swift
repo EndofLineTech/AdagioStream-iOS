@@ -391,10 +391,7 @@ public struct NavidromeAPI {
         for id in songIds {
             items.append(URLQueryItem(name: "songId", value: id))
         }
-        guard let request = buildWriteRequest(endpoint: "createPlaylist", items: items) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
+        let data = try await sendPlaylistChange(endpoint: "createPlaylist", items: items)
         return try decodeWriteResponse(data: data, payloadType: CreatePlaylistPayload.self)?.playlist
     }
 
@@ -424,10 +421,7 @@ public struct NavidromeAPI {
         for id    in songIdsToAdd        { items.append(URLQueryItem(name: "songIdToAdd",        value: id)) }
         for index in songIndexesToRemove { items.append(URLQueryItem(name: "songIndexToRemove",  value: String(index))) }
 
-        guard let request = buildWriteRequest(endpoint: "updatePlaylist", items: items) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
+        let data = try await sendPlaylistChange(endpoint: "updatePlaylist", items: items)
         // updatePlaylist always returns status-only — no payload expected.
         try decodeWriteOK(data: data)
     }
@@ -438,10 +432,7 @@ public struct NavidromeAPI {
     ///
     /// Returns on a status-ok response.  Throws a mapped `APIError` on failure.
     public func deletePlaylist(id: String) async throws {
-        guard let request = buildWriteRequest(endpoint: "deletePlaylist", items: [URLQueryItem(name: "id", value: id)]) else {
-            throw APIError.invalidURL
-        }
-        let data = try await fetchRawData(for: request, attempt: 1, retryOnServerError: false)
+        let data = try await sendPlaylistChange(endpoint: "deletePlaylist", items: [URLQueryItem(name: "id", value: id)])
         try decodeWriteOK(data: data)
     }
 
@@ -559,6 +550,21 @@ public struct NavidromeAPI {
         request.httpBody = Data(fields.map { "\(encode($0.name))=\(encode($0.value ?? ""))" }
             .joined(separator: "&").utf8)
         return request
+    }
+
+    /// Sends a playlist change as a form POST, never retried. Navidrome before
+    /// 0.51 and other Subsonic servers read only the URL: they answer a POST
+    /// with error 10 (required parameter missing) and change nothing, so the
+    /// change is then sent once as a GET, the only form those servers read.
+    private func sendPlaylistChange(endpoint: String, items: [URLQueryItem]) async throws -> Data {
+        guard let post = buildWriteRequest(endpoint: endpoint, items: items),
+              let getURL = buildURLMulti(endpoint: endpoint, items: items) else {
+            throw APIError.invalidURL
+        }
+        let data = try await fetchRawData(for: post, attempt: 1, retryOnServerError: false)
+        let error = (try? JSONDecoder().decode(SubsonicStatusEnvelope.self, from: data))?.error
+        guard error?.code == 10 else { return data }
+        return try await fetchRawData(for: URLRequest(url: getURL), attempt: 1, retryOnServerError: false)
     }
 
     private func fetchRawData(from url: URL, attempt: Int) async throws -> Data {

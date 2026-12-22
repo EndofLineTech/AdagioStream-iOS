@@ -195,6 +195,66 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertEqual(items.first(where: { $0.name == "name" })?.value, "Rock & Roll + Blues = 100%")
     }
 
+    // Navidrome before 0.51 and other Subsonic servers read only the URL: a
+    // POSTed change comes back as error 10 (required parameter missing) and
+    // changes nothing, so it is sent once more as a GET.
+    private static let missingParameterJSON = """
+    {"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":10,"message":"Required parameter is missing: playlistId"}}}
+    """
+
+    private func assertFallsBackToGetOnce(_ call: () async throws -> Void, expecting param: String,
+                                          file: StaticString = #filePath, line: UInt = #line) async throws {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.missingParameterJSON), .init(json: Fixtures.pingOK)]
+
+        try await call()
+
+        let requests = MockURLProtocolHandler.capturedRequests
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "GET"], file: file, line: line)
+        let items = URLComponents(url: requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertTrue(items.contains { $0.name == param }, "the GET carries the change", file: file, line: line)
+        XCTAssertTrue(items.contains { $0.name == "u" }, "and the login", file: file, line: line)
+    }
+
+    func testUpdatePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({
+            try await self.api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+        }, expecting: "songIndexToRemove")
+    }
+
+    func testCreatePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({ _ = try await self.api.createPlaylist(name: "Mix") }, expecting: "name")
+    }
+
+    func testDeletePlaylistFallsBackToGetWhenTheServerIgnoresThePostBody() async throws {
+        try await assertFallsBackToGetOnce({ try await self.api.deletePlaylist(id: "pl1") }, expecting: "id")
+    }
+
+    func testGetFallbackHappensOnlyOnce() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.missingParameterJSON)]  // repeats
+        do {
+            try await api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+            XCTFail("expected error 10")
+        } catch NavidromeAPI.APIError.subsonicError(let code, _) {
+            XCTAssertEqual(code, 10)
+        } catch {
+            XCTFail("expected .subsonicError(10), got \(error)")
+        }
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.map(\.httpMethod), ["POST", "GET"])
+    }
+
+    func testOtherPostErrorsAreNotResentAsGet() async {
+        let notFound = """
+        {"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Not found"}}}
+        """
+        MockURLProtocolHandler.responseQueue = [.init(json: notFound), .init(json: Fixtures.pingOK)]
+        do {
+            try await api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1])
+            XCTFail("expected error 70")
+        } catch {}
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1)
+    }
+
     // MARK: - Playlist changes are never retried (beads_mobilemusic-aihb)
 
     // A 5xx can arrive after the server already made the change; a retried

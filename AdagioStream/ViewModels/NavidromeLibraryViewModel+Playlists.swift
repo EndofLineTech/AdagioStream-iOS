@@ -140,29 +140,41 @@ extension NavidromeLibraryViewModel {
         }
     }
 
-    /// Removes tracks from a playlist by their **index** positions, then
-    /// refreshes the playlist detail.
+    /// Removes the song the user swiped (row `index`, song `songId`).
     ///
-    /// Subsonic removal is index-based (0-origin position in the playlist).
-    /// The caller must pass the correct indices relative to the current track list.
-    ///
-    /// beads_mobilemusic-aihb: the playlist is reloaded after a failure too.
-    /// A lost answer (timeout, dropped connection) can hide a remove the server
-    /// already made; keeping the old list would make the next index point at
-    /// the wrong song. If that reload fails, `loadPlaylist` leaves an empty
-    /// list in the error state, so nothing stale can be removed.
-    public func removeTracksFromPlaylist(playlistId: String, indexes: [Int]) async {
+    /// beads_mobilemusic-aihb: Subsonic removes by position, and the list on
+    /// screen can be out of date (a lost answer, a late reload, an edit on
+    /// another device). So the server's list is read just before sending and
+    /// the position comes from it: the swiped row if that song is still
+    /// there, else the song's only position. If the song is gone or is in
+    /// several other places, nothing is sent. The playlist is reloaded
+    /// afterwards in every case.
+    public func removeTracksFromPlaylist(playlistId: String, index: Int, songId: String) async {
+        // Two removes at once would both read the list before either lands.
         guard !isRemovingPlaylistTracks else { return }
         isRemovingPlaylistTracks = true
         defer { isRemovingPlaylistTracks = false }
         do {
-            try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: indexes)
+            let onServer = try await api.getPlaylist(id: playlistId).tracks.map(\.id)
+            if let position = Self.removalPosition(of: songId, tapped: index, in: onServer) {
+                try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: [position])
+            } else {
+                playlistEditError = "The playlist changed. It has been reloaded."
+            }
         } catch let apiErr as NavidromeAPI.APIError {
             playlistEditError = apiErr.errorDescription ?? "Failed to remove track."
         } catch {
             playlistEditError = error.localizedDescription
         }
         await loadPlaylist(id: playlistId)
+    }
+
+    /// The position to remove in the server's list `ids`, or nil when it
+    /// can't be told which copy was meant.
+    nonisolated static func removalPosition(of songId: String, tapped index: Int, in ids: [String]) -> Int? {
+        if ids.indices.contains(index), ids[index] == songId { return index }
+        let positions = ids.indices.filter { ids[$0] == songId }
+        return positions.count == 1 ? positions[0] : nil
     }
 
     /// Adds a track to an existing playlist, then refreshes the playlist detail

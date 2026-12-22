@@ -645,19 +645,108 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         MockURLProtocolHandler.capturedRequests.compactMap { $0.url?.path }
     }
 
+    private static let getPlaylistPath = "/rest/getPlaylist.view"
+
+    private static func playlistJSON(_ ids: [String]) -> String {
+        let entries = ids.map { #"{"id":"\#($0)","albumId":"al1","artistId":"ar1","title":"Song \#($0)"}"# }
+        return #"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"pl1","name":"Chill Mix","songCount":\#(ids.count),"duration":0,"entry":[\#(entries.joined(separator: ","))]}}}"#
+    }
+
+    /// The server's playlist is `current` until a remove is sent, `afterwards`
+    /// from then on.
+    private func serve(current: [String], afterwards: [String],
+                       update: MockURLProtocolHandler.Response = .init(json: okEmptyJSON),
+                       beforeUpdate: @escaping () -> Void = {}) {
+        var updated = false
+        MockURLProtocolHandler.responder = { request in
+            if request.url?.path == Self.updatePlaylistPath {
+                beforeUpdate()
+                updated = true
+                return update
+            }
+            return .init(json: Self.playlistJSON(updated ? afterwards : current))
+        }
+    }
+
+    /// The `songIndexToRemove` values of every remove that was sent.
+    private var sentRemovePositions: [String] {
+        MockURLProtocolHandler.capturedRequests
+            .filter { $0.url?.path == Self.updatePlaylistPath }
+            .flatMap { request -> [String] in
+                let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                let query = request.url?.query ?? ""
+                return (body + "&" + query).split(separator: "&")
+                    .filter { $0.hasPrefix("songIndexToRemove=") }
+                    .map { String($0.dropFirst("songIndexToRemove=".count)) }
+            }
+    }
+
+    func testRemoveSendsTheTappedPositionWhenTheServerStillHasTheSongThere() async {
+        await loadThreeTrackPlaylist()
+        serve(current: ["t1", "t2", "t3"], afterwards: ["t1", "t3"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertEqual(requestedPaths, [Self.getPlaylistPath, Self.updatePlaylistPath, Self.getPlaylistPath],
+                       "the server's list is read just before the remove")
+        XCTAssertEqual(sentRemovePositions, ["1"])
+        XCTAssertNil(vm.playlistEditError)
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    func testRemoveUsesTheSongsPositionOnTheServerWhenTheListMoved() async {
+        await loadThreeTrackPlaylist()
+        // Another device removed t1: the screen says t3 is row 2, the server row 1.
+        serve(current: ["t2", "t3"], afterwards: ["t2"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 2, songId: "t3")
+
+        XCTAssertEqual(sentRemovePositions, ["1"])
+        XCTAssertNil(vm.playlistEditError)
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t2"])
+    }
+
+    func testRemoveKeepsTheTappedRowWhenTheSongIsThereTwice() async {
+        await loadThreeTrackPlaylist()
+        serve(current: ["t2", "t2", "t3"], afterwards: ["t2", "t3"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertEqual(sentRemovePositions, ["1"])
+    }
+
+    func testRemoveIsNotSentWhenTheSongIsGoneFromTheServer() async {
+        await loadThreeTrackPlaylist()
+        serve(current: ["t1", "t3"], afterwards: ["t1", "t3"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertTrue(sentRemovePositions.isEmpty)
+        XCTAssertEqual(vm.playlistEditError, "The playlist changed. It has been reloaded.")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    func testRemoveIsNotSentWhenTheSongMovedAndIsThereTwice() async {
+        await loadThreeTrackPlaylist()
+        // Row 1 is no longer t2, and t2 is in two places: which one was meant?
+        serve(current: ["t2", "t1", "t2"], afterwards: ["t2", "t1", "t2"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertTrue(sentRemovePositions.isEmpty)
+        XCTAssertEqual(vm.playlistEditError, "The playlist changed. It has been reloaded.")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t2", "t1", "t2"])
+    }
+
     func testRemoveFailureReloadsThePlaylistFromTheServer() async {
         await loadThreeTrackPlaylist()
         // The server removed t2, but its answer never arrived.
-        MockURLProtocolHandler.responder = { request in
-            request.url?.path == Self.updatePlaylistPath
-                ? .init(data: Data(), statusCode: -1)
-                : .init(json: Self.playlistWithoutT2JSON)
-        }
+        serve(current: ["t1", "t2", "t3"], afterwards: ["t1", "t3"], update: .init(data: Data(), statusCode: -1))
 
-        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1])
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
 
         XCTAssertNotNil(vm.playlistEditError)
-        XCTAssertEqual(requestedPaths, [Self.updatePlaylistPath, "/rest/getPlaylist.view"])
+        XCTAssertEqual(requestedPaths, [Self.getPlaylistPath, Self.updatePlaylistPath, Self.getPlaylistPath])
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"],
                        "the next index must point at the server's list, not the old one")
     }
@@ -666,9 +755,11 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         await loadThreeTrackPlaylist()
         MockURLProtocolHandler.responder = { _ in .init(data: Data(), statusCode: -1) }
 
-        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1])
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
 
         XCTAssertNotNil(vm.playlistEditError)
+        XCTAssertFalse(requestedPaths.contains(Self.updatePlaylistPath),
+                       "without the server's list, no remove is sent")
         XCTAssertTrue(vm.playlistTracks.isEmpty, "a stale list must not stay editable")
         guard case .error = vm.playlistTracksState else {
             return XCTFail("expected the error state, got \(vm.playlistTracksState)")
@@ -678,20 +769,15 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
     func testSecondRemoveIsIgnoredWhileOneIsStillWaitingForTheServer() async throws {
         await loadThreeTrackPlaylist()
         let gate = DispatchSemaphore(value: 0)
-        MockURLProtocolHandler.responder = { request in
-            if request.url?.path == Self.updatePlaylistPath {
-                _ = gate.wait(timeout: .now() + 3)
-                return .init(json: Self.okEmptyJSON)
-            }
-            return .init(json: Self.playlistWithoutT2JSON)
-        }
+        serve(current: ["t1", "t2", "t3"], afterwards: ["t1", "t3"], update: .init(json: Self.okEmptyJSON),
+              beforeUpdate: { _ = gate.wait(timeout: .now() + 3) })
 
-        let first = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1]) }
+        let first = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2") }
         for _ in 0..<300 where !requestedPaths.contains(Self.updatePlaylistPath) {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         // Index 2 is "Lucky" only until the first remove lands.
-        await vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [2])
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 2, songId: "t3")
         gate.signal()
         await first.value
 
@@ -764,10 +850,10 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
             }
             let id = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "id" })?.value
-            return .init(json: id == "pl2" ? Self.otherPlaylistJSON : Self.playlistWithoutT2JSON)
+            return .init(json: id == "pl2" ? Self.otherPlaylistJSON : Self.playlistThreeJSON)
         }
 
-        let remove = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", indexes: [1]) }
+        let remove = Task { await self.vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2") }
         for _ in 0..<300 where !requestedPaths.contains(Self.updatePlaylistPath) {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
