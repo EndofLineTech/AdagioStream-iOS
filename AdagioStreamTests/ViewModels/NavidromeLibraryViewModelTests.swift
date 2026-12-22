@@ -698,6 +698,43 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
     }
 
+    func testAnOlderPlaylistReloadThatLandsLateIsIgnored() async throws {
+        await loadThreeTrackPlaylist()
+        // Reload 1 (e.g. after an add) stalls and then answers with the old
+        // rows; reload 2 (after a remove) answers with the server's list.
+        let gate = DispatchSemaphore(value: 0)
+        var stalledOne = false
+        MockURLProtocolHandler.responder = { _ in
+            defer { stalledOne = true }
+            if !stalledOne {
+                _ = gate.wait(timeout: .now() + 3)
+                return .init(json: Self.playlistThreeJSON)
+            }
+            return .init(json: Self.playlistWithoutT2JSON)
+        }
+
+        let stalled = Task { await self.vm.loadPlaylist(id: "pl1") }
+        for _ in 0..<300 where requestedPaths.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // The mock serves one request at a time, so the newer request waits
+        // behind the stalled one: the old answer lands while the newer load
+        // is still pending, the case that re-enabled stale rows.
+        let generationBefore = vm.playlistLoadGeneration
+        let newer = Task { await self.vm.loadPlaylist(id: "pl1") }
+        for _ in 0..<300 where vm.playlistLoadGeneration == generationBefore {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        gate.signal()
+        await stalled.value
+        await newer.value
+
+        XCTAssertEqual(requestedPaths.count, 2, "the newer reload must reach the server")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"],
+                       "the stalled answer must not bring back the old rows")
+        XCTAssertEqual(vm.playlistTracksState, .loaded)
+    }
+
     // MARK: - Add to playlist error (beads_mobilemusic-ood1)
 
     func testAddToPlaylistErrorNeverShowsTheServerAddress() async throws {

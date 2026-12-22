@@ -165,6 +165,9 @@ public final class NavidromeLibraryViewModel: ObservableObject {
     /// is ignored meanwhile: its index may no longer match the server's list.
     var isRemovingPlaylistTracks = false
 
+    /// Counts playlist detail loads; only the newest load's answer is used.
+    var playlistLoadGeneration = 0
+
     // MARK: - Search (1x1.2)
 
     /// Query string driving the current or last-completed search.

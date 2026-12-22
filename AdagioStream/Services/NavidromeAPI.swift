@@ -394,7 +394,7 @@ public struct NavidromeAPI {
         guard let url = buildURLMulti(endpoint: "createPlaylist", items: items) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
         return try decodeWriteResponse(data: data, payloadType: CreatePlaylistPayload.self)?.playlist
     }
 
@@ -427,7 +427,7 @@ public struct NavidromeAPI {
         guard let url = buildURLMulti(endpoint: "updatePlaylist", items: items) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
         // updatePlaylist always returns status-only — no payload expected.
         try decodeWriteOK(data: data)
     }
@@ -441,7 +441,7 @@ public struct NavidromeAPI {
         guard let url = buildURL(endpoint: "deletePlaylist", params: ["id": id]) else {
             throw APIError.invalidURL
         }
-        let data = try await fetchRawData(from: url, attempt: 1)
+        let data = try await fetchRawData(from: url, attempt: 1, retryOnServerError: false)
         try decodeWriteOK(data: data)
     }
 
@@ -541,7 +541,11 @@ public struct NavidromeAPI {
 
     /// Performs the HTTP request, handles retries on 5xx, and maps network
     /// errors to typed `APIError` cases.  Returns raw `Data` on success.
-    private func fetchRawData(from url: URL, attempt: Int) async throws -> Data {
+    ///
+    /// `retryOnServerError: false` for requests that change the playlist: a 5xx
+    /// can come after the server already made the change, and a retried
+    /// remove-by-index would remove the next song (beads_mobilemusic-aihb).
+    private func fetchRawData(from url: URL, attempt: Int, retryOnServerError: Bool = true) async throws -> Data {
         let data: Data
         let response: URLResponse
 
@@ -563,7 +567,8 @@ public struct NavidromeAPI {
 
         if let http = response as? HTTPURLResponse,
            !(200...299).contains(http.statusCode) {
-            if RetryOnServerError.shouldRetry(attempt: attempt, statusCode: http.statusCode) {
+            if retryOnServerError,
+               RetryOnServerError.shouldRetry(attempt: attempt, statusCode: http.statusCode) {
                 await RetryOnServerError.wait(retryDelay)
                 return try await fetchRawData(from: url, attempt: 2)
             }

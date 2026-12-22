@@ -166,6 +166,40 @@ final class NavidromeAPITests: XCTestCase {
                        "Expected original request + 1 retry")
     }
 
+    // MARK: - Playlist changes are never retried (beads_mobilemusic-aihb)
+
+    // A 5xx can arrive after the server already made the change; a retried
+    // remove-by-index would then remove the next song.
+    private func assertNoRetryOn502(_ call: () async throws -> Void,
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: "{}", statusCode: 502),
+            .init(json: Fixtures.pingOK, statusCode: 200),
+        ]
+        do {
+            try await call()
+            XCTFail("expected .serverError(502)", file: file, line: line)
+        } catch NavidromeAPI.APIError.serverError(let code) {
+            XCTAssertEqual(code, 502, file: file, line: line)
+        } catch {
+            XCTFail("expected .serverError(502), got \(error)", file: file, line: line)
+        }
+        XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1, "no retry", file: file, line: line)
+    }
+
+    func testUpdatePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { try await self.api.updatePlaylist(playlistId: "pl1", songIndexesToRemove: [1]) }
+    }
+
+    func testCreatePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { _ = try await self.api.createPlaylist(name: "Mix", songIds: ["s1"]) }
+    }
+
+    func testDeletePlaylistIsNotRetriedOnServerError() async {
+        await assertNoRetryOn502 { try await self.api.deletePlaylist(id: "pl1") }
+    }
+
     // MARK: - Non-Subsonic body → .notSubsonicServer
 
     func testHTMLBodyThrowsNotSubsonicServer() async {

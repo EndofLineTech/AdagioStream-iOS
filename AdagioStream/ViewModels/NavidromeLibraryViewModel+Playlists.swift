@@ -32,21 +32,31 @@ extension NavidromeLibraryViewModel {
     // MARK: - Load: tracks for a playlist (msl.2)
 
     /// Fetches the track list for the given playlist via getPlaylist(id:).
+    ///
+    /// beads_mobilemusic-aihb: every call asks the server, and only the newest
+    /// call's answer is used. Reloads after an add, a remove and the first
+    /// load can overlap; an older answer landing last would bring back rows
+    /// the server no longer has, and the next remove by index would hit the
+    /// wrong song.
     public func loadPlaylist(id: String) async {
-        guard playlistTracksState != .loading else { return }
+        playlistLoadGeneration += 1
+        let generation = playlistLoadGeneration
         playlistTracks = []
         playlistTracksState = .loading
         playlistTrackStarStates = [:]
         do {
             let (playlist, tracks, trackStates) = try await api.getPlaylistWithStarState(id: id)
+            guard generation == playlistLoadGeneration else { return }
             selectedPlaylist = playlist
             playlistTracks = tracks
             playlistTrackStarStates = trackStates
             playlistTracksState = tracks.isEmpty ? .empty : .loaded
             backfillDownloadedDetails(tracks)
         } catch let apiErr as NavidromeAPI.APIError {
+            guard generation == playlistLoadGeneration else { return }
             playlistTracksState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
+            guard generation == playlistLoadGeneration else { return }
             playlistTracksState = .error(error.localizedDescription)
         }
     }
@@ -54,6 +64,7 @@ extension NavidromeLibraryViewModel {
     // MARK: - Reset helpers: playlist (msl.2)
 
     public func resetPlaylistDetail() {
+        playlistLoadGeneration += 1  // a load still in flight must not fill the reset screen
         selectedPlaylist = nil
         playlistTracks = []
         playlistTracksState = .idle
