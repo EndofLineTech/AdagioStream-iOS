@@ -235,7 +235,7 @@ extension AudioPlayerService {
                 // still-queued position so the live session can't rewind to an
                 // older server currentTime under last-writer-wins.
                 await ABSProgressSyncQueue.shared.flush(via: api)
-                let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id)
+                let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: book.id)
@@ -316,7 +316,7 @@ extension AudioPlayerService {
         openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
-            let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id)
+            let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
             guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
@@ -489,7 +489,7 @@ extension AudioPlayerService {
         openingGeneration = playbackGeneration
         let generation = playbackGeneration
         Task { @MainActor in
-            let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id)
+            let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api)
             guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
@@ -1009,7 +1009,7 @@ extension AudioPlayerService {
             )
             progressEnqueue = Task { [progressEnqueue] in
                 await progressEnqueue?.value
-                await ABSProgressSyncQueue.shared.enqueue(update)
+                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             }
             _ = force
             return
@@ -1025,7 +1025,7 @@ extension AudioPlayerService {
                     duration: duration
                 )
                 // What was queued offline before is out of date, and would set the server back.
-                if (200...299).contains(status) { await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent) }
+                if (200...299).contains(status) { await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent, via: api) }
                 if status == 404 {
                     self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
                     // Only reopen if we're still playing this same book.

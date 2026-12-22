@@ -10,6 +10,12 @@
 // The queue persists to disk so pending progress survives an app relaunch
 // before connectivity returns. The dedup/merge logic is pure and unit-tested;
 // disk + network are thin wrappers around it.
+//
+// Each place carries its owner (beads_mobilemusic-jl5g): a hash of the item, the
+// server and the user that played it. An account sends, removes and goes on from
+// its own places only. One stored by an older version has no owner: it is the
+// account's only while that is the one Audiobookshelf account on the phone. With
+// more, it could be another person's, so it waits and goes to none of them.
 
 import Foundation
 
@@ -19,15 +25,43 @@ public actor ABSProgressSyncQueue {
     public static let shared = ABSProgressSyncQueue()
 
     private let fileURL: URL
+    /// Takes what changes while `fileURL` can't be read (a start before the first unlock): it can
+    /// be written then, so nothing is lost when iOS ends the app before the unlock. Item IDs,
+    /// times and owner hashes only, no login.
+    private var lockedURL: URL { fileURL.appendingPathExtension("locked") }
     private var pending: [ABSProgressUpdate] = []
-    /// The stored updates are in `pending`. Until then (a locked device) nothing is saved.
+    /// The stored updates are in `pending`. Until then (a locked device) they go to `lockedURL`.
     private var isLoaded = false
+    private var isLockedFileRead = false
     /// `removeOutdated` calls made before the file could be read, applied to what it holds.
-    private var outdated: [(key: ABSEpisodeProgressKey, limit: Int64)] = []
+    private var outdated: [Outdated] = []
+    private let accountCount: @Sendable () async -> Int
 
-    /// - Parameter fileURL: override for tests; defaults to App Support.
-    public init(fileURL: URL? = nil) {
+    /// A newer place the server has: older ones of these owners must not be sent after it.
+    private struct Outdated: Codable {
+        let libraryItemId: String
+        let episodeId: String?
+        let owners: [String]
+        /// Also a place without an owner, which was this account's.
+        let unowned: Bool
+        let limit: Int64
+    }
+
+    private struct Locked: Codable {
+        var pending: [ABSProgressUpdate]
+        var outdated: [Outdated]
+    }
+
+    /// - Parameters:
+    ///   - fileURL: override for tests; defaults to App Support.
+    ///   - accountCount: the Audiobookshelf accounts on the phone, for places without an owner.
+    public init(fileURL: URL? = nil, accountCount: (@Sendable () async -> Int)? = nil) {
         self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.accountCount = accountCount ?? {
+            await MainActor.run {
+                ProviderManager.shared.providers.filter { if case .audiobookshelf = $0.type { true } else { false } }.count
+            }
+        }
     }
 
     // MARK: - Pure merge (unit-tested)
@@ -44,7 +78,7 @@ public actor ABSProgressSyncQueue {
     public static func merge(_ existing: [ABSProgressUpdate], with update: ABSProgressUpdate) -> [ABSProgressUpdate] {
         var result = existing
         if let idx = result.firstIndex(where: {
-            $0.libraryItemId == update.libraryItemId && $0.episodeId == update.episodeId
+            $0.libraryItemId == update.libraryItemId && $0.episodeId == update.episodeId && $0.owner == update.owner
         }) {
             if update.lastUpdate >= result[idx].lastUpdate {
                 result[idx] = update
@@ -60,14 +94,18 @@ public actor ABSProgressSyncQueue {
     /// Delete All My Data.
     func deleteAll() {
         pending = []
+        outdated = []
         isLoaded = true
+        isLockedFileRead = true
         persist()
     }
 
-    /// Adds (or supersedes) a book's progress in the queue and persists it.
-    public func enqueue(_ update: ABSProgressUpdate) {
+    /// Adds (or supersedes) a book's progress, played with `api`'s account, and persists it.
+    public func enqueue(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) async {
+        var owned = update
+        owned.owner = await api.placeOwner().key(for: update.libraryItemId)
         loadIfNeeded()
-        pending = Self.merge(pending, with: update)
+        pending = Self.merge(pending, with: owned)
         persist()
     }
 
@@ -87,24 +125,37 @@ public actor ABSProgressSyncQueue {
     /// against a show id would match whichever episode happened to be queued,
     /// not necessarily the one being resumed (beads_mobilemusic-uxc kickback).
     /// Defaulting to `nil` keeps existing book call sites unchanged.
-    public func pendingPosition(forBook id: String, episodeId: String? = nil) -> Double? {
-        snapshot().first { $0.libraryItemId == id && $0.episodeId == episodeId }?.currentTime
+    public func pendingPosition(forBook id: String, episodeId: String? = nil, via api: AudiobookshelfAPI) async -> Double? {
+        let isMine = await ownership(api)
+        return snapshot().filter { $0.libraryItemId == id && $0.episodeId == episodeId && isMine($0) }
+            .max { $0.lastUpdate < $1.lastUpdate }?.currentTime
     }
 
-    /// The server has been told a newer place for `key`.
+    /// `api`'s server has been told a newer place for `key`.
     /// While the file can't be read (locked since a restart) this is remembered: the server
     /// takes any place it is sent, so the older stored one must never be flushed after it.
-    public func removeOutdated(_ key: ABSEpisodeProgressKey, before date: Date) {
+    public func removeOutdated(_ key: ABSEpisodeProgressKey, before date: Date, via api: AudiobookshelfAPI) async {
+        let owners = await api.placeOwner().keys(for: key.libraryItemId)
+        let unowned = await accountCount() == 1
         loadIfNeeded()
-        let limit = Int64(date.timeIntervalSince1970 * 1000)
-        if !isLoaded { outdated.append((key, limit)) }
+        let record = Outdated(libraryItemId: key.libraryItemId, episodeId: key.episodeId, owners: owners,
+                              unowned: unowned, limit: Int64(date.timeIntervalSince1970 * 1000))
+        if !isLoaded { outdated.append(record) }
         let count = pending.count
-        pending.removeAll { Self.isOutdated($0, key, limit) }
-        if pending.count != count { persist() }
+        pending.removeAll { Self.isOutdated($0, record) }
+        if pending.count != count || !isLoaded { persist() }
     }
 
-    private static func isOutdated(_ update: ABSProgressUpdate, _ key: ABSEpisodeProgressKey, _ limit: Int64) -> Bool {
-        update.libraryItemId == key.libraryItemId && update.episodeId == key.episodeId && update.lastUpdate < limit
+    private static func isOutdated(_ update: ABSProgressUpdate, _ record: Outdated) -> Bool {
+        update.libraryItemId == record.libraryItemId && update.episodeId == record.episodeId && update.lastUpdate < record.limit
+            && (update.owner.map(record.owners.contains) ?? record.unowned)
+    }
+
+    /// Whether a place is `api`'s account's: its own, or one without an owner while it is the only account.
+    private func ownership(_ api: AudiobookshelfAPI) async -> (ABSProgressUpdate) -> Bool {
+        let owner = await api.placeOwner()
+        let unowned = await accountCount() == 1
+        return { update in update.owner.map { owner.keys(for: update.libraryItemId).contains($0) } ?? unowned }
     }
 
     public var isEmpty: Bool { snapshot().isEmpty }
@@ -112,20 +163,24 @@ public actor ABSProgressSyncQueue {
     /// Flushes the queue via the batch endpoint. On a 2xx the queue is cleared;
     /// otherwise it is kept for the next attempt. A network error also keeps the
     /// queue. Returns true when the flush succeeded (or there was nothing to send).
+    /// Only `api`'s account's places are sent, see `ownership`.
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
+        let isMine = await ownership(api)
         loadIfNeeded()
         // Sent now, a newer place would be gone when the older stored one can be read.
         guard isLoaded else { return false }
-        guard !pending.isEmpty else { return true }
-        let batch = pending
+        let mine = pending.filter(isMine)
+        guard !mine.isEmpty else { return true }
+        // One per item and episode, the newest: an old one without an owner may be there too.
+        let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }
+            .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
             let status = try await api.batchUpdateProgress(batch)
             guard (200...299).contains(status) else { return false }
             // Only clear the items we actually sent — anything enqueued during
             // the request is preserved.
-            let sentIDs = Set(batch.map(\.libraryItemId))
-            pending.removeAll { sentIDs.contains($0.libraryItemId) && batch.contains($0) }
+            pending.removeAll { mine.contains($0) }
             persist()
             return true
         } catch {
@@ -136,20 +191,34 @@ public actor ABSProgressSyncQueue {
     // MARK: - Persistence
 
     private func persist() {
-        guard isLoaded else { return }
-        if pending.isEmpty {
-            try? FileManager.default.removeItem(at: fileURL)
-            return
-        }
-        guard let data = try? JSONEncoder().encode(pending) else { return }
         try? FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        guard isLoaded else {
+            guard let data = try? JSONEncoder().encode(Locked(pending: pending, outdated: outdated)) else { return }
+            try? data.write(to: lockedURL, options: [.atomic, .noFileProtection])
+            return
+        }
+        let isSaved: Bool
+        if pending.isEmpty {
+            isSaved = (try? FileManager.default.removeItem(at: fileURL)) != nil || !FileManager.default.fileExists(atPath: fileURL.path)
+        } else {
+            guard let data = try? JSONEncoder().encode(pending) else { return }
+            isSaved = (try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+        }
+        // Read again at the next start, it would only change what is newer.
+        if isSaved { try? FileManager.default.removeItem(at: lockedURL) }
     }
 
     private func loadIfNeeded() {
+        if !isLockedFileRead {
+            isLockedFileRead = true
+            if let locked: Locked = try? PersistenceService.stored(at: lockedURL) {
+                pending = pending.reduce(locked.pending) { Self.merge($0, with: $1) }
+                outdated = locked.outdated + outdated
+            }
+        }
         guard !isLoaded else { return }
         var stored: [ABSProgressUpdate]?
         do {
@@ -159,7 +228,7 @@ public actor ABSProgressSyncQueue {
                   (try? PersistenceService.shared.copyDamagedFile(at: fileURL)) != nil else { return }
         }
         pending = pending.reduce(stored ?? []) { Self.merge($0, with: $1) }
-        for (key, limit) in outdated { pending.removeAll { Self.isOutdated($0, key, limit) } }
+        for record in outdated { pending.removeAll { Self.isOutdated($0, record) } }
         outdated = []
         isLoaded = true
         persist() // also replaces a damaged file, or it would be copied at every launch

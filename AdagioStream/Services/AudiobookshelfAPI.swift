@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Audiobookshelf REST client. Mirrors `NavidromeAPI`'s value-type shape, but
@@ -39,6 +40,12 @@ public struct AudiobookshelfAPI {
     public init(host: URL, auth: AudiobookshelfAuth) {
         self.host = host
         self.auth = auth
+    }
+
+    /// Whose places this account may send or go on from (beads_mobilemusic-jl5g): its user on
+    /// its server. A place stores only a hash of that and the item, never the login.
+    func placeOwner() async -> ABSPlaceOwner {
+        ABSPlaceOwner(server: host.host?.lowercased() ?? "", users: await auth.users())
     }
 
     // MARK: - Libraries
@@ -331,5 +338,23 @@ public struct AudiobookshelfAPI {
     /// all use one implementation.
     func buildURL(_ path: String, query: [String: String]) -> URL? {
         AudiobookshelfURL.resolve(host: host, path: path, query: query)
+    }
+}
+
+/// See `AudiobookshelfAPI.placeOwner()`.
+struct ABSPlaceOwner {
+    let server: String
+    /// The user ID first, then the user name. Empty when neither is known.
+    let users: [String]
+
+    /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.
+    func key(for item: String) -> String? { keys(for: item).first }
+
+    /// The hashes this account's places in `item` may carry. The item in the hash keeps the same
+    /// user's places in two items from looking alike.
+    func keys(for item: String) -> [String] {
+        users.map { user in
+            SHA256.hash(data: Data("\(item) \(server) \(user)".utf8)).map { String(format: "%02x", $0) }.joined()
+        }
     }
 }

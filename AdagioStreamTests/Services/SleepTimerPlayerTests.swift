@@ -1788,20 +1788,21 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testASyncRemovesOlderQueuedPlaces() async throws {
         let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u")  // the book's
         let hourAgo = Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000
         for item in ["queued", "another"] {
-            await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: hourAgo))
+            await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: hourAgo), via: account)
         }
         try openBook([], at: 5, path: "/file", item: "queued")
         try await waitForSound()
         service.pause()
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        let place = await queue.pendingPosition(forBook: "queued")
-        let another = await queue.pendingPosition(forBook: "another")
+        let place = await queue.pendingPosition(forBook: "queued", via: account)
+        let another = await queue.pendingPosition(forBook: "another", via: account)
         XCTAssertNil(place)
         XCTAssertEqual(another, 1)
         for item in ["queued", "another"] {
-            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date())
+            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date(), via: account)
         }
     }
 

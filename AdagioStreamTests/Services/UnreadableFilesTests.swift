@@ -423,17 +423,17 @@ final class UnreadableFilesTests: XCTestCase {
     func testQueuedProgressThatCannotBeReadIsNotReplaced() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("old"))
+        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("old"), via: .queueTest(name: "u"))
         try setReadable(false, at: file)
         let queue = ABSProgressSyncQueue(fileURL: file)
-        await queue.enqueue(progress("new"))
+        await queue.enqueue(progress("new"), via: .queueTest(name: "u"))
         let visible = await queue.snapshot()
         XCTAssertEqual(visible.map(\.libraryItemId), ["new"])
 
         try setReadable(true, at: file)
         let merged = await queue.snapshot()
         XCTAssertEqual(Set(merged.map(\.libraryItemId)), ["old", "new"])
-        await queue.enqueue(progress("newer"))
+        await queue.enqueue(progress("newer"), via: .queueTest(name: "u"))
         let reloaded = await ABSProgressSyncQueue(fileURL: file).snapshot()
         XCTAssertEqual(reloaded.count, 3)
     }
@@ -443,10 +443,10 @@ final class UnreadableFilesTests: XCTestCase {
         for storedIsNewer in [true, false] {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-            await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 500, updated: 2))
+            await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 500, updated: 2), via: .queueTest(name: "u"))
             try setReadable(false, at: file)
             let queue = ABSProgressSyncQueue(fileURL: file)
-            await queue.enqueue(progress("b", at: 100, updated: storedIsNewer ? 1 : 3))
+            await queue.enqueue(progress("b", at: 100, updated: storedIsNewer ? 1 : 3), via: .queueTest(name: "u"))
             try setReadable(true, at: file)
             let places = await queue.snapshot()
             XCTAssertEqual(places.map(\.currentTime), [storedIsNewer ? 500 : 100])
@@ -457,10 +457,10 @@ final class UnreadableFilesTests: XCTestCase {
     func testNothingIsSentWhileTheQueueCannotBeRead() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 100, updated: 1))
+        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("b", at: 100, updated: 1), via: .queueTest(name: "u"))
         try setReadable(false, at: file)
         let queue = ABSProgressSyncQueue(fileURL: file)
-        await queue.enqueue(progress("b", at: 500, updated: 2))
+        await queue.enqueue(progress("b", at: 500, updated: 2), via: .queueTest(name: "u"))
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
         let host = URL(string: "https://abs.example")!
@@ -472,7 +472,7 @@ final class UnreadableFilesTests: XCTestCase {
         let wasSent = await queue.flush(via: api)
         XCTAssertFalse(wasSent)
         try setReadable(true, at: file)
-        let place = await queue.pendingPosition(forBook: "b")
+        let place = await queue.pendingPosition(forBook: "b", via: .queueTest(name: "u"))
         XCTAssertEqual(place, 500)
         MockURLProtocolHandler.reset()
     }
@@ -486,14 +486,14 @@ final class UnreadableFilesTests: XCTestCase {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             addTeardownBlock { try? FileManager.default.removeItem(at: file) }
             let stored = ABSProgressSyncQueue(fileURL: file)
-            await stored.enqueue(progress("b", at: 20, updated: 1))
-            await stored.enqueue(progress("c", at: 5, updated: 1))
+            await stored.enqueue(progress("b", at: 20, updated: 1), via: .queueTest(name: "u"))
+            await stored.enqueue(progress("c", at: 5, updated: 1), via: .queueTest(name: "u"))
             try setReadable(false, at: file)
 
             let queue = ABSProgressSyncQueue(fileURL: file)  // the start after the restart
-            await queue.enqueue(progress("b", at: 30, updated: 2))  // offline for a moment
-            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date())  // synced 0:50
-            let locked = await queue.pendingPosition(forBook: "b")
+            await queue.enqueue(progress("b", at: 30, updated: 2), via: .queueTest(name: "u"))  // offline for a moment
+            await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date(), via: .queueTest(name: "u"))  // synced 0:50
+            let locked = await queue.pendingPosition(forBook: "b", via: .queueTest(name: "u"))
             XCTAssertNil(locked, what)
             try setReadable(true, at: file)
 
@@ -537,13 +537,13 @@ final class UnreadableFilesTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: file) }
         try Data("not json".utf8).write(to: file)
         let queue = ABSProgressSyncQueue(fileURL: file)
-        await queue.enqueue(progress("old"))
+        await queue.enqueue(progress("old"), via: .queueTest(name: "u"))
         let kept = try await setAside()
         XCTAssertEqual(kept, [Data("not json".utf8)])
 
         await queue.deleteAll()
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        await queue.enqueue(progress("new"))
+        await queue.enqueue(progress("new"), via: .queueTest(name: "u"))
         let left = await queue.snapshot()
         XCTAssertEqual(left.map(\.libraryItemId), ["new"])
     }

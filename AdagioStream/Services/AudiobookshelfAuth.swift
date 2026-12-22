@@ -325,6 +325,27 @@ public actor AudiobookshelfAuth {
     /// art) where headers can't be set. `nil` until first login.
     public func currentAccessToken() -> String? { tokens?.accessToken }
 
+    /// Who signed in, for `AudiobookshelfAPI.placeOwner()` (beads_mobilemusic-jl5g): the server's
+    /// user ID, which every Audiobookshelf token names (single sign-on too), then the user name.
+    /// Never logged or stored.
+    func users() -> [String] {
+        if tokens == nil { tokens = storedTokens() }
+        let id = [tokens?.accessToken, tokens?.refreshToken].lazy.compactMap { $0.flatMap(Self.userID) }.first
+        return [id.map { "id \($0)" }, username.isEmpty ? nil : "name \(username.lowercased())"].compactMap { $0 }
+    }
+
+    /// The `userId` in a token's payload. Its signature isn't checked: the token is the app's own.
+    static func userID(in token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["userId"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
     /// Forces a token rotation and returns the fresh access token. Used when a
     /// background download task 401s on a snapshot token that went stale while
     /// OS-deferred (ymf.5). Reuses the same coalesced refresh as the 401-retry
