@@ -110,6 +110,8 @@ public final class ProviderManager: ObservableObject {
     private var idRecord = ChannelIDRecord()
     /// What is stored of `idRecord`.
     private var savedIDRecord = ChannelIDRecord()
+    /// The first record, in use but not stored until the IDs saved before it can be read.
+    private var isIDRecordNew = false
     private var cancellables = Set<AnyCancellable>()
 
     private let persistence = PersistenceService.shared
@@ -268,6 +270,7 @@ public final class ProviderManager: ObservableObject {
         channelIndex = ChannelIndex()
         idRecord = ChannelIDRecord()
         savedIDRecord = idRecord
+        isIDRecordNew = false
         ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
         unreadable = [:]
         refusedChange = nil
@@ -1006,6 +1009,7 @@ public final class ProviderManager: ObservableObject {
     /// Call before saving the ID of a channel the user picked, and don't save it when this
     /// returns false: its scope might not be stored. The ID is then never read as an older one.
     func rememberPicked(_ id: String) async -> Bool {
+        if isIDRecordNew { await noteOlderIDs() }
         idRecord.picked(id)
         return await saveIDRecord()
     }
@@ -1026,25 +1030,27 @@ public final class ProviderManager: ObservableObject {
             // Damaged (saving keeps a copy), or lost with a restored backup or on a new phone.
             DebugLogger.shared.log("The channel ID record is damaged or missing: a new one is made", category: .providers)
             idRecord = ChannelIDRecord(replacingFor: providers.first { $0.id.uuidString == owner })
-        } else if let older = await olderSavedIDs() {
-            idRecord = ChannelIDRecord(olderIDs: older, hasAccounts: providers.contains { $0.type.hasChannels })
         } else {
-            idRecord = ChannelIDRecord(replacingFor: nil)
+            if !isIDRecordNew { idRecord = ChannelIDRecord() }
+            isIDRecordNew = true
+            await noteOlderIDs()
             return
         }
         loaded.insert(file)
     }
 
-    /// Every channel ID saved before the first record; nil while some can't be read.
-    private func olderSavedIDs() async -> Set<String>? {
+    /// Completes the first record with the IDs saved before it, once all can be read.
+    private func noteOlderIDs() async {
         await loadFavoriteOrder()
         let settings: AppSettings? = await read(settingsFilename)
-        guard loaded.contains(Constants.StorageKeys.favorites), unreadable[settingsFilename] != .locked else { return nil }
+        guard isIDRecordNew, loaded.contains(Constants.StorageKeys.favorites), unreadable[settingsFilename] != .locked else { return }
         var ids = Set(favoriteOrder)
         ids.formUnion([settings?.startupStreamID, settings?.carPlayReconnectSpecificChannel?.channelID].compactMap { $0 })
         if case .channel(let id, _) = LastPlayedItem.load() { ids.insert(id) }
         if let id = UserDefaults.standard.string(forKey: "lastPlayedChannelID") { ids.insert(id) }
-        return ids
+        idRecord.noteOlderIDs(ids, hasAccounts: providers.contains { $0.type.hasChannels })
+        isIDRecordNew = false
+        loaded.insert(Constants.StorageKeys.channelIDs)
     }
 
     /// False while the record can't be read or stored; no picked channel is saved then.

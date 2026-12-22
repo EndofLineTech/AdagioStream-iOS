@@ -74,11 +74,11 @@ struct ChannelIDRecord: Codable, Equatable {
 
     init() {}
 
-    /// The record made at the first launch of this version. `olderIDs`: every ID saved then.
-    init(olderIDs: Set<String>, hasAccounts: Bool) {
-        self.olderIDs = olderIDs.filter { Channel.scope(ofSaved: $0) == nil }
+    /// For the record made at the first launch of this version: `ids` are all saved then.
+    mutating func noteOlderIDs(_ ids: Set<String>, hasAccounts: Bool) {
+        olderIDs = ids.filter { Channel.scope(ofSaved: $0) == nil }
         // Saved channels of an account deleted before the update aren't given to a new one.
-        unprefixedIsFree = hasAccounts || self.olderIDs.isEmpty
+        unprefixedIsFree = unprefixedIsFree && (hasAccounts || olderIDs.isEmpty)
     }
 
     /// Instead of a record that is lost or damaged: only `owner`'s login keeps the unprefixed IDs.
