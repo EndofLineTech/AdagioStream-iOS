@@ -255,6 +255,25 @@ final class NavidromeAPITests: XCTestCase {
         XCTAssertEqual(MockURLProtocolHandler.capturedRequests.count, 1)
     }
 
+    // MARK: - Network errors never carry the login (beads_mobilemusic-ood1)
+
+    func testUnreachableErrorKeepsNoRequestURL() async {
+        // The mock fails like URLSession does: the failing URL, login
+        // included, is in the URLError.
+        MockURLProtocolHandler.responseQueue = [.init(data: Data(), statusCode: -1)]
+        do {
+            try await api.ping()
+            XCTFail("expected .unreachable")
+        } catch {
+            guard case NavidromeAPI.APIError.unreachable = error else {
+                return XCTFail("expected .unreachable, got \(error)")
+            }
+            let everything = String(reflecting: error)
+            XCTAssertFalse(everything.contains("alice"), everything)
+            XCTAssertFalse(everything.contains("navidrome.example.com"), everything)
+        }
+    }
+
     // MARK: - Playlist changes are never retried (beads_mobilemusic-aihb)
 
     // A 5xx can arrive after the server already made the change; a retried

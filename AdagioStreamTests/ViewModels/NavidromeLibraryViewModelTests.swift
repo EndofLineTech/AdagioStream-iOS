@@ -706,8 +706,17 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t2"])
     }
 
+    /// Opens pl1 with the given songs on screen.
+    private func openPlaylist(showing ids: [String]) async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.playlistJSON(ids))]
+        vm.resetPlaylistDetail(opening: "pl1")
+        await vm.loadPlaylist(id: "pl1")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ids)
+        MockURLProtocolHandler.reset()
+    }
+
     func testRemoveKeepsTheTappedRowWhenTheSongIsThereTwice() async {
-        await loadThreeTrackPlaylist()
+        await openPlaylist(showing: ["t2", "t2", "t3"])
         serve(current: ["t2", "t2", "t3"], afterwards: ["t2", "t3"])
 
         await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
@@ -736,6 +745,33 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertTrue(sentRemovePositions.isEmpty)
         XCTAssertEqual(vm.playlistEditError, "The playlist changed. It has been reloaded.")
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t2", "t1", "t2"])
+    }
+
+    // Same song twice: a position is only trusted when it can't be the other copy.
+
+    func testRemoveIsNotSentWhenACopyOfTheSongIsGoneAndTheOtherMoved() async {
+        // Screen [X, A, X]; another device already removed the first X.
+        await openPlaylist(showing: ["tX", "tA", "tX"])
+        serve(current: ["tA", "tX"], afterwards: ["tA", "tX"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 0, songId: "tX")
+
+        XCTAssertTrue(sentRemovePositions.isEmpty, "sending 1 would remove the copy the user kept")
+        XCTAssertEqual(vm.playlistEditError, "The playlist changed. It has been reloaded.")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["tA", "tX"])
+    }
+
+    func testRemoveIsNotSentWhenTheTappedRowStillMatchesButTheListChanged() async {
+        // Screen [X, X, A]; the server already lost one X. Row 0 is still X,
+        // but it may be the copy the user meant to keep.
+        await openPlaylist(showing: ["tX", "tX", "tA"])
+        serve(current: ["tX", "tA"], afterwards: ["tX", "tA"])
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 0, songId: "tX")
+
+        XCTAssertTrue(sentRemovePositions.isEmpty)
+        XCTAssertEqual(vm.playlistEditError, "The playlist changed. It has been reloaded.")
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["tX", "tA"])
     }
 
     func testRemoveFailureReloadsThePlaylistFromTheServer() async {
@@ -885,7 +921,7 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         await vm.addTrackToPlaylist(playlistId: "pl1", trackId: "t1")
 
         let message = try XCTUnwrap(vm.playlistEditError)
-        XCTAssertTrue(message.hasPrefix("Cannot reach the server"), message)
+        XCTAssertEqual(message, "Cannot reach the server. Check your network and server address.")
         XCTAssertFalse(message.contains("navidrome.example.com"), message)
     }
 }

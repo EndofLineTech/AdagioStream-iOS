@@ -59,7 +59,9 @@ public struct NavidromeAPI {
         /// The constructed request URL was invalid.
         case invalidURL
         /// Cannot reach the server (DNS / connection refused / no network).
-        case unreachable(Error)
+        /// Keeps no underlying error: a URLError holds the request URL, and
+        /// a GET's URL carries the login.
+        case unreachable
         /// The request exceeded the timeout threshold.
         case timedOut
         /// HTTP response was non-2xx.
@@ -81,7 +83,7 @@ public struct NavidromeAPI {
             case .unreachable:
                 // Fixed text: Apple's own error text can name the host
                 // (e.g. an untrusted certificate). beads_mobilemusic-ood1
-                return "Cannot reach the server. Check your server address and network."
+                return "Cannot reach the server. Check your network and server address."
             case .timedOut:
                 return "The request timed out. Check your server address and network."
             case .serverError(let code):
@@ -534,7 +536,7 @@ public struct NavidromeAPI {
     /// in the URL. URLSession may resend a GET by itself when a reused
     /// connection drops before the answer; a resent remove-by-index would
     /// remove the next song (beads_mobilemusic-aihb). Navidrome reads form
-    /// POSTs since 0.51 (OpenSubsonic `formPost`).
+    /// POST bodies; some other Subsonic servers don't (see `sendPlaylistChange`).
     private func buildWriteRequest(endpoint: String, items: [URLQueryItem]) -> URLRequest? {
         var components = URLComponents(url: host, resolvingAgainstBaseURL: false)
         components?.path = "/rest/\(endpoint).view"
@@ -552,8 +554,8 @@ public struct NavidromeAPI {
         return request
     }
 
-    /// Sends a playlist change as a form POST, never retried. Navidrome before
-    /// 0.51 and other Subsonic servers read only the URL: they answer a POST
+    /// Sends a playlist change as a form POST, never retried. Some Subsonic
+    /// servers other than Navidrome read only the URL: they answer a POST
     /// with error 10 (required parameter missing) and change nothing, so the
     /// change is then sent once as a GET, the only form those servers read.
     private func sendPlaylistChange(endpoint: String, items: [URLQueryItem]) async throws -> Data {
@@ -583,18 +585,10 @@ public struct NavidromeAPI {
 
         do {
             (data, response) = try await session.data(for: request)
-        } catch let urlError as URLError {
-            switch urlError.code {
-            case .timedOut:
-                throw APIError.timedOut
-            case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet,
-                 .networkConnectionLost, .dnsLookupFailed:
-                throw APIError.unreachable(urlError)
-            default:
-                throw APIError.unreachable(urlError)
-            }
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            throw APIError.timedOut
         } catch {
-            throw APIError.unreachable(error)
+            throw APIError.unreachable
         }
 
         if let http = response as? HTTPURLResponse,

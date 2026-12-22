@@ -145,18 +145,19 @@ extension NavidromeLibraryViewModel {
     /// beads_mobilemusic-aihb: Subsonic removes by position, and the list on
     /// screen can be out of date (a lost answer, a late reload, an edit on
     /// another device). So the server's list is read just before sending and
-    /// the position comes from it: the swiped row if that song is still
-    /// there, else the song's only position. If the song is gone or is in
-    /// several other places, nothing is sent. The playlist is reloaded
-    /// afterwards in every case.
+    /// checked against the screen (see `removalPosition`). If the position
+    /// can't be trusted, nothing is sent. The playlist is reloaded afterwards
+    /// in every case.
     public func removeTracksFromPlaylist(playlistId: String, index: Int, songId: String) async {
         // Two removes at once would both read the list before either lands.
         guard !isRemovingPlaylistTracks else { return }
         isRemovingPlaylistTracks = true
         defer { isRemovingPlaylistTracks = false }
+        let onScreen = playlistTracks.map(\.id)
         do {
             let onServer = try await api.getPlaylist(id: playlistId).tracks.map(\.id)
-            if let position = Self.removalPosition(of: songId, tapped: index, in: onServer) {
+            if let position = Self.removalPosition(of: songId, tapped: index,
+                                                   onScreen: onScreen, onServer: onServer) {
                 try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: [position])
             } else {
                 playlistEditError = "The playlist changed. It has been reloaded."
@@ -169,12 +170,20 @@ extension NavidromeLibraryViewModel {
         await loadPlaylist(id: playlistId)
     }
 
-    /// The position to remove in the server's list `ids`, or nil when it
-    /// can't be told which copy was meant.
-    nonisolated static func removalPosition(of songId: String, tapped index: Int, in ids: [String]) -> Int? {
-        if ids.indices.contains(index), ids[index] == songId { return index }
-        let positions = ids.indices.filter { ids[$0] == songId }
-        return positions.count == 1 ? positions[0] : nil
+    /// The position to remove on the server, or nil when it can't be told
+    /// which copy was meant (same rule as Android):
+    /// - the tapped row, if the server's list is exactly the screen's;
+    /// - else the song's position, if it is there exactly once on the screen
+    ///   and exactly once on the server;
+    /// - else nothing.
+    nonisolated static func removalPosition(of songId: String, tapped index: Int,
+                                            onScreen: [String], onServer: [String]) -> Int? {
+        if onServer == onScreen, onServer.indices.contains(index), onServer[index] == songId {
+            return index
+        }
+        let onServerAt = onServer.indices.filter { onServer[$0] == songId }
+        guard onScreen.filter({ $0 == songId }).count == 1, onServerAt.count == 1 else { return nil }
+        return onServerAt[0]
     }
 
     /// Adds a track to an existing playlist, then refreshes the playlist detail
