@@ -475,6 +475,21 @@ final class XtreamShortEPGTests: XCTestCase {
         XCTAssertEqual(m.epgData.entries(for: channel(a))?.map(\.title), ["Live now"])
     }
 
+    /// beads_mobilemusic-wejo: the channel ID of a second account starts with the account.
+    @MainActor
+    func testLoaderAsksForTheSentStreamNumber() async {
+        MockURLProtocolHandler.responseQueue = [.init(data: oneListing)]
+        let (loader, m) = loaderFixture()
+        let scoped = Channel(
+            id: Channel.scopedID("1", in: a), name: "N", streamURL: URL(string: "http://h/1")!, providerID: a
+        )
+        await loader.load(scoped)
+        let query = MockURLProtocolHandler.capturedRequests.first?.url?.query?.components(separatedBy: "&")
+        XCTAssertEqual(query?.contains("stream_id=1"), true)
+        XCTAssertEqual(m.epgData.entries(for: scoped)?.map(\.title), ["Live now"])
+        XCTAssertNotNil(m.epgData["\(a.uuidString):stream:1"])
+    }
+
     @MainActor
     func testLoaderMakesNoRequestForM3UCustomDisabledMissingOrUnknownAccounts() async {
         MockURLProtocolHandler.responseQueue = [.init(data: oneListing)]

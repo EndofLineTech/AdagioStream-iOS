@@ -12,6 +12,8 @@ struct CarPlayResumeChannelPickerView: View {
     @State private var searchText = ""
 
     var body: some View {
+        let selectedID = viewModel.settings.carPlayReconnectSpecificChannel
+            .flatMap { providerManager.channel(savedAs: $0.channelID, account: $0.providerName)?.id }
         NavigationStack {
             List {
                 Section {
@@ -48,7 +50,7 @@ struct CarPlayResumeChannelPickerView: View {
                                         }
                                     }
                                     Spacer()
-                                    if isSelected(channel) {
+                                    if channel.id == selectedID {
                                         Image(systemName: "checkmark")
                                             .foregroundStyle(.tint)
                                     }
@@ -68,11 +70,6 @@ struct CarPlayResumeChannelPickerView: View {
                 }
             }
         }
-    }
-
-    private func isSelected(_ channel: Channel) -> Bool {
-        guard let ref = viewModel.settings.carPlayReconnectSpecificChannel else { return false }
-        return ref.channelID == channel.id && ref.providerName == channel.providerName
     }
 
     private func select(_ channel: Channel) {

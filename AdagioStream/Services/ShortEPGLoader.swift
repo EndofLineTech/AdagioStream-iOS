@@ -41,7 +41,7 @@ final class ShortEPGLoader {
     /// Failures are silent: existing guide data stays and nothing is shown.
     func load(_ channel: Channel) async {
         guard !channel.isCustomPlaylist, let accountID = channel.providerID,
-              let streamID = Int(channel.id),
+              let streamID = Int(channel.sourceID),
               let account = providerManager.providers.first(where: { $0.id == accountID && $0.isEnabled }),
               case .xtreamCodes(let host, let username, let password) = account.type
         else { return }

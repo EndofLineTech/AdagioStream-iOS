@@ -9,6 +9,7 @@ public final class SettingsViewModel: ObservableObject {
 
     @Published public var settings: AppSettings
     @Published public var settingsError: String?
+    private static let notSaved = "Your settings could not be saved on this device, so nothing was changed. Try again."
     /// Why a setting was not changed.
     @Published var refusedChange: String?
     @Published private(set) var isSXMSelectionPersistenceInFlight = false
@@ -263,7 +264,7 @@ public final class SettingsViewModel: ObservableObject {
             }
         }
         if !isSaved {
-            refusedChange = "Your settings could not be saved on this device, so nothing was changed. Try again."
+            refusedChange = Self.notSaved
         }
         audioPlayer.updateBufferDuration(settings.bufferDuration)
         return isSaved
@@ -294,6 +295,7 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func updateStartupStream(_ channelID: String?) async {
+        guard await canSave(picked: channelID) else { return }
         await change { $0.startupStreamID = channelID }
     }
 
@@ -457,7 +459,15 @@ public final class SettingsViewModel: ObservableObject {
     /// The "Specific station" CarPlay-resume target. `nil` clears it (e.g.
     /// when the user switches the mode away from `.specific`).
     public func updateCarPlayReconnectSpecificChannel(_ channel: CarPlayResumeChannel?) async {
+        guard await canSave(picked: channel?.channelID) else { return }
         await change { $0.carPlayReconnectSpecificChannel = channel }
+    }
+
+    /// See `ProviderManager.rememberPicked`. False with `refusedChange` set.
+    private func canSave(picked channelID: String?) async -> Bool {
+        guard let channelID, !(await providerManager.rememberPicked(channelID)) else { return true }
+        refusedChange = Self.notSaved
+        return false
     }
 }
 
