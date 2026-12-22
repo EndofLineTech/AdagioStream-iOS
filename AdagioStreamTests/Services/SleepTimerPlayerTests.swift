@@ -1898,6 +1898,32 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(service.audiobookGlobalTime, 5)
     }
 
+    // MARK: beads_mobilemusic-sn6g: a song is moved to its place a second after it starts
+
+    func testAPauseBeforeTheSongIsAtItsPlaceKeepsThePlace() async throws {
+        try await playTracks()
+        service.seek(to: 6)
+        try await waitForSound()
+        service.pause()
+        let place = service.trackElapsed
+        XCTAssertGreaterThanOrEqual(place, 6)
+        service.resume()  // starts at 0, and is moved there a second later
+        try await Task.sleep(nanoseconds: 300_000_000)
+        service.pause()
+        XCTAssertEqual(service.trackElapsed, place, accuracy: 0.3)
+        speaker.clear()
+        service.resume()
+        try await wait { service.isPlaying && service.trackElapsed > place + 0.3 }
+        XCTAssertLessThan(service.trackElapsed, place + speaker.seconds + 2)
+
+        service.pause()
+        let again = service.trackElapsed
+        service.resume()
+        countDown(0.2)
+        try await waitForFire()
+        XCTAssertEqual(service.trackElapsed, again, accuracy: 0.5, "the timer fired before the move")
+    }
+
     func testAFinishedDownloadStartsOver() async throws {
         let store = NavidromeStore.shared
         let downloads = try XCTUnwrap(DownloadManager.resolveStoredPath("replay.mp3"))

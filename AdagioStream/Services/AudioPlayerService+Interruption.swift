@@ -880,6 +880,11 @@ extension AudioPlayerService {
             shufflePosition: queueContext?.shufflePosition ?? 0
         )
         startLibraryTrack(track, inQueue: queue, at: index, via: api)
+        // sn6g: until the seek is made the player is near 0, and a pause or the sleep timer
+        // would save that. The hold is the place they save (and show) meanwhile.
+        if hasSeek, let elapsedSeconds, let source = playbackSource {
+            sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: elapsedSeconds, atEnd: false)
+        }
         // S1: a track that follows by itself keeps playbackGeneration, so also check
         // the resumed track is still current before seeking.
         // ponytail: re-picking the very same track/index within 1s still gets
@@ -901,6 +906,7 @@ extension AudioPlayerService {
                 }
                 let ms = Int32(exactly: max(0, elapsed * 1000).rounded()) ?? Int32(max(0, elapsed * 1000))
                 self.mediaPlayer.time = VLCTime(int: ms)
+                self.sleepHold = nil  // the player has the place now
                 // Drop any pre-seek samples already sitting in the ring buffer
                 // so the render thread doesn't play a stray frame from position 0.
                 VLCAudioCallbackBridge.flushBuffer()
