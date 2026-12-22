@@ -161,6 +161,17 @@ public final class NavidromeLibraryViewModel: ObservableObject {
     /// Error message for the most recent playlist edit operation, if any.
     @Published public internal(set) var playlistEditError: String? = nil
 
+    /// True while a remove-by-index is waiting for the server. Another remove
+    /// is ignored meanwhile: its index may no longer match the server's list.
+    var isRemovingPlaylistTracks = false
+
+    /// Counts playlist detail loads; only the newest load's answer is used.
+    var playlistLoadGeneration = 0
+
+    /// The playlist whose screen is open (set by `resetPlaylistDetail(opening:)`).
+    /// Loads for any other playlist are not used.
+    var openPlaylistID: String?
+
     // MARK: - Search (1x1.2)
 
     /// Query string driving the current or last-completed search.
