@@ -1789,7 +1789,7 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testASyncRemovesOlderQueuedPlaces() async throws {
         let queue = ABSProgressSyncQueue.shared
-        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u")  // the book's
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
         let justNow = Int64(Date().timeIntervalSince1970 * 1000)  // after any earlier test's Delete All
         for item in ["queued", "another"] {
             await queue.enqueue(ABSProgressUpdate(libraryItemId: item, currentTime: 1, duration: length, lastUpdate: justNow), via: account)
@@ -1820,7 +1820,7 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     private func switchBooks(from sessionID: String) async throws {
         let queue = ABSProgressSyncQueue.shared
-        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u")  // the book's
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
         await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
         // The server doesn't take the place, so it can only be queued.
         try openBook([], files: 3, at: 2, path: "/file", sessionID: sessionID, item: "first")
@@ -1845,6 +1845,39 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertGreaterThan(place, atSwitch - 0.5)
         XCTAssertLessThan(place, atSwitch + 2)
         await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "first"), before: Date(), via: account)
+    }
+
+    /// The server no longer knows the session of a paused book: it is opened again, and the place
+    /// the server didn't take waits in the queue (second review of PR #58, point 2).
+    func testAPlaceOfAnExpiredSessionIsQueued() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "lapsed"), before: Date(), via: account)
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: "expired-p", item: "lapsed")
+        try await waitForSound()
+        service.pause()
+        let paused = service.audiobookGlobalTime
+        try await wait(4, "for the new session") { service.audiobookSession?.sessionID == "fresh" }
+        var queued: Double?
+        for _ in 0..<100 where queued == nil {
+            queued = await queue.pendingPosition(forBook: "lapsed", via: account)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(try XCTUnwrap(queued, "the place waits in the queue"), paused, accuracy: 0.01)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "lapsed"), before: Date(), via: account)
+    }
+
+    /// Picking the book that is playing again: /play answers with the server's place, which is
+    /// older than the one heard here (second review of PR #58, point 14).
+    func testPickingThePlayingBookAgainGoesOnFromHere() async throws {
+        try openBook([], files: 3, at: 6, path: "/file", item: "again")
+        try await waitForSound()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        let picked = service.audiobookCurrentGlobalTime
+        service.playAudiobook(Audiobook(id: "again", libraryItemId: "again", libraryId: "L", title: "Book", updatedAt: 0), via: api)
+        try await wait { service.audiobookSession?.sessionID == "fresh" }
+        XCTAssertGreaterThan(service.audiobookGlobalTime, picked - 0.5, "the server says 0")
     }
 
     // MARK: beads_mobilemusic-ri7v: a call or Siri during a book

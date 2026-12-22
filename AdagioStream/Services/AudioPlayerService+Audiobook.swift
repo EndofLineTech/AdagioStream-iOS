@@ -252,7 +252,7 @@ extension AudioPlayerService {
                 // server currentTime → book record. Never rewind past a position
                 // the user reached offline (ymf.6).
                 let resume = AudioPlayerService.resumePosition(
-                    override: startGlobalTime,
+                    override: startGlobalTime ?? self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId)),
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
                     bookCurrentTime: book.currentTime,
                 total: timeline.totalDuration
@@ -403,8 +403,10 @@ extension AudioPlayerService {
                     self.openingFailed("This episode has no playable audio.")
                     return
                 }
+                // Every caller's start is the server's place, so the one heard here goes first.
+                let here = self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id))
                 let resume = AudioPlayerService.resumePosition(
-                    override: startGlobalTime,
+                    override: here ?? startGlobalTime,
                     sessionCurrentTime: session.currentTime,
                     bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
                     total: timeline.totalDuration
@@ -1036,16 +1038,17 @@ extension AudioPlayerService {
                 // What was queued offline before is out of date, and would set the server back.
                 if (200...299).contains(status) {
                     await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent, via: api)
-                } else if status == 404, self.audiobookSession?.sessionID == sessionID {
+                    return
+                }
+                if status == 404, self.audiobookSession?.sessionID == sessionID {
                     // Only reopen if we're still playing this same book.
                     self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
                     self.reopenAudiobookSession(session)
-                } else {
-                    // Not taken (a 5xx, or a closed book's expired session): sent when the server
-                    // takes places again, unless it has a newer one by then (beads_mobilemusic-mla2).
-                    self.log.log("audiobook sync HTTP \(status) — place queued", category: .player)
-                    await ABSProgressSyncQueue.shared.enqueue(update, via: api)
                 }
+                // Not taken (a 5xx, or an expired session): sent when the server takes places
+                // again, unless it has a newer one by then (beads_mobilemusic-mla2).
+                self.log.log("audiobook sync HTTP \(status) — place queued", category: .player)
+                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             } catch {
                 self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
                 // Sent when the server can be reached again (beads_mobilemusic-mla2): the last
@@ -1053,6 +1056,12 @@ extension AudioPlayerService {
                 await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             }
         }
+    }
+
+    /// Where `key` is now, when it is the item playing: picked again, /play answers before its last
+    /// place is sent, with an older one (beads_mobilemusic-mla2).
+    private func loadedPlace(of key: ABSEpisodeProgressKey) -> Double? {
+        audiobookSession?.progressKey == key ? audiobookCurrentGlobalTime : nil
     }
 
     /// Opens a fresh `/play` session for `session` after a 404. Only its id and
