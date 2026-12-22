@@ -183,6 +183,8 @@ public actor AudiobookshelfAuth {
     private let username: String
     private let password: String
     private let session: URLSession
+    /// The account's ID on the phone, the provider's.
+    nonisolated let providerID: String
     /// Keychain key under which this provider's tokens are stored.
     private let tokenStoreKey: String
     /// See `TokenOwners`.
@@ -228,6 +230,7 @@ public actor AudiobookshelfAuth {
         self.host = host
         self.username = username
         self.password = password
+        self.providerID = providerID
         self.tokenStoreKey = "abs.tokens.\(providerID)"
         self.session = session ?? AudiobookshelfAuth.makeDefaultSession()
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad

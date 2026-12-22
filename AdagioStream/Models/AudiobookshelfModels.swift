@@ -408,9 +408,11 @@ public struct ABSProgressUpdate: Codable, Equatable {
     public let isFinished: Bool
     /// Client wall-clock (Unix millis) — the server uses it for last-writer-wins.
     public let lastUpdate: Int64
-    /// Whose place it is, see `AudiobookshelfAPI.placeOwner()`; nil when queued by a version
-    /// before 287, or with no user known. Never sent to the server (beads_mobilemusic-jl5g).
+    /// Whose place it is, see `AudiobookshelfAPI.placeOwner()`: a hash of the user, nil when no
+    /// user is known; and the account. Both nil when queued by a version before 287. Never sent
+    /// to the server (beads_mobilemusic-jl5g).
     var owner: String?
+    var account: String?
 
     public init(libraryItemId: String, episodeId: String? = nil, currentTime: Double, duration: Double, isFinished: Bool = false, lastUpdate: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
         self.libraryItemId = libraryItemId

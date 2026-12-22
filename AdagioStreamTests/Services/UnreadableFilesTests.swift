@@ -543,7 +543,8 @@ final class UnreadableFilesTests: XCTestCase {
 
         await queue.deleteAll()
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        await queue.enqueue(progress("new"), via: .queueTest(name: "u"))
+        // Made after the Delete All: one made before is refused.
+        await queue.enqueue(progress("new", updated: Int64(Date().timeIntervalSince1970 * 1000) + 1), via: .queueTest(name: "u"))
         let left = await queue.snapshot()
         XCTAssertEqual(left.map(\.libraryItemId), ["new"])
     }

@@ -42,10 +42,11 @@ public struct AudiobookshelfAPI {
         self.auth = auth
     }
 
-    /// Whose places this account may send or go on from (beads_mobilemusic-jl5g): its user on
-    /// its server. A place stores only a hash of that and the item, never the login.
+    /// Whose places this account may send or go on from (beads_mobilemusic-jl5g): the account,
+    /// and its user on its server. A place stores the account's ID and only a hash of the user,
+    /// the server and the item, never the login.
     func placeOwner() async -> ABSPlaceOwner {
-        ABSPlaceOwner(server: host.host?.lowercased() ?? "", users: await auth.users())
+        ABSPlaceOwner(account: auth.providerID, server: ABSPlaceOwner.server(host), users: await auth.users())
     }
 
     // MARK: - Libraries
@@ -343,9 +344,24 @@ public struct AudiobookshelfAPI {
 
 /// See `AudiobookshelfAPI.placeOwner()`.
 struct ABSPlaceOwner {
+    /// The account's ID on the phone: a place always has its account, also when no user is known.
+    let account: String
     let server: String
     /// The user ID first, then the user name. Empty when neither is known.
     let users: [String]
+
+    /// The server as typed in, in any case and with or without its scheme's port or a slash at the
+    /// end: host, port and path, as two servers can be on one machine (Android's `server()`).
+    /// Changing it strands the queued places of accounts whose user is in the owner hash.
+    static func server(_ url: URL) -> String {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let name = parts.host, !name.isEmpty else { return "" }
+        let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let defaultPort = ["http": 80, "https": 443][parts.scheme?.lowercased() ?? ""]
+        let port = parts.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        return (host.contains(":") ? "[\(host)]" : host) + port + path  // IPv6: its port stays apart
+    }
 
     /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.
     func key(for item: String) -> String? { keys(for: item).first }

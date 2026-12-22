@@ -181,7 +181,6 @@ final class ABSPlaceOwnerTests: XCTestCase {
     override func tearDown() {
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
-        try? FileManager.default.removeItem(at: file.appendingPathExtension("locked"))
     }
 
     private func queue(accounts: Int = 2) -> ABSProgressSyncQueue {
@@ -282,27 +281,82 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(sent.value, ["abs.example": [["old"]]])
     }
 
-    /// iOS can end the app before the first unlock: what changed meanwhile is in a file it can write then.
-    func testPlacesAndSyncsWhileLockedOutliveTheApp() async throws {
+    /// A sync that hangs and fails after a newer one went through: the server must not be set back
+    /// by the older place (review of PR #58, point 1).
+    func testAnOlderPlaceIsRefusedOnceTheServerHasANewerOne() async {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
-        let stored = queue()
-        await stored.enqueue(place("b", at: 20, updated: 1), via: ann)
-        await stored.enqueue(place("c", at: 5, updated: 1), via: ann)
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)  // locked
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let queue = queue()
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date(timeIntervalSince1970: 1), via: ann)  // 1000
+        await queue.enqueue(place("b", at: 10, updated: 4), via: ann)  // the first sync fails at last
+        let refused = await queue.pendingPosition(forBook: "b", via: ann)
+        XCTAssertNil(refused, "older than what the server took")
+        await queue.enqueue(place("b", at: 10, updated: 4), via: bob)
+        let bobs = await queue.pendingPosition(forBook: "b", via: bob)
+        XCTAssertEqual(bobs, 10, "Bob's server has no place of his")
 
-        let locked = queue()  // a start before the first unlock
-        await locked.enqueue(place("n", at: 60, updated: 2), via: ann)
-        await locked.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"), before: Date(), via: ann)
-        let written = try String(contentsOf: file.appendingPathExtension("locked"), encoding: .utf8)
-        for login in ["ann", "user-ann", "abs.example", "token"] { XCTAssertFalse(written.contains(login), login) }
+        await queue.enqueue(place("c", at: 50, updated: 9), via: ann)
+        await queue.flush(via: ann)
+        await queue.enqueue(place("c", at: 20, updated: 8), via: ann)  // failed before the flush
+        let afterFlush = await queue.pendingPosition(forBook: "c", via: ann)
+        XCTAssertNil(afterFlush, "the flush sent a newer one")
+        await queue.enqueue(place("c", at: 60, updated: 10), via: ann)
+        let newer = await queue.pendingPosition(forBook: "c", via: ann)
+        XCTAssertEqual(newer, 60)
+    }
 
-        let restarted = queue()  // ended by iOS, started again, still locked
-        let place = await restarted.pendingPosition(forBook: "n", via: ann)
-        XCTAssertEqual(place, 60)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        await restarted.flush(via: ann)
-        XCTAssertEqual(sent.value["abs.example"]?.flatMap { $0 }.sorted(), ["c", "n"], "never the older place of b")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.appendingPathExtension("locked").path))
+    /// A sync still running at Delete All finishes later: its place must not come back (point 3).
+    func testAPlaceMadeBeforeDeleteAllIsRefused() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let queue = queue()
+        let before = place("b", at: 30, updated: Int64(Date().timeIntervalSince1970 * 1000) - 1)
+        await queue.deleteAll()
+        await queue.enqueue(before, via: ann)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let after = place("c", at: 40, updated: Int64(Date().timeIntervalSince1970 * 1000) + 1)
+        await queue.enqueue(after, via: ann)
+        let left = await queue.snapshot()
+        XCTAssertEqual(left.map(\.libraryItemId), ["c"])
+    }
+
+    /// Single sign-on with no user name, and no token that can be read: the place is still its
+    /// account's, and no other account's (point 5).
+    func testAnAccountWithNoKnownUserKeepsItsPlaces() async {
+        let sso = AudiobookshelfAPI.queueTest(name: "", account: "sso-1")
+        let other = AudiobookshelfAPI.queueTest(name: "", account: "sso-2")
+        let queue = queue()
+        await queue.enqueue(place("b", at: 30), via: sso)
+        let mine = await queue.pendingPosition(forBook: "b", via: sso)
+        let theirs = await queue.pendingPosition(forBook: "b", via: other)
+        XCTAssertEqual(mine, 30)
+        XCTAssertNil(theirs)
+        await queue.enqueue(place("b", at: 50, updated: 2), via: other)
+        let still = await queue.pendingPosition(forBook: "b", via: sso)
+        XCTAssertEqual(still, 30, "not merged with the other account's")
+        await queue.flush(via: sso)
+        XCTAssertEqual(sent.value, ["abs.example": [["b"]]])
+    }
+
+    /// The server is its host, port and path: typed in another case, or with its default port or
+    /// a slash at the end, it is the same one; another port or path is another server (point 6).
+    func testTheServerIsHostPortAndPath() async {
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "https://ABS.Example:443/")!), "abs.example")
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:80/Books//")!), "abs.example/Books")
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://abs.example:13378")!), "abs.example:13378")
+        XCTAssertEqual(ABSPlaceOwner.server(URL(string: "http://[fe80::1]:8080/abs/")!), "[fe80::1]:8080/abs")
+
+        let typed = AudiobookshelfAPI.queueTest(host: "https://ABS.example:443/", name: "ann")
+        let same = AudiobookshelfAPI.queueTest(host: "https://abs.example", name: "ann")
+        let port = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "ann")
+        let path = AudiobookshelfAPI.queueTest(host: "https://abs.example/other", name: "ann")
+        let queue = queue()
+        await queue.enqueue(place("b", at: 30), via: typed)
+        let forSame = await queue.pendingPosition(forBook: "b", via: same)
+        let forPort = await queue.pendingPosition(forBook: "b", via: port)
+        let forPath = await queue.pendingPosition(forBook: "b", via: path)
+        XCTAssertEqual(forSame, 30)
+        XCTAssertNil(forPort, "another server on the same machine")
+        XCTAssertNil(forPath, "another server behind the same host")
     }
 }
 
@@ -317,12 +371,14 @@ final class NSLockedBox<Value>: @unchecked Sendable {
 
 extension AudiobookshelfAPI {
     /// A made-up account for queue tests; `userID` goes in its token, as Audiobookshelf does.
-    static func queueTest(host: String = "https://abs.example", name: String = "ann", userID: String? = nil) -> AudiobookshelfAPI {
+    /// Each made-up account is another one, unless `account` says otherwise.
+    static func queueTest(host: String = "https://abs.example", name: String = "ann", userID: String? = nil,
+                          account: String? = nil) -> AudiobookshelfAPI {
         let url = URL(string: host)!
         let payload = userID.map { Data(#"{"userId":"\#($0)","type":"access"}"#.utf8).base64EncodedString() }
         let token = payload.map { "eyJhbGciOiJIUzI1NiJ9.\($0.replacingOccurrences(of: "=", with: "")).c2lnbmF0dXJl" } ?? "token"
         let auth = AudiobookshelfAuth(
-            host: url, username: name, password: "p", providerID: "queue-test", session: MockURLProtocolHandler.makeSession(),
+            host: url, username: name, password: "p", providerID: account ?? "\(host) \(name) \(userID ?? "")", session: MockURLProtocolHandler.makeSession(),
             loadTokens: { _ in .init(accessToken: token, refreshToken: "r") }, saveTokens: { _, _ in }, clearTokens: { _ in }
         )
         return AudiobookshelfAPI(host: url, auth: auth)
