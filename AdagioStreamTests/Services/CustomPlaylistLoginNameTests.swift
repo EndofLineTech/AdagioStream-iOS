@@ -121,4 +121,28 @@ final class CustomPlaylistLoginNameTests: XCTestCase {
         await next.waitUntilPersisted()
         XCTAssertEqual(saved, [CustomPlaylistManager.withoutLoginNames(input)])
     }
+
+    // beads_mobilemusic-x1mr: Foundation reads http://bob:12/ss@h.example/x as host "bob", port 12, no login.
+    func testRenamesALoginFoundationReadsAsHostAndPort() {
+        let url = URL(string: "http://bob:12/ss@h.example/x")!
+        for name in ["Radio bob:12/ss", "Radio 12/ss", "bob@h.example"] {
+            XCTAssertTrue(ShareURLValidation.nameHoldsLogin(name, url: url), name)
+        }
+        XCTAssertFalse(ShareURLValidation.nameHoldsLogin("Kitchen Radio", url: url))
+        let renamed = CustomPlaylistManager.withoutLoginNames([CustomPlaylist(name: "P", groups: [
+            CustomPlaylistGroup(name: "G", entries: [entry("Radio bob:12/ss", url.absoluteString)])])])
+        XCTAssertEqual(renamed[0].groups[0].entries[0].name, "Shared Stream")
+    }
+
+    /// Ordinary addresses: chosen names stay, as before x1mr.
+    func testOrdinaryAddressesKeepChosenNames() {
+        for address in ["http://example.com/live/1.ts", "http://alice:secret@example.com/1.ts",
+                        "http://example.com/x?u=alice@example.org", "http://example.com:8080/x",
+                        "http://[2001:db8::1]:8080/x", "http://example.com:8080/live/alice/secret/1.ts"] {
+            let url = URL(string: address)!
+            for name in ["Kitchen Radio", "BBC 1", "ESPN @ Night", "alice"] {
+                XCTAssertFalse(ShareURLValidation.nameHoldsLogin(name, url: url), "\(name) \(address)")
+            }
+        }
+    }
 }

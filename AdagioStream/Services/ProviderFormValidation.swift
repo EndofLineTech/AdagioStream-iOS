@@ -117,7 +117,10 @@ enum ProviderFormValidation {
     /// the login counts as no name (`ShareURLValidation.usableName`): the share sheet can fill it with the
     /// address, and an older extension queued the address as the name.
     static func sharedEntryName(typed: String?, url: URL) -> String {
-        ShareURLValidation.usableName(typed, url: url) ?? url.displayHost ?? "Shared Stream"
+        if let name = ShareURLValidation.usableName(typed, url: url) { return name }
+        // Never a host that is a user name: Foundation reads `http://bob:12/ss@h/x` as host `bob` (x1mr).
+        let users = ShareURLValidation.logins(url.absoluteString).map { $0.user.lowercased() }
+        return url.displayHost.flatMap { users.contains($0.lowercased()) ? nil : $0 } ?? "Shared Stream"
     }
 
     struct ManualEntryResult: Equatable {
