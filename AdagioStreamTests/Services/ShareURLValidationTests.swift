@@ -83,4 +83,57 @@ final class ShareURLValidationTests: XCTestCase {
         XCTAssertEqual(ShareURLValidation.pendingEntry(url: url, typedName: "\nKitchen Radio\n"),
                        ["url": url.absoluteString, "name": "Kitchen Radio"])
     }
+
+    // MARK: - beads_mobilemusic-x1mr: Foundation reads http://bob:12/ss@h.example/x as host "bob", port 12
+
+    private let misread = URL(string: "http://bob:12/ss@h.example/x")!
+
+    func testUsableNameDropsTheLoginFoundationReadsAsHostAndPort() {
+        for typed in ["bob", "Bob's radio", "12/ss", "Radio 12/ss", "bob:12/ss"] {
+            XCTAssertNil(ShareURLValidation.usableName(typed, url: misread), typed)
+            XCTAssertNil(ShareURLValidation.pendingEntry(url: misread, typedName: typed)["name"], typed)
+        }
+        XCTAssertEqual(ShareURLValidation.usableName("Kitchen Radio", url: misread), "Kitchen Radio")
+    }
+
+    private func logins(_ address: String) -> [String] {
+        ShareURLValidation.logins(address).map { "\($0.user):\($0.password)@\($0.host)" }
+    }
+
+    func testLoginsReadsEachLaterAtAsACandidate() {
+        XCTAssertEqual(logins(misread.absoluteString), ["bob:12/ss@h.example"])
+        XCTAssertEqual(logins("http://a:b@c@h.example/x"), ["a:b@c@h.example", "a:b@c@h.example"])
+        // A port and path count only when a host and / ? # : follow the @ (as Android's UrlSanitizer).
+        XCTAssertEqual(logins("http://example.com:8080/x?e=a@b.c"), [])
+        XCTAssertEqual(logins("http://bob:12/ss@h.example"), ["bob:12/ss@h.example"], "nothing after the host")
+    }
+
+    /// Ordinary addresses give only the login a URL parser reads, so they behave as before.
+    func testLoginsOfOrdinaryAddressesIsTheParsedLoginAlone() {
+        let cases: [(String, [String])] = [
+            ("http://example.com/live/1.ts", []),
+            ("http://alice:secret@example.com/1.ts", ["alice:secret@example.com"]),
+            ("http://alice@example.com/1.ts", ["alice:@example.com"]),
+            ("http://example.com/x?u=alice@example.org", []),
+            ("http://[2001:db8::1]:8080/x", []),
+            ("http://example.com:8080/live/alice/secret/1.ts", []),
+            ("http://alice:secret@example.com:8080/live/alice/secret/1.ts", ["alice:secret@example.com:8080"]),
+        ]
+        for (address, want) in cases { XCTAssertEqual(logins(address), want, address) }
+    }
+
+    /// 8 KB of `@` after a colon: at most 256 short candidates, so this stays linear (Android PR #136).
+    func testAHostileAddressStaysFastAndSmall() throws {
+        let url = try XCTUnwrap(URL(string: "http://bob:12/" + String(repeating: "@x/", count: 2_700)))
+        let start = Date()
+        let logins = ShareURLValidation.logins(url.absoluteString)
+        XCTAssertLessThanOrEqual(logins.count, 258)
+        XCTAssertTrue(logins.allSatisfy { $0.user.count + $0.password.count + $0.host.count <= 600 })
+        for _ in 0..<20 {
+            _ = ShareURLValidation.usableName("Kitchen Radio", url: url)
+            _ = ShareURLValidation.nameHoldsLogin("Kitchen Radio", url: url)
+            _ = ProviderFormValidation.sharedEntryName(typed: nil, url: url)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    }
 }
