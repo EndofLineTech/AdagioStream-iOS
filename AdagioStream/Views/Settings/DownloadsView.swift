@@ -104,9 +104,9 @@ struct DownloadsView: View {
             // Audiobook downloads (E4 / 6b5.2) — additive; music section above unchanged.
             if !completedBookDownloads.isEmpty {
                 Section {
-                    ForEach(completedBookDownloads, id: \.id) { record in
+                    ForEach(completedBookDownloads, id: \.downloadKey) { record in
                         DownloadedAudiobookRow(record: record) {
-                            downloadManager.deleteBookDownload(itemID: record.id)
+                            downloadManager.deleteDownload(record)
                         }
                     }
                 } header: {
@@ -118,11 +118,9 @@ struct DownloadsView: View {
             // title so an episode reads distinctly from an audiobook row.
             if !completedEpisodeDownloads.isEmpty {
                 Section {
-                    ForEach(completedEpisodeDownloads, id: \.id) { record in
+                    ForEach(completedEpisodeDownloads, id: \.downloadKey) { record in
                         DownloadedEpisodeRow(record: record) {
-                            if let ids = AudiobookDownloadRecord.parseEpisodeRecordID(record.id) {
-                                downloadManager.deleteEpisodeDownload(showID: ids.showID, episodeID: ids.episodeID)
-                            }
+                            downloadManager.deleteDownload(record)
                         }
                     }
                 } header: {

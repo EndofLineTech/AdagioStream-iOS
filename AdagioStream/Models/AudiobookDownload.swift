@@ -71,11 +71,13 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     /// from before this migration decode as `nil` (added via nullable
     /// `ALTER TABLE ADD COLUMN`, no default; see NavidromeStore v6 migration).
     public var currentTime: TimeInterval?
-    /// The Audiobookshelf account (provider id) that downloaded this row
-    /// (beads_mobilemusic-oi1h). Accounts can share an item id and this row is
-    /// the one copy on the device, so only its owner's auto-delete removes it.
-    /// `nil` on rows saved before owners: nothing stored ties them to one
-    /// account, so they are kept (v7 migration).
+    /// The Audiobookshelf account (provider id) this copy is for
+    /// (beads_mobilemusic-oi1h). Rows are keyed by (id, accountID): each
+    /// account has its own copy, and another account's request makes its own
+    /// row (beads_mobilemusic-r1kr). Never changes. `nil` on rows saved before
+    /// owners: nothing stored ties them to one account, so no account sees,
+    /// removes or auto-deletes them; only the storage screen lists them.
+    /// Stored as '' (the key can't hold NULL), like Android's blank owner.
     public var accountID: String?
 
     public init(
@@ -108,6 +110,10 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         self.accountID = accountID
     }
 
+    /// Unique across rows (one item can have a row per account): list identity.
+    public var downloadKey: String { Self.downloadKey(id: id, accountID: accountID) }
+    public static func downloadKey(id: String, accountID: String?) -> String { "\(accountID ?? "")#\(id)" }
+
     /// True when every file in the manifest is present on disk.
     public var allFilesPresent: Bool {
         !files.isEmpty && files.allSatisfy { $0.isPresent }
@@ -136,7 +142,8 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         // Nullable, no default (v6 migration) — absent/NULL on rows persisted
         // before this field existed decodes cleanly as nil.
         currentTime = row[Columns.currentTime]
-        accountID = row[Columns.accountID]  // nullable (v7): old rows decode as nil
+        let owner: String? = row[Columns.accountID]  // '' since v8, NULL before: both mean no owner
+        accountID = owner?.isEmpty == false ? owner : nil
     }
 
     public func encode(to container: inout PersistenceContainer) throws {
@@ -152,7 +159,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         container[Columns.createdAt] = createdAt
         container[Columns.updatedAt] = updatedAt
         container[Columns.currentTime] = currentTime
-        container[Columns.accountID] = accountID
+        container[Columns.accountID] = accountID ?? ""
     }
 }
 

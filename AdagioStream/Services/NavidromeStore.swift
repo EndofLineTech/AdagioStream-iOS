@@ -351,6 +351,50 @@ public final class NavidromeStore {
             try db.execute(sql: "ALTER TABLE audiobook_downloads ADD COLUMN accountID TEXT")
         }
 
+        // ── v8: one row per account (beads_mobilemusic-r1kr, Android aqd3) ────
+        // Keyed by (id, accountID) so each account has its own copy. SQLite
+        // can't change a primary key in place: copy every row as it is into a
+        // new table, then swap. Owners, places and file paths are kept and no
+        // file is touched; a row with no owner stays without one ('' as the
+        // key can't hold NULL). The old key was `id` alone, so no two rows can
+        // collide. GRDB runs it in one transaction: a failure leaves v7 as is.
+        m.registerMigration("keyAudiobookDownloadsByAccount") { db in
+            try db.execute(sql: """
+                CREATE TABLE audiobook_downloads_new (
+                    id           TEXT NOT NULL,
+                    accountID    TEXT NOT NULL DEFAULT '',
+                    title        TEXT NOT NULL,
+                    author       TEXT,
+                    coverPath    TEXT,
+                    duration     REAL,
+                    status       TEXT NOT NULL CHECK(
+                                     status IN (
+                                         'queued',
+                                         'downloading',
+                                         'paused',
+                                         'completed',
+                                         'failed'
+                                     )
+                                 ),
+                    filesJSON    TEXT NOT NULL,
+                    chaptersJSON TEXT NOT NULL,
+                    error        TEXT,
+                    createdAt    INTEGER NOT NULL,
+                    updatedAt    INTEGER NOT NULL,
+                    currentTime  REAL,
+                    PRIMARY KEY (id, accountID)
+                )
+                """)
+            try db.execute(sql: """
+                INSERT INTO audiobook_downloads_new
+                    (id, accountID, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime)
+                SELECT id, IFNULL(accountID, ''), title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime
+                FROM audiobook_downloads
+                """)
+            try db.execute(sql: "DROP TABLE audiobook_downloads")
+            try db.execute(sql: "ALTER TABLE audiobook_downloads_new RENAME TO audiobook_downloads")
+        }
+
         return m
     }()
 }
@@ -622,15 +666,24 @@ extension NavidromeStore {
 
     // MARK: - Audiobook download CRUD (v5 schema — E3 / mkj.1)
 
-    /// Upserts a book download record (INSERT OR REPLACE by book id).
+    /// Upserts a download record (INSERT OR REPLACE by (id, accountID)).
     public func upsert(audiobookDownload record: AudiobookDownloadRecord) throws {
         try writer.write { db in try record.save(db) }
     }
 
-    /// Fetches the download record for a book, or `nil` if not downloaded.
-    public func audiobookDownload(forBook bookId: String) throws -> AudiobookDownloadRecord? {
+    /// `accountID`'s copy of a book or episode (`nil`: the row with no owner),
+    /// or `nil` if it has none. Never another account's (beads_mobilemusic-r1kr).
+    public func audiobookDownload(forBook bookId: String, accountID: String?) throws -> AudiobookDownloadRecord? {
         try writer.read { db in
-            try AudiobookDownloadRecord.fetchOne(db, key: bookId)
+            try AudiobookDownloadRecord.fetchOne(db, key: Self.audiobookDownloadKey(bookId, accountID))
+        }
+    }
+
+    /// Every account's rows of one id. Only for placing a file task from an
+    /// older build, which names no account (beads_mobilemusic-r1kr).
+    public func audiobookDownloads(forBook bookId: String) throws -> [AudiobookDownloadRecord] {
+        try writer.read { db in
+            try AudiobookDownloadRecord.filter(Column("id") == bookId).fetchAll(db)
         }
     }
 
@@ -656,44 +709,55 @@ extension NavidromeStore {
     /// kickback fix) — the hot ~20s playback-sync tick was doing a read +
     /// full-row `save(db)`, re-serializing filesJSON/chaptersJSON (tens of KB)
     /// through the single writer queue on every tick, alongside bulk library
-    /// syncs. `filter(key:).updateAll` is a genuine SQL UPDATE ... WHERE id = ?
-    /// — 0 rows affected (never an INSERT) when `id` has no row, preserving the
-    /// old read-then-no-op guard without the read. Uses the async writer API
+    /// syncs. `filter(key:).updateAll` is a genuine SQL UPDATE ... WHERE key
+    /// — 0 rows affected (never an INSERT) when `accountID` has no row of `id`,
+    /// preserving the old read-then-no-op guard without the read. Uses the async writer API
     /// so a caller on the main actor (`DownloadManager.updateDownloadedCurrentTime`)
     /// doesn't block synchronously on writer-queue contention.
-    public func updateAudiobookDownloadCurrentTime(id: String, currentTime: Double) async throws {
+    public func updateAudiobookDownloadCurrentTime(id: String, accountID: String, currentTime: Double) async throws {
         let updatedAt = Int(Date().timeIntervalSince1970)
         try await writer.write { db in
             try AudiobookDownloadRecord
-                .filter(key: id)
+                .filter(key: Self.audiobookDownloadKey(id, accountID))
                 .updateAll(db, Column("currentTime").set(to: currentTime), Column("updatedAt").set(to: updatedAt))
         }
     }
 
-    /// Deletes a book download row and every on-disk file in its manifest.
-    public func deleteAudiobookDownload(forBook bookId: String) throws {
-        if let record = try audiobookDownload(forBook: bookId) {
-            for file in record.files {
-                if let path = file.localPath {
-                    DownloadManager.removeStoredFile(atPath: path)   // gnm.2: containment-checked
-                }
-            }
-        }
-        try writer.write { db in
-            _ = try AudiobookDownloadRecord.deleteOne(db, key: bookId)
-        }
-    }
-
-    /// Deletes a download row only when `accountID` owns it, checked in the same
-    /// write (beads_mobilemusic-oi1h). Returns the deleted row, `nil` if kept.
-    /// Files are the caller's to remove.
-    public func deleteAudiobookDownload(forBook bookId: String, ownedBy accountID: String) throws -> AudiobookDownloadRecord? {
-        try writer.write { db in
-            guard let record = try AudiobookDownloadRecord.fetchOne(db, key: bookId),
-                  record.accountID == accountID else { return nil }
+    /// Deletes `accountID`'s copy (`nil`: the row with no owner) and every
+    /// on-disk file in its manifest; another account's copy stays
+    /// (beads_mobilemusic-r1kr). Returns the deleted row, `nil` if there was none.
+    @discardableResult
+    public func deleteAudiobookDownload(forBook bookId: String, accountID: String?) throws -> AudiobookDownloadRecord? {
+        let record: AudiobookDownloadRecord? = try writer.write { db in
+            guard let record = try AudiobookDownloadRecord.fetchOne(db, key: Self.audiobookDownloadKey(bookId, accountID)) else { return nil }
             try record.delete(db)
             return record
         }
+        for path in record?.files.compactMap(\.localPath) ?? [] {
+            DownloadManager.removeStoredFile(atPath: path)   // gnm.2: containment-checked
+        }
+        return record
+    }
+
+    /// Gives every row with no owner (saved before owners) to `accountID`, the
+    /// only Audiobookshelf account (beads_mobilemusic-du1o, Android m4no). Only
+    /// the owner changes: file paths are stored in the row, so files, place
+    /// and status stay. OR IGNORE: a row whose item `accountID` already has
+    /// its own copy of is skipped, so that copy is never overwritten and the
+    /// ownerless one stays. One transaction; a second run gives nothing more.
+    /// `kept` is the ownerless rows left.
+    public func giveOwnerlessAudiobookDownloads(to accountID: String) throws -> (given: Int, kept: Int) {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE OR IGNORE audiobook_downloads SET accountID = ? WHERE accountID = ''", arguments: [accountID])
+            let given = db.changesCount
+            let kept = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM audiobook_downloads WHERE accountID = ''") ?? 0
+            return (given, kept)
+        }
+    }
+
+    /// The `audiobook_downloads` key of one account's copy; no owner is stored as ''.
+    private static func audiobookDownloadKey(_ id: String, _ accountID: String?) -> [String: (any DatabaseValueConvertible)?] {
+        ["id": id, "accountID": accountID ?? ""]
     }
 
     // MARK: - Download CRUD (v2 schema)

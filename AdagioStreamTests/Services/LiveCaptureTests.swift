@@ -45,10 +45,22 @@ final class LiveCaptureTests: XCTestCase {
         return store
     }
 
-    private func wait(_ timeout: TimeInterval = 8, _ what: String = "", line: UInt = #line, until done: () -> Bool) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !done(), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
-        XCTAssertTrue(done(), "timed out \(what); events: \(events.names)", line: line)
+    /// For waits that only say "eventually". A first connection may take the
+    /// app 60 s; on a shared CI Mac it took over 8 s, with nothing wrong.
+    /// Waits whose time is what's tested pass their own.
+    private static let eventually: TimeInterval = 30
+
+    private func wait(_ timeout: TimeInterval = eventually, _ what: String = "", line: UInt = #line, until done: () -> Bool) {
+        // Counted in looks, not by the clock, as in SleepTimerPlayerTests: a test
+        // process stalled for seconds doesn't use the time up before the capture
+        // thread has had its turn.
+        var left = timeout
+        while !done(), left > 0 {
+            let start = Date()
+            Thread.sleep(forTimeInterval: 0.02)
+            left -= min(Date().timeIntervalSince(start), 0.1)
+        }
+        XCTAssertTrue(done(), "timed out \(what); events: \(events.names) requests: \(server?.requests.map(\.path) ?? [])", line: line)
     }
 
     private func bytes(_ store: TimeShiftStore) -> Data {
@@ -83,7 +95,7 @@ final class LiveCaptureTests: XCTestCase {
             server = LocalStreamServer { $0.head("200 OK", ["Content-Type: \(type)"]); $0.send(body); while !$0.isHungUp { usleep(10_000) } }
             let before = events.all.count
             capture()
-            wait(8, type) { events.all.count > before }
+            wait(Self.eventually, type) { events.all.count > before }
             XCTAssertTrue(events.isDirect, type)
             XCTAssertEqual(server.requests.count, 1)
         }
@@ -112,7 +124,7 @@ final class LiveCaptureTests: XCTestCase {
             server = LocalStreamServer { $0.head(status) }  // 200 with an empty body
             let before = events.all.count
             capture()
-            wait(8, status) { events.all.count > before }
+            wait(Self.eventually, status) { events.all.count > before }
             XCTAssertTrue(events.names.last!.hasPrefix("failed"), "\(status): \(events.names)")
             XCTAssertFalse(events.names.last!.contains("127.0.0.1"), "no URL in what gets logged")
         }
@@ -154,7 +166,7 @@ final class LiveCaptureTests: XCTestCase {
             server = LocalStreamServer { $0.head("302 Found", ["Location: \(location)", "Content-Length: 0"]) }
             let before = events.all.count
             capture()
-            wait(8, location) { events.all.count > before }
+            wait(Self.eventually, location) { events.all.count > before }
             // URLSession itself fails the last one: an error, as for a dead server.
             XCTAssertTrue(events.isDirect || events.names.last!.hasPrefix("failed"), "\(location): \(events.names)")
             XCTAssertLessThanOrEqual(server.requests.count, Constants.TimeShift.maxRedirects + 1)
@@ -173,7 +185,7 @@ final class LiveCaptureTests: XCTestCase {
                 sleep(2)
             }
             let store = capture()
-            wait(8, reply) { store.snapshot.received == 16_000 && events.names.contains("title: A - B") }
+            wait(Self.eventually, reply) { store.snapshot.received == 16_000 && events.names.contains("title: A - B") }
             XCTAssertEqual(bytes(store), audio.prefix(16_000), reply)
             XCTAssertEqual(server.requests[0].headers["icy-metadata"], "1")
         }
@@ -252,30 +264,29 @@ final class LiveCaptureTests: XCTestCase {
     }
 
     /// Whichever arrives first, the refusal or the response that carries it.
+    /// The hard order is forced: the reader is suspended while the refusal and
+    /// then the 302 come in, so it wakes up to both. (Busy threads made that
+    /// likely but not certain, and starved the reader on a 3-core CI machine.)
     func testARefusedRedirectIsNeverJustAStatus() {
         let lock = NSLock()
-        var statuses = 0, refusals = 0, isDone = false, busyUntil = Date.distantPast
-        // A machine that is busy as the answer comes, so the reader wakes up late.
-        // Only then: busy all the time, a 3-core CI machine never let the reader
-        // run, and ten opens of up to 5 s took over 60 s.
+        var statuses = 0, refusals = 0, readerPort: mach_port_t = 0
         server = LocalStreamServer { connection in
-            lock.withLock { busyUntil = Date().addingTimeInterval(0.1) }
-            connection.head("302 Found", ["Location: rtsp://example.invalid/x", "Content-Length: 0"])
+            // Made before the suspension: the reader may not be holding a lock this needs.
+            let reply = Data("HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: rtsp://example.invalid/x\r\nContent-Length: 0\r\n\r\n".utf8)
+            usleep(200_000)  // the reader is waiting for the answer by now
+            let reader = lock.withLock { readerPort }
+            thread_suspend(reader)
+            connection.send(reply)
+            // Both callbacks run meanwhile. If they're slower, the reader sees the
+            // refusal first: this open proves less, but can't fail.
+            usleep(1_000_000)
+            thread_resume(reader)
         }
         let url = server.url("/")
-        for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
-            let thread = Thread {
-                while !lock.withLock({ isDone }) {
-                    let end = lock.withLock { busyUntil }
-                    if Date() < end { while Date() < end {} } else { usleep(1_000) }
-                }
-            }
-            thread.qualityOfService = .userInitiated
-            thread.start()
-        }
         let finished = expectation(description: "all opened")
         let reader = Thread {
-            for _ in 0..<10 {
+            lock.withLock { readerPort = pthread_mach_thread_np(pthread_self()) }
+            for _ in 0..<3 {
                 let http = HTTPStream()
                 do {
                     _ = try http.open(url, timeout: 5)
@@ -287,10 +298,8 @@ final class LiveCaptureTests: XCTestCase {
             }
             finished.fulfill()
         }
-        reader.qualityOfService = .utility
         reader.start()
         wait(for: [finished], timeout: 60)
-        lock.withLock { isDone = true }
         XCTAssertEqual(lock.withLock { statuses }, 0)
         XCTAssertGreaterThan(lock.withLock { refusals }, 0)
     }
@@ -441,7 +450,7 @@ final class LiveCaptureTests: XCTestCase {
             serveHLS { lines, _ in lines.append(extra) }
             let before = events.all.count
             capture("/media.m3u8")
-            wait(8, extra) { events.all.count > before }
+            wait(Self.eventually, extra) { events.all.count > before }
             XCTAssertTrue(events.isDirect)
         }
         server.stop()

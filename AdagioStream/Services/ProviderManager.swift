@@ -124,8 +124,10 @@ public final class ProviderManager: ObservableObject {
     /// possible if the others are in `undecodableProviders`.
     @Published public private(set) var accountsProblem: StoredAccountsProblem?
     /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
-    /// Every save writes them back.
+    /// A save keeps them as stored; see `AccountList`.
     private var undecodableProviders: [Any] = []
+    /// The accounts as this device last read or saved them: a save merges from these.
+    private var savedProviders: [Provider] = []
     var hasUnknownAccounts: Bool { !undecodableProviders.isEmpty }
     /// Why a favorite or group was not changed. Separate from `error`, which is about loading.
     @Published var refusedChange: String?
@@ -145,6 +147,8 @@ public final class ProviderManager: ObservableObject {
     var providerChannelLoader: (@MainActor (Provider) async throws -> [Channel])?
     /// Test seam for observing the exact candidates and selection sent to SXM.
     var sxmChannelMatcher: (([Channel], Set<String>) -> Void)?
+    /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
+    var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
 
     public convenience init() {
         self.init(
@@ -262,6 +266,9 @@ public final class ProviderManager: ObservableObject {
     func resetAfterDeletingAllData() {
         channelLoad?.cancel()
         providers = []
+        savedProviders = []
+        // Else the next save, which reads nothing, would store them again.
+        undecodableProviders = []
         favoriteOrder = []
         favoriteGroupOrder = []
         savedEnabledGroups = nil
@@ -303,21 +310,15 @@ public final class ProviderManager: ObservableObject {
             return
         }
         undecodableProviders = []
+        savedProviders = []
         guard let data else {
             await loadProvidersFromOldFile()
             return
         }
-        // One by one, so an account this version doesn't know leaves the others alone.
-        let stored = try? JSONSerialization.jsonObject(with: data) as? [Any]
-        var decoded: [Provider] = []
-        for account in stored ?? [] {
-            if let json = try? JSONSerialization.data(withJSONObject: account, options: .fragmentsAllowed),
-               let provider = try? JSONDecoder().decode(Provider.self, from: json) {
-                decoded.append(provider)
-            } else {
-                undecodableProviders.append(account)
-            }
-        }
+        let stored = AccountList.decode(data)
+        let decoded = stored?.known ?? []
+        undecodableProviders = stored?.unknown ?? []
+        savedProviders = decoded
         if stored == nil || !undecodableProviders.isEmpty {
             DebugLogger.shared.log(
                 "loadProviders: \(decoded.count) accounts read, \(undecodableProviders.count) not understood",
@@ -326,13 +327,15 @@ public final class ProviderManager: ObservableObject {
         }
         providers = decoded
         accountsProblem = stored == nil || (decoded.isEmpty && !undecodableProviders.isEmpty) ? .undecodable : nil
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
     }
 
     /// Migration: load from plaintext file, move to Keychain, delete file
     private func loadProvidersFromOldFile() async {
         providers = await read(Constants.StorageKeys.providers) ?? []
         accountsProblem = unreadable[Constants.StorageKeys.providers]
-        if !providers.isEmpty, (try? store(providers)) != nil {
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
+        if !providers.isEmpty, (try? await storeProviders(providers)) != nil {
             await persistence.delete(Constants.StorageKeys.providers)
         }
     }
@@ -379,15 +382,8 @@ public final class ProviderManager: ObservableObject {
                     "\(context)[\(provider.name)]: Subsonic ping OK",
                     category: .providers
                 )
-            } catch let apiError as NavidromeAPI.APIError {
-                error = apiError.errorDescription ?? "Connection failed."
-                DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(apiError.redactedForLog)",
-                    category: .providers
-                )
-                return false
             } catch {
-                self.error = error.localizedDescription
+                self.error = NavidromeAPI.userMessage(for: error, fallback: "Connection failed.")
                 DebugLogger.shared.log(
                     "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(error.redactedForLog)",
                     category: .providers
@@ -508,7 +504,7 @@ public final class ProviderManager: ObservableObject {
             .union(savedEnabledGroups ?? [])
             .union(favoriteGroupOrder)
 
-        guard saveProviders(providers + [provider]) else {
+        guard await saveProviders(providers + [provider]) else {
             await auth?.undoStoreTokens()
             return false
         }
@@ -567,7 +563,7 @@ public final class ProviderManager: ObservableObject {
     @discardableResult
     public func deleteProvider(_ provider: Provider) async -> Bool {
         guard await canChangeProviders(),
-              saveProviders(providers.filter { $0.id != provider.id }) else { return false }
+              await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
         await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         if providers.isEmpty {
@@ -611,7 +607,7 @@ public final class ProviderManager: ObservableObject {
         let old = providers[index]
         var updated = providers
         updated[index] = provider
-        guard saveProviders(updated) else {
+        guard await saveProviders(updated) else {
             await auth?.undoStoreTokens()
             return false
         }
@@ -628,7 +624,7 @@ public final class ProviderManager: ObservableObject {
         guard let index = providers.firstIndex(where: { $0.id == provider.id }) else { return true }
         var updated = providers
         updated[index].isEnabled.toggle()
-        guard saveProviders(updated) else { return false }
+        guard await saveProviders(updated) else { return false }
         await loadChannels()
         return true
     }
@@ -679,14 +675,25 @@ public final class ProviderManager: ObservableObject {
         return nil
     }
 
-    /// Stores `changed` and then makes it the list in memory. False, with `error` set and
-    /// the list as it was, when it can't be stored.
-    private func saveProviders(_ changed: [Provider]) -> Bool {
+    /// Merges `changed` into the stored accounts, which another device may have changed, and
+    /// makes the result the list in memory. False, with `error` set and nothing stored, when
+    /// the stored accounts can't be read or saved, or when an account changed here was deleted
+    /// on another device; see `AccountList`.
+    private func saveProviders(_ changed: [Provider]) async -> Bool {
         do {
-            try store(changed)
-            providers = changed
-            accountsProblem = changed.isEmpty && !undecodableProviders.isEmpty ? .undecodable : nil
+            try await storeProviders(changed)
+            giveOwnerlessDownloadsToTheOnlyABSAccount()   // the first ABS account may just have come
             return true
+        } catch let refused as AccountList.SaveError {
+            DebugLogger.shared.log("saveProviders: refused — \(refused)", category: .providers)
+            switch refused {
+            case .deletedElsewhere:
+                await loadProviders()
+                error = "This account was deleted, so nothing was changed."
+            case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
+            case .notAList: error = StoredAccountsProblem.undecodable.message(for: "saved accounts")
+            }
+            return false
         } catch {
             DebugLogger.shared.log("saveProviders: FAILED — \(error.redactedForLog)", category: .providers)
             self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
@@ -694,12 +701,24 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
-    private func store(_ accounts: [Provider]) throws {
-        var data = try JSONEncoder().encode(accounts)
-        if !undecodableProviders.isEmpty, let known = try JSONSerialization.jsonObject(with: data) as? [Any] {
-            data = try JSONSerialization.data(withJSONObject: known + undecodableProviders)
-        }
-        try store.save(data)
+    /// beads_mobilemusic-du1o: downloads saved before owners go to the only Audiobookshelf account,
+    /// on or off; with none or two or more nobody can tell whose they are, so they stay hidden.
+    /// Synchronous on the main actor, right after `providers` is set: no account comes or goes
+    /// in between. Never fails: a failure is logged and leaves the rows as they were.
+    /// An account this build can't read might be a second ABS account, so then nothing is given
+    /// (Android reads all accounts or none).
+    private func giveOwnerlessDownloadsToTheOnlyABSAccount() {
+        let abs = providers.filter { if case .audiobookshelf = $0.type { return true } else { return false } }
+        guard abs.count == 1, undecodableProviders.isEmpty else { return }
+        giveOwnerlessDownloads(abs[0].id.uuidString)
+    }
+
+    private func storeProviders(_ changed: [Provider]) async throws {
+        let saved = try await AccountList.save(changed, base: savedProviders, unknown: undecodableProviders, read: store.read, write: store.save)
+        providers = saved.known
+        undecodableProviders = saved.unknown
+        savedProviders = saved.known
+        accountsProblem = saved.known.isEmpty && !saved.unknown.isEmpty ? .undecodable : nil
     }
 
     nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)

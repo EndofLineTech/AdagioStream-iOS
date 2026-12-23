@@ -651,7 +651,7 @@ class CarPlayTemplateManager: NSObject {
                 let book: Audiobook?
                 if let dto {
                     book = dto.toRecord(libraryIdFallback: "", updatedAt: Int(Date().timeIntervalSince1970))
-                } else if let downloaded = DownloadManager.shared.downloadedBook(itemID: id) {
+                } else if let downloaded = DownloadManager.shared.downloadedBook(itemID: id, accountID: api.auth.providerID) {
                     book = Audiobook(
                         id: downloaded.id,
                         libraryItemId: downloaded.id,
@@ -689,7 +689,7 @@ class CarPlayTemplateManager: NSObject {
                 } else {
                     // Offline fallback — reuses the same manifest reconstruction
                     // MusicLibraryView.playOfflineEpisode uses, not duplicated here.
-                    resolved = DownloadManager.shared.downloadedEpisode(showID: showId, episodeID: episodeId)?.reconstructedEpisode()
+                    resolved = DownloadManager.shared.downloadedEpisode(showID: showId, episodeID: episodeId, accountID: api.auth.providerID)?.reconstructedEpisode()
                 }
                 guard let (episode, context) = resolved else { return }
                 guard !self.audioPlayer.hasActivePlayback else { return }

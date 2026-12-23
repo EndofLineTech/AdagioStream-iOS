@@ -1023,4 +1023,29 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertEqual(message, "Cannot reach the server. Check your network and server address.")
         XCTAssertFalse(message.contains("navidrome.example.com"), message)
     }
+
+    // MARK: - Server text holding the login (beads_mobilemusic-1al0)
+
+    /// A server error naming the account ("alice") and echoing its password ("sesame").
+    private static let loginEchoJSON = #"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"user alice with sesame may not do that"}}}"#
+
+    func testALoadErrorHoldingTheLoginShowsOnlyTheCode() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.loginEchoJSON)]
+        await vm.loadPlaylists()
+        XCTAssertEqual(vm.playlistsState, .error("Subsonic error 50."))
+    }
+
+    func testAStarErrorHoldingTheLoginShowsOnlyTheCode() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.loginEchoJSON)]
+        await vm.toggleStar(id: "t1", kind: .song, currentlyStarred: false)
+        XCTAssertEqual(vm.starError, "Subsonic error 50.")
+    }
+
+    func testAnEditErrorHoldingTheLoginShowsTheEditsOwnCopy() async {
+        MockURLProtocolHandler.responseQueue = [.init(json: Self.loginEchoJSON)]
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 0, songId: "t1")
+        XCTAssertEqual(vm.playlistEditError, "Failed to remove track.")
+        await vm.createPlaylist(name: "Fake")
+        XCTAssertEqual(vm.playlistEditError, "Failed to create playlist.")
+    }
 }

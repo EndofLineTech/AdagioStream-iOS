@@ -82,6 +82,8 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
     @Published public private(set) var canDownload = false
 
     private let api: AudiobookshelfAPI
+    /// The account this library is browsed with: its downloads are the ones shown and removed (r1kr).
+    public var accountID: String { api.auth.providerID }
 
     public init(api: AudiobookshelfAPI) {
         self.api = api

@@ -16,7 +16,7 @@ final class AudiobookDownloadTests: XCTestCase {
     // Task-description round-trips and disambiguates from music trackIDs.
 
     func testBookTaskDescriptionRoundTrips() {
-        let desc = DownloadManager.bookTaskDescription(bookID: "li_abc", ino: "649644248522215260")
+        let desc = DownloadManager.bookTaskDescription(bookID: "li_abc", accountID: "account-a", ino: "649644248522215260")
         let parsed = DownloadManager.parseBookTaskDescription(desc)
         XCTAssertEqual(parsed?.bookID, "li_abc")
         XCTAssertEqual(parsed?.ino, "649644248522215260")
@@ -29,19 +29,18 @@ final class AudiobookDownloadTests: XCTestCase {
 
     func testBookIDWithHashInInoStillParses() {
         // Components are percent-encoded, so a '#' inside one round-trips.
-        let desc = DownloadManager.bookTaskDescription(bookID: "book1", ino: "ino#weird")
+        let desc = DownloadManager.bookTaskDescription(bookID: "book1", accountID: "account-a", ino: "ino#weird")
         let parsed = DownloadManager.parseBookTaskDescription(desc)
         XCTAssertEqual(parsed?.bookID, "book1")
         XCTAssertEqual(parsed?.ino, "ino#weird")
     }
 
-    // A plain book id + numeric ino encode to themselves — book task
-    // descriptions stay byte-identical, so in-flight/resumed book tasks from an
-    // older build still parse (no migration).
-    func testPlainBookTaskDescriptionIsUnchangedOnTheWire() {
+    // A plain book id + numeric ino encode to themselves; the account follows
+    // (r1kr). Tasks from an older build (no account part) still parse.
+    func testPlainBookTaskDescriptionOnTheWire() {
         XCTAssertEqual(
-            DownloadManager.bookTaskDescription(bookID: "li_abc", ino: "649644248522215260"),
-            "abs#li_abc#649644248522215260"
+            DownloadManager.bookTaskDescription(bookID: "li_abc", accountID: "account-a", ino: "649644248522215260"),
+            "abs#li_abc#649644248522215260#account-a"
         )
     }
 
@@ -49,7 +48,7 @@ final class AudiobookDownloadTests: XCTestCase {
     // old maxSplits(1) scheme could not round-trip. Percent-encoding fixes it.
     func testEpisodeTaskDescriptionRoundTrips() {
         let bookID = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-1")
-        let desc = DownloadManager.bookTaskDescription(bookID: bookID, ino: "12345")
+        let desc = DownloadManager.bookTaskDescription(bookID: bookID, accountID: "account-a", ino: "12345")
         let parsed = DownloadManager.parseBookTaskDescription(desc)
         XCTAssertEqual(parsed?.bookID, bookID, "the ep#<show>#<episode> id must survive the round-trip intact")
         XCTAssertEqual(parsed?.ino, "12345")
@@ -200,7 +199,7 @@ final class AudiobookDownloadTests: XCTestCase {
         )
         try store.upsert(audiobookDownload: record)
 
-        let fetched = try store.audiobookDownload(forBook: "b")
+        let fetched = try store.audiobookDownload(forBook: "b", accountID: nil)
         XCTAssertEqual(fetched?.files, files, "manifest must survive the JSON column round-trip")
         XCTAssertEqual(fetched?.chapters, chapters)
         XCTAssertEqual(fetched?.author, "Auth")
@@ -233,7 +232,7 @@ final class AudiobookDownloadTests: XCTestCase {
                 VALUES ('legacy-book', 'Legacy', 'completed', '[]', '[]', 0, 0)
                 """)
         }
-        let fetched = try store.audiobookDownload(forBook: "legacy-book")
+        let fetched = try store.audiobookDownload(forBook: "legacy-book", accountID: nil)
         XCTAssertNotNil(fetched, "a pre-uxi row must still fetch")
         XCTAssertNil(fetched?.currentTime, "absent currentTime decodes as nil, not a decode failure")
     }
@@ -276,7 +275,7 @@ final class AudiobookDownloadTests: XCTestCase {
         let all = try store.allAudiobookDownloads()
         XCTAssertEqual(all.count, 2, "the ALTER TABLE must not drop or duplicate rows")
 
-        let book = try store.audiobookDownload(forBook: "book-1")
+        let book = try store.audiobookDownload(forBook: "book-1", accountID: nil)
         XCTAssertEqual(book?.title, "Book One")
         XCTAssertEqual(book?.author, "Author A")
         XCTAssertEqual(book?.coverPath, "/cover/1.jpg")
@@ -288,14 +287,11 @@ final class AudiobookDownloadTests: XCTestCase {
         XCTAssertEqual(book?.updatedAt, 2000)
         XCTAssertNil(book?.currentTime, "pre-existing rows backfill NULL, not 0 or a decode failure")
 
-        let episode = try store.audiobookDownload(forBook: episodeID)
+        let episode = try store.audiobookDownload(forBook: episodeID, accountID: nil)
         XCTAssertEqual(episode?.title, "Episode One")
         XCTAssertEqual(episode?.status, .downloading)
         XCTAssertNil(episode?.currentTime)
-
-        // A subsequent targeted currentTime UPDATE round-trips on a migrated row.
-        try await store.updateAudiobookDownloadCurrentTime(id: "book-1", currentTime: 42)
-        XCTAssertEqual(try store.audiobookDownload(forBook: "book-1")?.currentTime, 42)
+        XCTAssertNil(book?.accountID, "an old row has no owner (r1kr)")
     }
 
     // The single write funnel (AudioPlayerService.syncAudiobookProgress hooks
@@ -309,13 +305,13 @@ final class AudiobookDownloadTests: XCTestCase {
         let manager = DownloadManager(store: store)
         let record = AudiobookDownloadRecord(
             id: "book-1", title: "T", status: .completed,
-            files: [], chapters: [], createdAt: 0, updatedAt: 0
+            files: [], chapters: [], createdAt: 0, updatedAt: 0, accountID: "account-a"
         )
         try store.upsert(audiobookDownload: record)
 
-        await manager.updateDownloadedCurrentTime(itemID: "book-1", currentTime: 456).value
+        await manager.updateDownloadedCurrentTime(itemID: "book-1", accountID: "account-a", currentTime: 456).value
 
-        let fetched = try store.audiobookDownload(forBook: "book-1")
+        let fetched = try store.audiobookDownload(forBook: "book-1", accountID: "account-a")
         XCTAssertEqual(fetched?.currentTime, 456)
     }
 
@@ -325,13 +321,16 @@ final class AudiobookDownloadTests: XCTestCase {
         let store = try makeInMemoryNavidromeStore()
         let manager = DownloadManager(store: store)
         try store.upsert(audiobookDownload: AudiobookDownloadRecord(
-            id: "book-1", title: "Book", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0))
+            id: "book-1", title: "Book", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0,
+            accountID: "account-a"))
 
         var last: Task<Void, Never>?
-        for time in 1...300 { last = manager.updateDownloadedCurrentTime(itemID: "book-1", currentTime: Double(time)) }
+        for time in 1...300 {
+            last = manager.updateDownloadedCurrentTime(itemID: "book-1", accountID: "account-a", currentTime: Double(time))
+        }
         await last?.value
 
-        XCTAssertEqual(try store.audiobookDownload(forBook: "book-1")?.currentTime, 300)
+        XCTAssertEqual(try store.audiobookDownload(forBook: "book-1", accountID: "account-a")?.currentTime, 300)
     }
 
     // No download record exists (the item was never downloaded) — the targeted
@@ -343,9 +342,9 @@ final class AudiobookDownloadTests: XCTestCase {
         let store = try makeInMemoryNavidromeStore()
         let manager = DownloadManager(store: store)
 
-        await manager.updateDownloadedCurrentTime(itemID: "never-downloaded", currentTime: 100).value
+        await manager.updateDownloadedCurrentTime(itemID: "never-downloaded", accountID: "account-a", currentTime: 100).value
 
-        XCTAssertNil(try store.audiobookDownload(forBook: "never-downloaded"))
+        XCTAssertNil(try store.audiobookDownload(forBook: "never-downloaded", accountID: nil))
     }
 
     // Works for an episode's composite record id exactly like a book's plain id.
@@ -356,13 +355,13 @@ final class AudiobookDownloadTests: XCTestCase {
         let recordID = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-1")
         let record = AudiobookDownloadRecord(
             id: recordID, title: "Ep", status: .completed,
-            files: [], chapters: [], createdAt: 0, updatedAt: 0
+            files: [], chapters: [], createdAt: 0, updatedAt: 0, accountID: "account-a"
         )
         try store.upsert(audiobookDownload: record)
 
-        await manager.updateDownloadedCurrentTime(itemID: recordID, currentTime: 789).value
+        await manager.updateDownloadedCurrentTime(itemID: recordID, accountID: "account-a", currentTime: 789).value
 
-        let fetched = try store.audiobookDownload(forBook: recordID)
+        let fetched = try store.audiobookDownload(forBook: recordID, accountID: "account-a")
         XCTAssertEqual(fetched?.currentTime, 789)
     }
 }

@@ -27,12 +27,9 @@ extension NavidromeLibraryViewModel {
             } else {
                 try await api.star(id: id, kind: kind)
             }
-        } catch let apiErr as NavidromeAPI.APIError {
-            setStarred(currentlyStarred, id: id, kind: kind)
-            starError = apiErr.errorDescription ?? "Failed to update star."
         } catch {
             setStarred(currentlyStarred, id: id, kind: kind)
-            starError = error.localizedDescription
+            starError = NavidromeAPI.userMessage(for: error, fallback: "Failed to update star.")
         }
     }
 
@@ -77,12 +74,9 @@ extension NavidromeLibraryViewModel {
         setLocalRating(rating == 0 ? nil : rating, id: id, kind: kind)
         do {
             try await api.setRating(id: id, rating: rating)
-        } catch let apiErr as NavidromeAPI.APIError {
-            setLocalRating(currentRating, id: id, kind: kind)
-            starError = apiErr.errorDescription ?? "Failed to set rating."
         } catch {
             setLocalRating(currentRating, id: id, kind: kind)
-            starError = error.localizedDescription
+            starError = NavidromeAPI.userMessage(for: error, fallback: "Failed to set rating.")
         }
     }
 }

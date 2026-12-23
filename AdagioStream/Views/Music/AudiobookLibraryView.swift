@@ -356,12 +356,12 @@ struct AudiobookDetailView: View {
     /// Download / downloading / delete affordance (E3). Shown only when the user
     /// has download permission (or a download already exists on this device).
     @ViewBuilder private var downloadControl: some View {
-        let record = downloadManager.audiobookDownloads.first { $0.id == current.id }
+        let record = downloadManager.downloadRecord(id: current.id, accountID: viewModel.accountID)  // this account's copy only (r1kr)
         if viewModel.canDownload || record != nil {
             switch record?.status {
             case .completed:
                 Button(role: .destructive) {
-                    downloadManager.deleteBookDownload(itemID: current.id)
+                    downloadManager.deleteBookDownload(itemID: current.id, accountID: viewModel.accountID)
                 } label: {
                     Label("Remove Download", systemImage: "trash")
                         .frame(maxWidth: .infinity)

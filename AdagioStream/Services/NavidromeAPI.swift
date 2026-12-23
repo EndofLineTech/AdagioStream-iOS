@@ -69,7 +69,9 @@ public struct NavidromeAPI {
         /// HTTP 200 but the body is not a Subsonic envelope (HTML error page, wrong server, etc.).
         case notSubsonicServer
         /// The server returned `status == "failed"` with a Subsonic error code and message.
-        case subsonicError(code: Int, message: String)
+        /// `message` is the server's text only when `serverText` let it through, else nil:
+        /// the raw text never leaves `NavidromeAPI`, so no screen or log can show it.
+        case subsonicError(code: Int, message: String?)
         /// Subsonic error code 40 or 41 — convenience alias surfaced separately so
         /// `a6f.10` can show distinct "wrong credentials" copy without matching on raw codes.
         case authenticationFailed
@@ -91,11 +93,12 @@ public struct NavidromeAPI {
             case .notSubsonicServer:
                 return "The server did not return a Subsonic response. Verify the server URL."
             case .subsonicError(let code, let message):
-                return "Subsonic error \(code): \(message)"
+                return message.map { "Subsonic error \(code): \($0)" } ?? "Subsonic error \(code)."
             case .authenticationFailed:
                 return "Authentication failed. Check your username and password."
-            case .decodingError(let e):
-                return "Data error: \(e.localizedDescription)"
+            case .decodingError:
+                // Fixed text, as on Android: the decoder's own text is not ours to show.
+                return "Data error: The server sent an unexpected response."
             }
         }
     }
@@ -611,13 +614,66 @@ public struct NavidromeAPI {
     ) throws {
         guard status == "ok" else {
             let code = error?.code ?? 0
-            let message = DebugLogger.redactCredentials(error?.message ?? "Unknown error")
             // Subsonic codes 40 / 41 are auth failures.
             if code == 40 || code == 41 {
                 throw APIError.authenticationFailed
             }
-            throw APIError.subsonicError(code: code, message: message)
+            throw APIError.subsonicError(code: code, message: error.flatMap { serverText($0.message) })
         }
+    }
+
+    // MARK: - Server text filter (beads_mobilemusic-1al0, Android PR #123 `serverText`)
+
+    /// Anything that looks like a query, address or host, a URL-encoded character, a user
+    /// named by the server ("User bob is not authorized", but not Navidrome's standard
+    /// "User not authorized for the given operation"; `+` counts as a space, as in form-encoded
+    /// text), or something already hidden. Same pattern as Android `addressOrLogin`.
+    /// ponytail: a plain word host such as `localhost` passes; good enough while every login and dotted name is caught.
+    private static let addressOrLogin = try! NSRegularExpression(
+        pattern: #"@|://|=|%[0-9A-Fa-f]{2}|(?i:\buser(?:name)?[\s+:'"]+(?!(?:is[\s+]+)?not\b)\w)|\*\*\*\*|\(hidden\)|[\w-]\.[A-Za-z]{2,}|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f]*:|\w:\d{2,5}\b"#
+    )
+
+    /// The server's error text when it is safe and short enough to show or log; nil otherwise.
+    /// The one filter every Navidrome server text goes through, checked against this account.
+    func serverText(_ message: String) -> String? {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = NSRange(text.startIndex..., in: text)
+        // Text the log scrubber would change ("token": "…", Bearer …) is rejected, as on Android.
+        guard !text.isEmpty, text.utf16.count <= 200,
+              DebugLogger.redactCredentials(text) == text,
+              Self.addressOrLogin.firstMatch(in: text, range: range) == nil,
+              !holdsCredentials(text) else { return nil }
+        return text
+    }
+
+    /// True if `text` holds this account's user name (as a whole word, any case) or password.
+    /// A blank user name matches nothing. Same as Android `NavidromeApi.holdsCredentials`.
+    func holdsCredentials(_ text: String) -> Bool {
+        let login = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ASCII word characters on purpose: with a Unicode `\w` boundary, "élogin" would let the login through.
+        if !login.isEmpty,
+           text.range(of: "(?<![A-Za-z0-9_])\(NSRegularExpression.escapedPattern(for: login))(?![A-Za-z0-9_])",
+                      options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        return !password.isEmpty && text.range(of: password, options: .caseInsensitive) != nil
+    }
+
+    // MARK: - Error text for the screen
+
+    /// What a screen shows for a failed load (library, search, stars). Server text in it
+    /// already passed `serverText`. Not a Navidrome error: `fallback`.
+    static func userMessage(for error: Error, fallback: String = "Unknown error") -> String {
+        (error as? APIError)?.errorDescription ?? fallback
+    }
+
+    /// What a screen shows for a failed playlist edit: the server's own words when
+    /// `serverText` let them through, else `fallback` ("Failed to create playlist." …),
+    /// as Android `playlistEditMessage`.
+    static func editMessage(for error: Error, fallback: String) -> String {
+        guard let apiError = error as? APIError else { return fallback }
+        if case .subsonicError(_, nil) = apiError { return fallback }
+        return apiError.errorDescription ?? fallback
     }
 
     // MARK: - Default session factory

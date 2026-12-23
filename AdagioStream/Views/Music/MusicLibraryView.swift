@@ -356,13 +356,20 @@ public struct MusicLibraryView: View {
     /// deletion, OS storage reclaim) must not appear as a tappable offline
     /// item. `DownloadsView` is untouched — its own membership check is
     /// pre-existing and out of scope here.
+    /// Only the ABS account's own copies (r1kr): playback goes through that account and
+    /// never plays another account's copy, or one with no owner.
     private var offlineBooks: [AudiobookDownloadRecord] {
-        downloadManager.audiobookDownloads.filter { $0.status == .completed && $0.allFilesPresent && !$0.isEpisodeDownload }
+        ownOfflineDownloads.filter { !$0.isEpisodeDownload }
+    }
+
+    private var ownOfflineDownloads: [AudiobookDownloadRecord] {
+        guard let accountID = absAPI?.auth.providerID else { return [] }
+        return downloadManager.audiobookDownloads.filter { $0.accountID == accountID && $0.status == .completed && $0.allFilesPresent }
     }
 
     /// Downloaded podcast episodes. See `offlineBooks` for the `allFilesPresent` rationale.
     private var offlineEpisodes: [AudiobookDownloadRecord] {
-        downloadManager.audiobookDownloads.filter { $0.status == .completed && $0.allFilesPresent && $0.isEpisodeDownload }
+        ownOfflineDownloads.filter { $0.isEpisodeDownload }
     }
 
     /// Shown when offline mode is on. Lists downloaded tracks, audiobooks, and
