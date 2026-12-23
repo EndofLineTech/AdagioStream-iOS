@@ -19,9 +19,13 @@ final class CustomPlaylistLoginNameTests: XCTestCase {
             entry("Kitchen Radio", "http://user:pass@example.com/live/2.ts"),
             entry("http:///live/user/pass/1.ts", "http:///live/user/pass/1.ts"),
             entry("Radio pass", "http://user:pass@example.com/3.ts"),
+            entry("My USER:PASS@example.com", "http://user:pass@example.com/4.ts"),
+            entry("user@example.com", "http://user@example.com/5.ts"),
         ])
         let channels = CustomPlaylistGroup(name: "Channels", entries: [
             entry("BBC One", "http://example.com/live/user/pass/4.ts", channel: "c4"),
+            entry("ESPN @ Night", "http://a:secret@example.com/x", channel: "c5"),
+            entry("Kitchen Radio", "http://a:secret@example.com/x"),
             entry("example.com/live/user/pass/5.ts", "http://example.com/live/user/pass/5.ts"),
             entry("", "http://user:pass@example.com/6.ts"),
         ])
@@ -33,26 +37,31 @@ final class CustomPlaylistLoginNameTests: XCTestCase {
     func testRenamesOnlyNamesHoldingTheirLoginAndKeepsEverythingElse() {
         let input = stored()
         var output = CustomPlaylistManager.withoutLoginNames(input)
-        // IDs are random per call to stored(): compare against input with the expected names applied.
+        // Only the names of shared entries 0 (whole address), 2 (whole address, no host), 3 (password),
+        // 4 (user:password) and 5 (user@host) change; IDs, addresses, order and dates stay.
         var want = input
-        for (gi, renames) in [[0: "example.com", 2: "Shared Stream", 3: "example.com"], [1: "example.com"]].enumerated() {
-            for (ei, name) in renames { want[0].groups[gi].entries[ei].name = name }
+        for (ei, name) in [0: "example.com", 2: "Shared Stream", 3: "example.com", 4: "example.com", 5: "example.com"] {
+            want[0].groups[0].entries[ei].name = name
         }
         XCTAssertEqual(output, want)
-        // Names the user chose stay as they were; a blank name holds no login and stays too.
-        XCTAssertEqual(output[0].groups[0].entries[1].name, "Kitchen Radio")
-        XCTAssertEqual(output[0].groups[1].entries[0].name, "BBC One")
-        XCTAssertEqual(output[0].groups[1].entries[2].name, "")
+        // A user name alone ("a"), an "@", the path and a blank name don't count.
+        XCTAssertEqual(output[0].groups[1].entries.map(\.name),
+                       ["BBC One", "ESPN @ Night", "Kitchen Radio", "example.com/live/user/pass/5.ts", ""])
         output = CustomPlaylistManager.withoutLoginNames(output)
         XCTAssertEqual(output, want, "a second run changes nothing")
     }
 
-    func testNoRenamedNameHoldsItsLogin() {
+    func testNoNameHoldsItsLoginAfterwards() {
         for entry in CustomPlaylistManager.withoutLoginNames(stored()).flatMap(\.groups).flatMap(\.entries) {
-            for piece in ["user:pass", "pass@", "/live/user/pass", "pass/"] {
-                XCTAssertFalse(entry.name.contains(piece))
-            }
+            XCTAssertFalse(ShareURLValidation.nameHoldsLogin(entry.name, url: entry.streamURL))
         }
+    }
+
+    func testNameHoldsLoginCountsTheDecodedPassword() {
+        let url = URL(string: "http://user:p%40ss@example.com/1.ts")!
+        XCTAssertTrue(ShareURLValidation.nameHoldsLogin("Radio p@ss", url: url))
+        XCTAssertTrue(ShareURLValidation.nameHoldsLogin("Radio p%40ss", url: url))
+        XCTAssertFalse(ShareURLValidation.nameHoldsLogin("Radio user", url: url))
     }
 
     func testLoadSavesTheRenamedPlaylistsOnce() async {

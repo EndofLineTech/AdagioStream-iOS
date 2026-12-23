@@ -23,6 +23,20 @@ enum ShareURLValidation {
         return ["url": url.absoluteString, "name": name]
     }
 
+    /// The narrow check for a saved name (j43s): true when it holds, ignoring case, the entry's whole address,
+    /// its password (raw or decoded) or its `user:password` / `user@host` login. A user name alone, an `@`, the
+    /// path and the query don't count: renaming is permanent, so a name the user chose must survive.
+    static func nameHoldsLogin(_ name: String, url: URL) -> Bool {
+        var pieces = [url.absoluteString]
+        for encoded in [false, true] {
+            let user = url.user(percentEncoded: encoded) ?? "", password = url.password(percentEncoded: encoded) ?? ""
+            pieces.append(password)
+            if !user.isEmpty, !password.isEmpty { pieces.append("\(user):\(password)") }
+            if !user.isEmpty, let host = url.host(percentEncoded: encoded), !host.isEmpty { pieces.append("\(user)@\(host)") }
+        }
+        return pieces.contains { !$0.isEmpty && name.range(of: $0, options: .caseInsensitive) != nil }
+    }
+
     /// The one check for text that would name a shared stream (lv2d, 3ifs, 9pzn): trimmed, or nil when empty
     /// or when it could hold a login: an address shape (`://`, `@`), the address, its user name or password,
     /// or its path (other than `/`) or query. Without the URL (not loaded yet), only the address shape counts.
