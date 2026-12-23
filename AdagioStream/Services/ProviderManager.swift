@@ -703,9 +703,11 @@ public final class ProviderManager: ObservableObject {
     /// on or off; with none or two or more nobody can tell whose they are, so they stay hidden.
     /// Synchronous on the main actor, right after `providers` is set: no account comes or goes
     /// in between. Never fails: a failure is logged and leaves the rows as they were.
+    /// An account this build can't read might be a second ABS account, so then nothing is given
+    /// (Android reads all accounts or none).
     private func giveOwnerlessDownloadsToTheOnlyABSAccount() {
         let abs = providers.filter { if case .audiobookshelf = $0.type { return true } else { return false } }
-        guard abs.count == 1 else { return }
+        guard abs.count == 1, undecodableProviders.isEmpty else { return }
         giveOwnerlessDownloads(abs[0].id.uuidString)
     }
 

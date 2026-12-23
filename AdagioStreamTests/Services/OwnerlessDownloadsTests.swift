@@ -128,6 +128,8 @@ final class OwnerlessDownloadsTests: XCTestCase {
                              chapters: [], via: AudiobookshelfAPI(host: host, auth: auth))
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldPath), "fetched again, so the old copy can't linger unlisted")
+        let oldFolder = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: "li_1", accountID: nil))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldFolder.path), "the emptied old folder goes")
         let row = try XCTUnwrap(store.audiobookDownload(forBook: "li_1", accountID: "account-a"))
         XCTAssertEqual(row.status, .downloading)
         XCTAssertNil(row.files.first?.localPath)
@@ -140,8 +142,10 @@ final class OwnerlessDownloadsTests: XCTestCase {
                  isEnabled: enabled)
     }
 
-    private func providerManager(with accounts: [Provider], readable: Bool = true) throws -> (ProviderManager, () -> [String]) {
-        var stored: Data? = try JSONEncoder().encode(accounts)
+    private func providerManager(with accounts: [Provider], readable: Bool = true,
+                                 unknown: [Any] = []) throws -> (ProviderManager, () -> [String]) {
+        let known = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(accounts)) as? [Any])
+        var stored: Data? = try JSONSerialization.data(withJSONObject: known + unknown)
         let accountStore = ProviderStore(read: {
             guard readable else { throw KeychainService.KeychainError.readFailed(-25308) }
             return stored
@@ -175,6 +179,14 @@ final class OwnerlessDownloadsTests: XCTestCase {
             await pm.loadProviders()
             XCTAssertEqual(given(), [])
         }
+    }
+
+    func testAnAccountThisBuildCantReadGivesNothing() async throws {
+        // It might be a second ABS account; Android reads all accounts or none.
+        let (pm, given) = try providerManager(with: [abs("A")], unknown: [["name": "Future"]])
+        await pm.loadProviders()
+        XCTAssertEqual(pm.providers.count, 1)
+        XCTAssertEqual(given(), [])
     }
 
     func testUnreadableAccountsGiveNothing() async throws {

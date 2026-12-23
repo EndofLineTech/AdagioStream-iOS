@@ -663,11 +663,19 @@ public final class DownloadManager: NSObject, ObservableObject {
             updatedAt: now,
             accountID: owner
         )
+        let saved = (try? store.upsert(audiobookDownload: record)) != nil
         // Every file is fetched again into this copy's folder. A row given an
         // owner (du1o) or owned before r1kr has its files in Downloads/abs/<id>/,
-        // which nothing would list once the row is replaced: remove them first.
-        if existing != nil { _ = try? store.deleteAudiobookDownload(forBook: itemID, accountID: owner) }
-        try? store.upsert(audiobookDownload: record)
+        // which nothing lists once the row is replaced: remove them once the new
+        // row is saved, and that folder once empty, as `removeDownload` does.
+        let replaced = saved ? existing : nil
+        for path in replaced?.files.compactMap(\.localPath) ?? [] {
+            DownloadManager.removeStoredFile(atPath: path)   // containment-checked
+        }
+        if replaced != nil, let old = Self.bookDirectoryURL(bookID: itemID, accountID: nil),
+           (try? FileManager.default.contentsOfDirectory(atPath: old.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: old)
+        }
         refreshAudiobookDownloads()
 
         // Keep the API so a 401'd file task can re-auth and re-enqueue (ymf.5).
