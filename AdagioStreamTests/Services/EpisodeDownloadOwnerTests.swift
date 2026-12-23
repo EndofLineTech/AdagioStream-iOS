@@ -2,16 +2,18 @@ import XCTest
 import GRDB
 @testable import AdagioStream
 
-// beads_mobilemusic-oi1h: two Audiobookshelf accounts can share an episode id
-// (the same server added twice, or two users on it), and the row is the one
-// copy on the device. Auto-delete after played removes only the finishing
-// account's copy; a row with no owner (saved before owners) is kept.
+// Two Audiobookshelf accounts can share an item id (the same server added
+// twice, or two users on it). Each account has its own copy of a downloaded
+// book or episode (beads_mobilemusic-r1kr, Android beads_adagio-aqd3): every
+// lookup, request, delete and auto-delete goes to the asking account's row
+// only. A row with no owner (saved before owners) belongs to no account: only
+// the storage screen lists and deletes it (beads_mobilemusic-oi1h).
 @MainActor
 final class EpisodeDownloadOwnerTests: XCTestCase {
 
     private var store: NavidromeStore!
     private var manager: DownloadManager!
-    private var made: [String] = []
+    private var made: [(id: String, owner: String?)] = []
 
     override func setUp() async throws {
         store = try makeInMemoryNavidromeStore()
@@ -19,49 +21,73 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for id in made { if let dir = DownloadManager.bookDirectoryURL(bookID: id) { try? FileManager.default.removeItem(at: dir) } }
+        for (id, owner) in made {
+            if let dir = DownloadManager.bookDirectoryURL(bookID: id, accountID: owner) { try? FileManager.default.removeItem(at: dir) }
+        }
     }
 
-    /// A completed one-file episode download owned by `owner`, with its file on disk.
-    private func saveEpisode(show: String = "show-1", episode: String, owner: String?) throws -> String {
+    /// A one-file episode download of `owner` in `status`, with its file on disk when completed.
+    @discardableResult
+    private func saveEpisode(show: String = "show-1", episode: String, owner: String?, status: DownloadStatus = .completed) throws -> String {
         let id = AudiobookDownloadRecord.episodeRecordID(showID: show, episodeID: episode)
-        let dir = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: id))
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let file = dir.appendingPathComponent("ino.audio")
-        try Data("audio".utf8).write(to: file)
-        made.append(id)
+        var localPath: String?
+        if status == .completed {
+            let path = try XCTUnwrap(DownloadManager.bookFilePath(bookID: id, accountID: owner, ino: "ino"))
+            try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("audio".utf8).write(to: URL(fileURLWithPath: path))
+            localPath = DownloadManager.storedPath(for: URL(fileURLWithPath: path))
+        }
+        made.append((id, owner))
         try store.upsert(audiobookDownload: AudiobookDownloadRecord(
-            id: id, title: "Ep", status: .completed,
-            files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10, localPath: file.path)],
+            id: id, title: "Ep", status: status,
+            files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10, localPath: localPath)],
             chapters: [], createdAt: 0, updatedAt: 0, accountID: owner
         ))
+        manager.refreshAudiobookDownloads()
         return id
     }
 
-    private func isOnDevice(_ id: String) throws -> Bool {
-        let row = try store.audiobookDownload(forBook: id) != nil
-        let dir = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: id))
-        let file = FileManager.default.fileExists(atPath: dir.appendingPathComponent("ino.audio").path)
+    private func isOnDevice(_ id: String, owner: String?) throws -> Bool {
+        let row = try store.audiobookDownload(forBook: id, accountID: owner) != nil
+        let path = try XCTUnwrap(DownloadManager.bookFilePath(bookID: id, accountID: owner, ino: "ino"))
+        let file = FileManager.default.fileExists(atPath: path)
         XCTAssertEqual(row, file, "row and file go together")
         return row && file
     }
 
+    private func api(_ account: String) throws -> AudiobookshelfAPI {
+        let host = try XCTUnwrap(URL(string: "https://abs.example.test"))
+        let auth = AudiobookshelfAuth(host: host, username: "listener", password: "pw", providerID: account,
+                                      loadTokens: { _ in nil }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        return AudiobookshelfAPI(host: host, auth: auth)
+    }
+
+    private func requestEpisode(_ episode: String, as account: String) throws {
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: episode)
+        made.append((id, account))
+        manager.downloadBook(itemID: id, title: "Ep", author: nil, coverPath: nil, duration: 10,
+                             files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10)],
+                             chapters: [], via: try api(account))
+    }
+
+    // MARK: Auto-delete (oi1h, kept)
+
     func testFinishingOnAKeepsBsDownload() throws {
         let id = try saveEpisode(episode: "ep-1", owner: "account-b")
         manager.deletePlayedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
-        XCTAssertTrue(try isOnDevice(id))
+        XCTAssertTrue(try isOnDevice(id, owner: "account-b"))
     }
 
     func testFinishingOwnDownloadDeletesIt() throws {
         let id = try saveEpisode(episode: "ep-1", owner: "account-a")
         manager.deletePlayedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
-        XCTAssertFalse(try isOnDevice(id))
+        XCTAssertFalse(try isOnDevice(id, owner: "account-a"))
     }
 
     func testRecordWithNoOwnerIsKept() throws {
         let id = try saveEpisode(episode: "ep-1", owner: nil)
         manager.deletePlayedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
-        XCTAssertTrue(try isOnDevice(id))
+        XCTAssertTrue(try isOnDevice(id, owner: nil))
     }
 
     /// The next episode plays on account B: the delete is for A's finished
@@ -70,58 +96,199 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
         let finished = try saveEpisode(episode: "ep-1", owner: "account-a")
         let next = try saveEpisode(episode: "ep-2", owner: "account-b")
         manager.deletePlayedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
-        XCTAssertFalse(try isOnDevice(finished))
-        XCTAssertTrue(try isOnDevice(next))
+        XCTAssertFalse(try isOnDevice(finished, owner: "account-a"))
+        XCTAssertTrue(try isOnDevice(next, owner: "account-b"))
     }
 
-    /// The owner is checked again in the same write that deletes the row.
-    func testStoreDeletesOnlyForTheOwner() throws {
-        let id = try saveEpisode(episode: "ep-1", owner: "account-b")
-        XCTAssertNil(try store.deleteAudiobookDownload(forBook: id, ownedBy: "account-a"))
-        XCTAssertNotNil(try store.audiobookDownload(forBook: id))
-        XCTAssertEqual(try store.deleteAudiobookDownload(forBook: id, ownedBy: "account-b")?.id, id)
-        XCTAssertNil(try store.audiobookDownload(forBook: id))
+    /// Both accounts have the episode: finishing it on A deletes only A's copy.
+    func testFinishingOnADeletesOnlyAsCopyOfASharedEpisode() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        try saveEpisode(episode: "ep-1", owner: "account-b")
+        manager.deletePlayedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
+        XCTAssertFalse(try isOnDevice(id, owner: "account-a"))
+        XCTAssertTrue(try isOnDevice(id, owner: "account-b"))
     }
+
+    // MARK: Row state and remove (r1kr)
+
+    func testAnotherAccountsDownloadIsNotShownAsDownloaded() throws {
+        try saveEpisode(episode: "ep-1", owner: "account-a")
+        XCTAssertNotNil(manager.downloadedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a"))
+        XCTAssertNil(manager.downloadedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-b"))
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-1")
+        XCTAssertNotNil(manager.downloadRecord(id: id, accountID: "account-a"))
+        XCTAssertNil(manager.downloadRecord(id: id, accountID: "account-b"), "the row shows no checkmark or Remove for B")
+        XCTAssertNil(manager.downloadRecord(id: id, accountID: nil), "no ABS account: nothing is shown")
+    }
+
+    func testRecordWithNoOwnerIsNoAccountsDownload() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: nil)
+        XCTAssertNil(manager.downloadedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a"))
+        XCTAssertNil(manager.downloadRecord(id: id, accountID: "account-a"))
+        XCTAssertNil(manager.downloadRecord(id: id, accountID: nil))
+    }
+
+    func testRemoveOnBLeavesAsDownload() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        manager.deleteEpisodeDownload(showID: "show-1", episodeID: "ep-1", accountID: "account-b")
+        XCTAssertTrue(try isOnDevice(id, owner: "account-a"))
+        manager.deleteBookDownload(itemID: id, accountID: "account-b")
+        XCTAssertTrue(try isOnDevice(id, owner: "account-a"))
+        manager.deleteEpisodeDownload(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
+        XCTAssertFalse(try isOnDevice(id, owner: "account-a"))
+    }
+
+    func testRemoveOnAKeepsTheRecordWithNoOwner() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: nil)
+        manager.deleteEpisodeDownload(showID: "show-1", episodeID: "ep-1", accountID: "account-a")
+        XCTAssertTrue(try isOnDevice(id, owner: nil))
+    }
+
+    /// The storage screen lists every row and deletes the one it shows, owner unknown included.
+    func testStorageScreenDeletesExactlyTheListedRow() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: nil)
+        try saveEpisode(episode: "ep-1", owner: "account-a")
+        let unowned = try XCTUnwrap(manager.audiobookDownloads.first { $0.accountID == nil })
+        manager.deleteDownload(unowned)
+        XCTAssertFalse(try isOnDevice(id, owner: nil))
+        XCTAssertTrue(try isOnDevice(id, owner: "account-a"))
+        XCTAssertEqual(Set(manager.audiobookDownloads.map(\.downloadKey)).count, manager.audiobookDownloads.count, "list keys are unique")
+    }
+
+    // MARK: Start / retry (r1kr)
 
     func testDownloadRecordsTheAccountItWasDownloadedWith() throws {
-        let host = try XCTUnwrap(URL(string: "https://abs.example.test"))
-        let auth = AudiobookshelfAuth(host: host, username: "listener", password: "pw",
-                                      providerID: "account-a",
-                                      loadTokens: { _ in nil }, saveTokens: { _, _ in }, clearTokens: { _ in })
-        let api = AudiobookshelfAPI(host: host, auth: auth)
+        try requestEpisode("ep-9", as: "account-a")
         let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-9")
-        made.append(id)
-        manager.downloadBook(itemID: id, title: "Ep", author: nil, coverPath: nil, duration: 10,
-                             files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10)],
-                             chapters: [], via: api)
-        XCTAssertEqual(try store.audiobookDownload(forBook: id)?.accountID, "account-a")
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.accountID, "account-a")
     }
 
-    /// Rows saved before owners existed: the migration adds the column without
-    /// touching them, they decode with no owner, and nothing else changes.
-    func testOldRecordDecodesAndMigratesWithNoOwner() async throws {
-        let queue = try DatabaseQueue()
-        try NavidromeStore.migrator.migrate(queue, upTo: "addAudiobookDownloadCurrentTime")
+    /// B's download of an episode A failed, paused or queued makes B's own row; A's stays A's.
+    func testDownloadOnBNeverTakesOverAsRow() throws {
+        for (n, status) in [DownloadStatus.failed, .paused, .queued].enumerated() {
+            let id = try saveEpisode(episode: "ep-\(n)", owner: "account-a", status: status)
+            try requestEpisode("ep-\(n)", as: "account-b")
+            XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.status, status, "\(status)")
+            XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.accountID, "account-a")
+            XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-b")?.status, .downloading)
+        }
+    }
+
+    /// A's copy is complete: B's download is not a no-op, B gets its own copy in its own folder.
+    func testDownloadOnBWhenAHasItCompleteMakesBsOwnCopy() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        try requestEpisode("ep-1", as: "account-b")
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-b")?.status, .downloading)
+        XCTAssertTrue(try isOnDevice(id, owner: "account-a"))
+        XCTAssertNotEqual(DownloadManager.bookFilePath(bookID: id, accountID: "account-a", ino: "ino"),
+                          DownloadManager.bookFilePath(bookID: id, accountID: "account-b", ino: "ino"))
+    }
+
+    func testDownloadOnAWithARecordWithNoOwnerMakesAsOwnRow() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: nil, status: .failed)
+        try requestEpisode("ep-1", as: "account-a")
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: nil)?.status, .failed, "owner unknown stays as it was")
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.status, .downloading)
+    }
+
+    /// A file landing for B's copy never writes to A's row.
+    func testFinishedFileMarksOnlyItsAccountsRow() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a", status: .downloading)
+        try saveEpisode(episode: "ep-1", owner: "account-b", status: .downloading)
+        manager.markBookFileComplete(bookID: id, accountID: "account-b", ino: "ino", localPath: "abs-accounts/b/x.audio")
+        XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: "account-a")?.files.first?.localPath)
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-b")?.files.first?.localPath, "abs-accounts/b/x.audio")
+    }
+
+    // MARK: Resume cache (r1kr)
+
+    func testSavedPlaceGoesToThePlayingAccountsCopyOnly() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        try saveEpisode(episode: "ep-1", owner: nil)
+        await manager.updateDownloadedCurrentTime(itemID: id, accountID: "account-b", currentTime: 7).value
+        XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: "account-a")?.currentTime)
+        XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: nil)?.currentTime)
+        await manager.updateDownloadedCurrentTime(itemID: id, accountID: "account-a", currentTime: 9).value
+        XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.currentTime, 9)
+    }
+
+    // MARK: Task descriptions (r1kr)
+
+    func testTaskDescriptionCarriesTheAccount() {
         let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-1")
+        let parsed = DownloadManager.parseBookTaskDescription(DownloadManager.bookTaskDescription(bookID: id, accountID: "account-a", ino: "1"))
+        XCTAssertEqual(parsed?.bookID, id)
+        XCTAssertEqual(parsed?.ino, "1")
+        XCTAssertEqual(parsed?.accountID, "account-a")
+        let legacy = DownloadManager.parseBookTaskDescription("abs#li_abc#649644248522215260")
+        XCTAssertEqual(legacy?.bookID, "li_abc")
+        XCTAssertEqual(legacy?.ino, "649644248522215260")
+        XCTAssertNil(legacy?.accountID, "a task from an older build names no account")
+    }
+
+    /// A task from an older build belongs to the only row with its id, or to none.
+    func testOlderTaskBelongsToTheOnlyRowWithItsID() throws {
+        let id = try saveEpisode(episode: "ep-1", owner: nil, status: .downloading)
+        XCTAssertEqual(DownloadManager.taskRecord(bookID: id, accountID: nil, store: store)?.downloadKey,
+                       try store.audiobookDownload(forBook: id, accountID: nil)?.downloadKey)
+        try saveEpisode(episode: "ep-1", owner: "account-b", status: .downloading)
+        XCTAssertNil(DownloadManager.taskRecord(bookID: id, accountID: nil, store: store), "two rows: it can't be placed")
+        XCTAssertEqual(DownloadManager.taskRecord(bookID: id, accountID: "account-b", store: store)?.accountID, "account-b")
+    }
+
+    // MARK: Migration (r1kr)
+
+    /// Rows saved before r1kr keep their owner (or no owner), files and every field;
+    /// afterwards a second account can have its own row of the same id.
+    func testMigrationKeepsOwnersAndFiles() async throws {
+        let queue = try DatabaseQueue()
+        try NavidromeStore.migrator.migrate(queue, upTo: "addAudiobookDownloadAccountID")
+        let owned = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-1")
         let filesJSON = #"[{"index":0,"ino":"a","startOffset":0,"duration":100,"localPath":"abs/x/a.audio"}]"#
         try await queue.write { db in
             try db.execute(sql: """
                 INSERT INTO audiobook_downloads
-                    (id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime)
-                VALUES (?, 'Episode One', 'Show A', '/api/items/show-1/cover', 100, 'completed', ?, '[]', NULL, 1000, 2000, 42)
-                """, arguments: [id, filesJSON])
+                    (id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime, accountID)
+                VALUES (?, 'Episode One', 'Show A', '/api/items/show-1/cover', 100, 'completed', ?, '[]', NULL, 1000, 2000, 42, 'account-a'),
+                       ('book-1', 'Book', NULL, NULL, NULL, 'failed', '[]', '[]', 'boom', 1, 2, NULL, NULL)
+                """, arguments: [owned, filesJSON])
         }
 
         try NavidromeStore.migrator.migrate(queue)
         let migrated = try NavidromeStore(writer: queue)
 
-        let row = try XCTUnwrap(migrated.audiobookDownload(forBook: id))
-        XCTAssertNil(row.accountID, "nothing stored ties an old row to one account")
+        XCTAssertEqual(try migrated.allAudiobookDownloads().count, 2)
+        let row = try XCTUnwrap(migrated.audiobookDownload(forBook: owned, accountID: "account-a"))
+        XCTAssertEqual(row.accountID, "account-a")
         XCTAssertEqual(row.title, "Episode One")
+        XCTAssertEqual(row.author, "Show A")
         XCTAssertEqual(row.status, .completed)
-        XCTAssertEqual(row.files.first?.localPath, "abs/x/a.audio")
+        XCTAssertEqual(row.files.first?.localPath, "abs/x/a.audio", "the stored file path is kept")
         XCTAssertEqual(row.currentTime, 42)
+        XCTAssertEqual(row.createdAt, 1000)
         XCTAssertEqual(row.updatedAt, 2000)
-        XCTAssertNil(try migrated.deleteAudiobookDownload(forBook: id, ownedBy: "account-a"), "an old row is kept")
+
+        let old = try XCTUnwrap(migrated.audiobookDownload(forBook: "book-1", accountID: nil))
+        XCTAssertNil(old.accountID, "nothing stored ties an old row to one account")
+        XCTAssertEqual(old.error, "boom")
+        XCTAssertNil(try migrated.audiobookDownload(forBook: "book-1", accountID: "account-a"))
+
+        try migrated.upsert(audiobookDownload: AudiobookDownloadRecord(id: owned, title: "B", status: .queued, files: [], chapters: [],
+                                                                       createdAt: 3, updatedAt: 3, accountID: "account-b"))
+        XCTAssertEqual(try migrated.audiobookDownload(forBook: owned, accountID: "account-a")?.title, "Episode One")
+        XCTAssertEqual(try migrated.audiobookDownload(forBook: owned, accountID: "account-b")?.title, "B")
+    }
+
+    // MARK: File names (r1kr)
+
+    func testFilesOfEachAccountLiveApartAndOldOnesKeepTheirPlace() {
+        let a = DownloadManager.bookFilePath(bookID: "li_ok", accountID: "account-a", ino: "1")
+        XCTAssertNotNil(a)
+        XCTAssertNotEqual(a, DownloadManager.bookFilePath(bookID: "li_ok", accountID: "account-b", ino: "1"))
+        XCTAssertTrue(a?.contains("account-a") == true)
+        XCTAssertEqual(DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: "1"),
+                       DownloadManager.downloadsDirectory().appendingPathComponent("abs/li_ok/1.audio").path,
+                       "no owner: the folder older builds used")
+        XCTAssertNil(DownloadManager.bookDirectoryURL(bookID: "li_ok", accountID: ""))
     }
 }

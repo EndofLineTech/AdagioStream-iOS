@@ -378,17 +378,18 @@ struct EpisodeDownloadButton: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     @EnvironmentObject private var providerManager: ProviderManager
 
+    /// The ABS account's own copy only: another account's, or one with no owner, isn't this one's (r1kr).
+    private var accountID: String? { providerManager.audiobookshelfAPI?.auth.providerID }
+
     private var record: AudiobookDownloadRecord? {
-        downloadManager.audiobookDownloads.first {
-            $0.id == AudiobookDownloadRecord.episodeRecordID(showID: show.id, episodeID: episode.id)
-        }
+        downloadManager.downloadRecord(id: AudiobookDownloadRecord.episodeRecordID(showID: show.id, episodeID: episode.id), accountID: accountID)
     }
 
     var body: some View {
         switch record?.status {
         case .completed:
             button(systemImage: "checkmark.circle.fill", tint: .green, label: "Remove Download") {
-                downloadManager.deleteEpisodeDownload(showID: show.id, episodeID: episode.id)
+                if let accountID { downloadManager.deleteEpisodeDownload(showID: show.id, episodeID: episode.id, accountID: accountID) }
             }
         case .downloading, .queued:
             if compact {
