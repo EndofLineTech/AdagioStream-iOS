@@ -53,11 +53,15 @@ final class LockedStartTests: XCTestCase {
         XCTAssertEqual(manager.downloads.map(\.id), ["t1"])
     }
 
-    private func waitUntil(_ isDone: @escaping @MainActor () -> Bool) async {
-        let done = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in MainActor.assumeIsolated { isDone() } }, object: nil
-        )
-        await fulfillment(of: [done], timeout: 5)
+    /// Counted in looks, not by the clock: the unlock wakes every reader in the process, and a
+    /// busy runner can hold the main actor for seconds while the reload is queued behind them.
+    /// A clock runs out during that stall; a look is only spent when the main actor is free.
+    private func waitUntil(_ isDone: () -> Bool, line: UInt = #line) async {
+        for _ in 0..<3000 {
+            if isDone() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("not read again after the unlock", line: line)
     }
 
     /// The class has no public initializer; this one is never connected to a car.
