@@ -19,10 +19,8 @@ extension NavidromeLibraryViewModel {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
             genresState = loaded.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            genresState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            genresState = .error(error.localizedDescription)
+            genresState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 }

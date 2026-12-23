@@ -26,10 +26,8 @@ extension NavidromeLibraryViewModel {
                 }
             }
             albumsState = albums.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            albumsState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            albumsState = .error(error.localizedDescription)
+            albumsState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 

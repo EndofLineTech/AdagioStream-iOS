@@ -32,10 +32,8 @@ extension NavidromeLibraryViewModel {
                 requestedPageSize: NavidromeLibraryViewModel.albumBrowsePageSize
             )
             browseAlbumsState = albums.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            browseAlbumsState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            browseAlbumsState = .error(error.localizedDescription)
+            browseAlbumsState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 

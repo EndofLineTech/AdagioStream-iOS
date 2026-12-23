@@ -32,10 +32,8 @@ extension NavidromeLibraryViewModel {
                 requestedPageSize: NavidromeLibraryViewModel.genreSongsPageSize
             )
             genreTracksState = tracks.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            genreTracksState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            genreTracksState = .error(error.localizedDescription)
+            genreTracksState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 

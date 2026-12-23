@@ -6,7 +6,7 @@
 // browse-albums (by type), genres list, genre→tracks.
 //
 // Loading states: .idle → .loading → .loaded / .error
-// Error messages surface NavidromeAPI.APIError.errorDescription directly.
+// Error messages come from NavidromeAPI.userMessage / editMessage only (server text filtered, beads_mobilemusic-1al0).
 //
 // Pagination: album-list-by-type and songs-by-genre fetch a single page of
 // size 50.  Pagination is intentionally omitted in this bead; a page-size
