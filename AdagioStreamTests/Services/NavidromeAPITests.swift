@@ -96,7 +96,7 @@ final class NavidromeAPITests: XCTestCase {
             try await api.ping()
             XCTFail("Expected .subsonicError but ping() returned normally")
         } catch {
-            XCTAssertEqual(error.localizedDescription, "Subsonic error 0: bad request http://h")
+            XCTAssertEqual(error.localizedDescription, "Subsonic error 0.")
         }
     }
 
