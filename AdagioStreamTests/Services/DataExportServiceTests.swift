@@ -71,4 +71,30 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertEqual(data.savedSongs[0].artworkURLString, "https://art.example/***")
         XCTAssertEqual(data.savedSongs[0].id, song.id)
     }
+
+    /// beads_mobilemusic-j43s: a name an older build saved with its login is exported renamed, even when the
+    /// export reads the file before (or after a failed) rename on load.
+    @MainActor
+    func testTheExportHoldsNoLoginInAnOldEntryName() async throws {
+        let persistence = PersistenceService.shared
+        let file = Constants.StorageKeys.customPlaylists
+        await persistence.delete(file)
+        let address = "http://dave:pw7secret@tv.example/live/1.ts"
+        let entries = [CustomPlaylistEntry(name: address, streamURL: try XCTUnwrap(URL(string: address))),
+                       CustomPlaylistEntry(name: "Radio pw7secret", streamURL: try XCTUnwrap(URL(string: address)))]
+        try await persistence.save([CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "G", entries: entries)])],
+                                   to: file)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { nil }, save: { _ in }))
+        await manager.loadProviders()
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        let json = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        await persistence.delete(file)
+
+        for secret in ["dave", "pw7secret"] { XCTAssertFalse(json.contains(secret), secret) }
+        XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.name), ["tv.example", "tv.example"])
+        XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.id), entries.map(\.id))
+    }
 }
