@@ -149,6 +149,8 @@ public final class ProviderManager: ObservableObject {
     var sxmChannelMatcher: (([Channel], Set<String>) -> Void)?
     /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
     var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
+    /// Test seam: an Audiobookshelf account was edited, its book places go along (beads_mobilemusic-piby).
+    var bookPlacesEdited: (ABSPlaceOwner, ABSPlaceOwner) async -> Void = { await ABSProgressSyncQueue.shared.accountEdited(from: $0, to: $1) }
 
     public convenience init() {
         self.init(
@@ -597,6 +599,8 @@ public final class ProviderManager: ObservableObject {
         // beads_mobilemusic-uxb.1: same cancellation re-check as addProvider.
         guard !Task.isCancelled else { return checkDidNotPass() }
 
+        // Whose book places it had: read before the new tokens replace the stored ones.
+        let placesWere = await placeOwner(of: providers.first { $0.id == provider.id }, auth: nil)
         guard await storeTokens(of: auth) else { return false }
         // Looked up only now: the list can change during the check.
         guard let index = providers.firstIndex(where: { $0.id == provider.id }) else {
@@ -613,8 +617,21 @@ public final class ProviderManager: ObservableObject {
         }
         // Changed details mean a different guide: drop the old one, keep it otherwise.
         if old.type != provider.type { removeEPG(for: provider.id) }
+        // Its queued book places follow it (Android's `accountEdited` in `updateAccount`).
+        if let placesWere, let placesAre = await placeOwner(of: provider, auth: auth) {
+            await bookPlacesEdited(placesWere, placesAre)
+        }
         await loadChannels()
         return true
+    }
+
+    /// Whose book places `provider` takes, with `auth`, else with its stored sign-in. Nil when it
+    /// is no Audiobookshelf account.
+    private func placeOwner(of provider: Provider?, auth: AudiobookshelfAuth?) async -> ABSPlaceOwner? {
+        guard let provider, case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
+        let auth = auth ?? audiobookshelfAuthMaker?(provider)
+            ?? AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
+        return await AudiobookshelfAPI(host: host, auth: auth).placeOwner()
     }
 
     /// False, with `error` set, when nothing was changed.

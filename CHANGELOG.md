@@ -86,6 +86,11 @@ large jumps that delay ASC processing.
   sends the last place at once.
 - A place saved by an older version no longer sets a server back once its account is
   removed and added again.
+- Editing an Audiobookshelf account's address keeps the places waiting to be sent: they
+  go to the new address, unless another user signed in. A dot at the end of the host
+  name is the same server. With two accounts of one user on a server, an older place no
+  longer replaces a newer one, and a book playing on one account is no resume point for
+  the other.
 - A phone call or Siri now pauses an audiobook or podcast and saves its place. It goes on
   after the call only when iOS says it may, so the sleep timer and the end of a chapter
   wait too. When Siri starts a call, the book waits for the end of the call.
