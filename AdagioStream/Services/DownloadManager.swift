@@ -636,8 +636,8 @@ public final class DownloadManager: NSObject, ObservableObject {
         guard !files.isEmpty else { return }
         let owner = api.auth.providerID
 
-        if let existing = try? store.audiobookDownload(forBook: itemID, accountID: owner),
-           existing.status == .completed || existing.status == .downloading {
+        let existing = try? store.audiobookDownload(forBook: itemID, accountID: owner)
+        if let existing, existing.status == .completed || existing.status == .downloading {
             return
         }
 
@@ -663,7 +663,19 @@ public final class DownloadManager: NSObject, ObservableObject {
             updatedAt: now,
             accountID: owner
         )
-        try? store.upsert(audiobookDownload: record)
+        let saved = (try? store.upsert(audiobookDownload: record)) != nil
+        // Every file is fetched again into this copy's folder. A row given an
+        // owner (du1o) or owned before r1kr has its files in Downloads/abs/<id>/,
+        // which nothing lists once the row is replaced: remove them once the new
+        // row is saved, and that folder once empty, as `removeDownload` does.
+        let replaced = saved ? existing : nil
+        for path in replaced?.files.compactMap(\.localPath) ?? [] {
+            DownloadManager.removeStoredFile(atPath: path)   // containment-checked
+        }
+        if replaced != nil, let old = Self.bookDirectoryURL(bookID: itemID, accountID: nil),
+           (try? FileManager.default.contentsOfDirectory(atPath: old.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: old)
+        }
         refreshAudiobookDownloads()
 
         // Keep the API so a 401'd file task can re-auth and re-enqueue (ymf.5).
@@ -754,6 +766,26 @@ public final class DownloadManager: NSObject, ObservableObject {
                       parsed.bookID == itemID else { continue }
                 if parsed.accountID.map({ $0 == owner }) ?? soleRow { task.cancel() }
             }
+        }
+    }
+
+    /// Gives the rows saved before owners to `accountID`, the only
+    /// Audiobookshelf account (beads_mobilemusic-du1o). Their files stay in
+    /// `Downloads/abs/<id>/` under their stored paths. An unfinished one either
+    /// has a live task (kept going by `taskRecord`) or was marked failed by
+    /// `reconcileBackgroundSession`: there is no queue to restart. Logs counts
+    /// only; a failure leaves every row as it was.
+    func giveOwnerlessDownloads(to accountID: String) {
+        do {
+            let result = try store.giveOwnerlessAudiobookDownloads(to: accountID)
+            guard result.given > 0 || result.kept > 0 else { return }
+            DebugLogger.shared.log(
+                "Gave \(result.given) earlier ABS downloads to the only ABS account; \(result.kept) kept apart (it has its own copy)",
+                category: .providers
+            )
+            if result.given > 0 { refreshAudiobookDownloads() }
+        } catch {
+            DebugLogger.shared.log("Earlier ABS downloads not given: \(type(of: error))", category: .providers)
         }
     }
 
