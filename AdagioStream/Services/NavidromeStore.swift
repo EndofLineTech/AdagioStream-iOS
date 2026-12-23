@@ -739,6 +739,22 @@ extension NavidromeStore {
         return record
     }
 
+    /// Gives every row with no owner (saved before owners) to `accountID`, the
+    /// only Audiobookshelf account (beads_mobilemusic-du1o, Android m4no). Only
+    /// the owner changes: file paths are stored in the row, so files, place
+    /// and status stay. OR IGNORE: a row whose item `accountID` already has
+    /// its own copy of is skipped, so that copy is never overwritten and the
+    /// ownerless one stays. One transaction; a second run gives nothing more.
+    /// `kept` is the ownerless rows left.
+    public func giveOwnerlessAudiobookDownloads(to accountID: String) throws -> (given: Int, kept: Int) {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE OR IGNORE audiobook_downloads SET accountID = ? WHERE accountID = ''", arguments: [accountID])
+            let given = db.changesCount
+            let kept = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM audiobook_downloads WHERE accountID = ''") ?? 0
+            return (given, kept)
+        }
+    }
+
     /// The `audiobook_downloads` key of one account's copy; no owner is stored as ''.
     private static func audiobookDownloadKey(_ id: String, _ accountID: String?) -> [String: (any DatabaseValueConvertible)?] {
         ["id": id, "accountID": accountID ?? ""]

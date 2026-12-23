@@ -145,6 +145,8 @@ public final class ProviderManager: ObservableObject {
     var providerChannelLoader: (@MainActor (Provider) async throws -> [Channel])?
     /// Test seam for observing the exact candidates and selection sent to SXM.
     var sxmChannelMatcher: (([Channel], Set<String>) -> Void)?
+    /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
+    var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
 
     public convenience init() {
         self.init(
@@ -326,12 +328,14 @@ public final class ProviderManager: ObservableObject {
         }
         providers = decoded
         accountsProblem = stored == nil || (decoded.isEmpty && !undecodableProviders.isEmpty) ? .undecodable : nil
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
     }
 
     /// Migration: load from plaintext file, move to Keychain, delete file
     private func loadProvidersFromOldFile() async {
         providers = await read(Constants.StorageKeys.providers) ?? []
         accountsProblem = unreadable[Constants.StorageKeys.providers]
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
         if !providers.isEmpty, (try? store(providers)) != nil {
             await persistence.delete(Constants.StorageKeys.providers)
         }
@@ -686,12 +690,23 @@ public final class ProviderManager: ObservableObject {
             try store(changed)
             providers = changed
             accountsProblem = changed.isEmpty && !undecodableProviders.isEmpty ? .undecodable : nil
+            giveOwnerlessDownloadsToTheOnlyABSAccount()   // the first ABS account may just have come
             return true
         } catch {
             DebugLogger.shared.log("saveProviders: FAILED — \(error.redactedForLog)", category: .providers)
             self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
             return false
         }
+    }
+
+    /// beads_mobilemusic-du1o: downloads saved before owners go to the only Audiobookshelf account,
+    /// on or off; with none or two or more nobody can tell whose they are, so they stay hidden.
+    /// Synchronous on the main actor, right after `providers` is set: no account comes or goes
+    /// in between. Never fails: a failure is logged and leaves the rows as they were.
+    private func giveOwnerlessDownloadsToTheOnlyABSAccount() {
+        let abs = providers.filter { if case .audiobookshelf = $0.type { return true } else { return false } }
+        guard abs.count == 1 else { return }
+        giveOwnerlessDownloads(abs[0].id.uuidString)
     }
 
     private func store(_ accounts: [Provider]) throws {
