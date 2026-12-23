@@ -183,6 +183,68 @@ final class ProviderFormValidationTests: XCTestCase {
         }
     }
 
+    // MARK: - beads_mobilemusic-lv2d: a shared address names itself by its host only (Android tkxx parity)
+
+    func testSharedEntryNameIsHostOrFallbackNeverTheAddress() {
+        let cases: [(String, String)] = [
+            ("http://user:pass@example.com:8080/live/user/pass/1.ts", "example.com"),
+            ("https://tv.example.com/s.m3u8?username=user&password=pass", "tv.example.com"),
+            ("http://user@pass@example.com/x", "example.com"),
+            ("http://example.com/x?u=user@pass", "Shared Stream"),
+            ("rtsp:user:pass", "Shared Stream"),
+        ]
+        for (address, expected) in cases {
+            let url = URL(string: address)!
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: nil, url: url), expected)
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "  ", url: url), expected)
+        }
+    }
+
+    func testSharedEntryNameKeepsTypedText() {
+        let url = URL(string: "http://user:pass@example.com/1.ts")!
+        XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: " Kitchen Radio ", url: url), "Kitchen Radio")
+    }
+
+    // The share sheet can hand over the address itself as its text: that's not a name.
+    func testSharedEntryNameIgnoresTypedTextHoldingTheAddress() {
+        let url = URL(string: "http://example.com/live/1.ts?token=abc123")!
+        for typed in [url.absoluteString, "Watch this: \(url.absoluteString)"] {
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: typed, url: url), "example.com")
+        }
+    }
+
+    func testSharedEntryNameIgnoresTypedTextHoldingTheLogin() {
+        let url = URL(string: "http://user:p%40ss@example.com/1.ts")!
+        for typed in ["user", "my user stream", "p@ss", "p%40ss", "http://user:p%40ss@example.com"] {
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: typed, url: url), "example.com", typed)
+        }
+        XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "Kitchen Radio", url: url), "Kitchen Radio")
+    }
+
+    func testSharedEntryNameIgnoresTypedPathQueryOrAddressShapedText() {
+        let url = URL(string: "http://example.com/live/alice/secret/1.ts?username=alice&password=secret")!
+        for typed in ["/live/alice/secret/1.ts", "username=alice&password=secret", "x://y", "a@b", "\n\n"] {
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: typed, url: url), "example.com", typed)
+        }
+        XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "\nKitchen Radio\n", url: url), "Kitchen Radio")
+    }
+
+    // An older Share Extension queued the full address as the name.
+    func testConsumeSharedURLIgnoresOldQueuedNameThatIsTheAddress() {
+        let address = "http://user:pass@example.com/live/user/pass/1.ts"
+        XCTAssertEqual(ProviderFormValidation.consumeSharedURL(from: [["url": address, "name": address]]).entry?.name, "example.com")
+        let noHost = "rtsp:user:pass"
+        XCTAssertEqual(ProviderFormValidation.consumeSharedURL(from: [["url": noHost, "name": noHost]]).entry?.name, "Shared Stream")
+    }
+
+    func testConsumeSharedURLNamesByHostWhenNoNameWasTyped() {
+        let pending = [["url": "http://user:pass@example.com/live/user/pass/1.ts"], ["url": "rtsp:user:pass"]]
+        let first = ProviderFormValidation.consumeSharedURL(from: pending)
+        XCTAssertEqual(first.entry?.name, "example.com")
+        XCTAssertEqual(first.entry?.url.absoluteString, "http://user:pass@example.com/live/user/pass/1.ts")
+        XCTAssertEqual(ProviderFormValidation.consumeSharedURL(from: first.remaining).entry?.name, "Shared Stream")
+    }
+
     // MARK: - beads_mobilemusic-c0m: cleartext http warning (Android isHostCleartextHttp parity)
 
     func testIsCleartextHTTPDetectsHTTPIgnoringCaseAndWhitespace() {
