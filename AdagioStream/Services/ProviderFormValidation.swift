@@ -113,10 +113,19 @@ enum ProviderFormValidation {
     }
 
     /// The name of a shared stream: what the user typed, else its host, else "Shared Stream". Never the
-    /// address, which can hold a login (beads_mobilemusic-lv2d, Android tkxx).
+    /// address, which can hold a login (beads_mobilemusic-lv2d, Android tkxx). Typed text holding the address
+    /// or the login counts as no name: the share sheet can fill it with the address, and an older extension
+    /// queued the address as the name.
     static func sharedEntryName(typed: String?, url: URL) -> String {
         let typed = typed?.trimmingCharacters(in: .whitespaces) ?? ""
-        return typed.isEmpty ? url.displayHost ?? "Shared Stream" : typed
+        // ponytail: a very short user name (`a`) sends most typed names to the host; safe side of the trade.
+        let secrets = [url.absoluteString, url.user(percentEncoded: false), url.user(percentEncoded: true),
+                       url.password(percentEncoded: false), url.password(percentEncoded: true)]
+        let leaks = secrets.contains { secret in
+            guard let secret, !secret.isEmpty else { return false }
+            return typed.range(of: secret, options: .caseInsensitive) != nil
+        }
+        return typed.isEmpty || leaks ? url.displayHost ?? "Shared Stream" : typed
     }
 
     struct ManualEntryResult: Equatable {
