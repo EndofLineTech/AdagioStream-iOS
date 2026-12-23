@@ -172,10 +172,11 @@ public actor ABSProgressSyncQueue {
         return edit.now
     }
 
-    /// By account and server: an edit keeps the account and changes the server. The same user's
+    /// By account, server and user: an edit keeps the account and changes the server or the user. The same user's
     /// other account's limits count as well, see `isOutdated`.
     private func noteSent(_ place: Sent) {
-        let key = "\(place.owner.account) \(place.owner.server) \(place.libraryItemId) \(place.episodeId ?? "")"
+        // And by user: an edit to another user keeps both, and the last user's limit still counts (beads_mobilemusic-fj7w).
+        let key = "\(place.owner.account) \(place.owner.server) \(place.owner.users.first ?? "") \(place.libraryItemId) \(place.episodeId ?? "")"
         if place.limit > sent[key]?.limit ?? .min { sent[key] = place }
     }
 

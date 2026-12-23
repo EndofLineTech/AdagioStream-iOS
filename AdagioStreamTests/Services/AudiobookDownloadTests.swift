@@ -309,7 +309,7 @@ final class AudiobookDownloadTests: XCTestCase {
         )
         try store.upsert(audiobookDownload: record)
 
-        await manager.updateDownloadedCurrentTime(itemID: "book-1", accountID: "account-a", currentTime: 456).value
+        await manager.updateDownloadedCurrentTime(itemID: "book-1", via: .queueTest(account: "account-a"), currentTime: 456).value
 
         let fetched = try store.audiobookDownload(forBook: "book-1", accountID: "account-a")
         XCTAssertEqual(fetched?.currentTime, 456)
@@ -326,7 +326,7 @@ final class AudiobookDownloadTests: XCTestCase {
 
         var last: Task<Void, Never>?
         for time in 1...300 {
-            last = manager.updateDownloadedCurrentTime(itemID: "book-1", accountID: "account-a", currentTime: Double(time))
+            last = manager.updateDownloadedCurrentTime(itemID: "book-1", via: .queueTest(account: "account-a"), currentTime: Double(time))
         }
         await last?.value
 
@@ -342,7 +342,7 @@ final class AudiobookDownloadTests: XCTestCase {
         let store = try makeInMemoryNavidromeStore()
         let manager = DownloadManager(store: store)
 
-        await manager.updateDownloadedCurrentTime(itemID: "never-downloaded", accountID: "account-a", currentTime: 100).value
+        await manager.updateDownloadedCurrentTime(itemID: "never-downloaded", via: .queueTest(account: "account-a"), currentTime: 100).value
 
         XCTAssertNil(try store.audiobookDownload(forBook: "never-downloaded", accountID: nil))
     }
@@ -359,7 +359,7 @@ final class AudiobookDownloadTests: XCTestCase {
         )
         try store.upsert(audiobookDownload: record)
 
-        await manager.updateDownloadedCurrentTime(itemID: recordID, accountID: "account-a", currentTime: 789).value
+        await manager.updateDownloadedCurrentTime(itemID: recordID, via: .queueTest(account: "account-a"), currentTime: 789).value
 
         let fetched = try store.audiobookDownload(forBook: recordID, accountID: "account-a")
         XCTAssertEqual(fetched?.currentTime, 789)

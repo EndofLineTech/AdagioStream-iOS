@@ -395,6 +395,16 @@ public final class NavidromeStore {
             try db.execute(sql: "ALTER TABLE audiobook_downloads_new RENAME TO audiobook_downloads")
         }
 
+        // ── v9: placeUser on audiobook_downloads (beads_mobilemusic-fj7w) ─────
+        // Whose place `currentTime` is: an edit to another user keeps the
+        // account. Nullable, no default, no backfill: every existing place is
+        // kept, with no user, which means the account's current user's. Rows
+        // and files are untouched. Undo: drop the column (SQLite 3.35+); a
+        // build before 319 ignores it.
+        m.registerMigration("addAudiobookDownloadPlaceUser") { db in
+            try db.execute(sql: "ALTER TABLE audiobook_downloads ADD COLUMN placeUser TEXT")
+        }
+
         return m
     }()
 }
@@ -714,12 +724,23 @@ extension NavidromeStore {
     /// preserving the old read-then-no-op guard without the read. Uses the async writer API
     /// so a caller on the main actor (`DownloadManager.updateDownloadedCurrentTime`)
     /// doesn't block synchronously on writer-queue contention.
-    public func updateAudiobookDownloadCurrentTime(id: String, accountID: String, currentTime: Double) async throws {
+    /// `placeUser`: whose place it is (beads_mobilemusic-fj7w).
+    public func updateAudiobookDownloadCurrentTime(id: String, accountID: String, placeUser: String?, currentTime: Double) async throws {
         let updatedAt = Int(Date().timeIntervalSince1970)
         try await writer.write { db in
             try AudiobookDownloadRecord
                 .filter(key: Self.audiobookDownloadKey(id, accountID))
-                .updateAll(db, Column("currentTime").set(to: currentTime), Column("updatedAt").set(to: updatedAt))
+                .updateAll(db, Column("currentTime").set(to: currentTime), Column("placeUser").set(to: placeUser),
+                           Column("updatedAt").set(to: updatedAt))
+        }
+    }
+
+    /// Gives `accountID`'s places with no user (saved before build 319) to `placeUser`, its user
+    /// before an edit to another one (beads_mobilemusic-fj7w). Places and files are kept.
+    public func giveUserlessAudiobookDownloadPlaces(accountID: String, to placeUser: String) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE audiobook_downloads SET placeUser = ? WHERE accountID = ? AND placeUser IS NULL",
+                           arguments: [placeUser, accountID])
         }
     }
 

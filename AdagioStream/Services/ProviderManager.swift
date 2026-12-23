@@ -150,7 +150,10 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
     var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
     /// Test seam: an Audiobookshelf account was edited, its book places go along (beads_mobilemusic-piby).
-    var bookPlacesEdited: (ABSPlaceOwner, ABSPlaceOwner) async -> Void = { await ABSProgressSyncQueue.shared.accountEdited(from: $0, to: $1) }
+    var bookPlacesEdited: (ABSPlaceOwner, ABSPlaceOwner) async -> Void = {
+        await ABSProgressSyncQueue.shared.accountEdited(from: $0, to: $1)
+        await DownloadManager.shared.accountEdited(from: $0, to: $1).value  // its downloads' places (beads_mobilemusic-fj7w)
+    }
 
     public convenience init() {
         self.init(
