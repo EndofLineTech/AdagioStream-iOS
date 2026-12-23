@@ -122,6 +122,19 @@ final class ShareURLValidationTests: XCTestCase {
         for (address, want) in cases { XCTAssertEqual(logins(address), want, address) }
     }
 
+    /// After a raw `/` in the password URL percent-encodes a non-ASCII host and IPv6 brackets (PR #72 review).
+    func testAPercentEncodedHostAfterTheLoginStillCounts() throws {
+        for address in ["http://bob:12/ss@münchen.de/x", "http://bob:12/ss@[2001:db8::1]/x", "http://bob:12/ss@h%2Dx.example/x"] {
+            let url = try XCTUnwrap(URL(string: address), address)
+            for typed in ["bob", "12/ss"] { XCTAssertNil(ShareURLValidation.usableName(typed, url: url), "\(typed) \(address)") }
+            for name in ["Radio bob:12/ss", "Radio 12/ss"] {
+                XCTAssertTrue(ShareURLValidation.nameHoldsLogin(name, url: url), "\(name) \(address)")
+            }
+            XCTAssertEqual(ShareURLValidation.usableName("Kitchen Radio", url: url), "Kitchen Radio", address)
+            XCTAssertFalse(ShareURLValidation.nameHoldsLogin("Kitchen Radio", url: url), address)
+        }
+    }
+
     /// 8 KB of `@` after a colon: at most 256 short candidates, so this stays linear (Android PR #136).
     func testAHostileAddressStaysFastAndSmall() throws {
         let url = try XCTUnwrap(URL(string: "http://bob:12/" + String(repeating: "@x/", count: 2_700)))
@@ -133,6 +146,15 @@ final class ShareURLValidationTests: XCTestCase {
             _ = ShareURLValidation.usableName("Kitchen Radio", url: url)
             _ = ShareURLValidation.nameHoldsLogin("Kitchen Radio", url: url)
             _ = ProviderFormValidation.sharedEntryName(typed: nil, url: url)
+        }
+        // 1 MB with no `/`: the parsed login spans it all, and is copied at most 256 characters a part.
+        let huge = "http://bob:12" + String(repeating: "@x", count: 500_000)
+        let hugeLogins = ShareURLValidation.logins(huge)
+        XCTAssertLessThanOrEqual(hugeLogins.count, 258)
+        XCTAssertTrue(hugeLogins.allSatisfy { $0.user.count + $0.password.count + $0.host.count <= 800 })
+        if let hugeURL = URL(string: huge) {
+            _ = ShareURLValidation.usableName("Kitchen Radio", url: hugeURL)
+            _ = ShareURLValidation.nameHoldsLogin("Kitchen Radio", url: hugeURL)
         }
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     }

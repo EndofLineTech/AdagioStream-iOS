@@ -73,7 +73,7 @@ enum ShareURLValidation {
     /// up to the last `@` before the first `/ ? #`; and, for a raw `/ ? # @` in the password, a user name without
     /// `/ ? # @ [` then up to each later `@`, unless the password is a port and path (`h:8080/x?m=a@b.c`) and no
     /// host and `/ ? # :` (or, with no `?` before the `@`, the end) follow that `@`. The host runs from the `@` to the next `/ ? #`. A loose password and host
-    /// are at most 256 characters, so any address, of any length or number of `@`, gives at most 257 short ones.
+    /// are at most 256 characters (each copy, the parsed login's too), so any address, of any length or number of `@`, gives at most 257 short ones.
     /// ponytail: `bob:12?ss@h.example` with nothing after the host reads as a port, so its login is missed; as in logs.
     static func logins(_ address: String) -> [(user: String, password: String, host: String)] {
         guard let scheme = address.range(of: "://") else { return [] }
@@ -83,7 +83,9 @@ enum ShareURLValidation {
         func login(_ at: Int) -> (user: String, password: String, host: String) {
             let colon = rest[..<at].firstIndex(of: ":")
             let host = rest[(at + 1)...].prefix(maxLoose).prefix { !ends.contains($0) }
-            return (text(0..<(colon ?? at)), colon.map { text(($0 + 1)..<at) } ?? "", text(host.startIndex..<host.endIndex))
+            // At most maxLoose characters each, also for the parsed login (a prefix matches more: the safe side).
+            return (text(0..<min(colon ?? at, maxLoose)), colon.map { text(($0 + 1)..<min(at, $0 + 1 + maxLoose)) } ?? "",
+                    text(host.startIndex..<host.endIndex))
         }
         let authority = rest.firstIndex { ends.contains($0) } ?? rest.count
         var found = rest[..<authority].lastIndex(of: "@").map { [$0] } ?? []
@@ -107,10 +109,10 @@ enum ShareURLValidation {
         return (1...5).contains(digits) && digits < text.count && "/?".unicodeScalars.contains(text[text.startIndex + digits])
     }
 
-    /// `[\w.-]{1,256}[/?#:]` at the start, or with `endsToo` the whole text. Android has no `endsToo`, so it misses
+    /// `[\w.%-]{1,256}[/?#:]` at the start (`%`: URL encodes a non-ASCII host or `[ ]` after a raw `/`), or with `endsToo` the whole text. Android has no `endsToo`, so it misses
     /// `bob:12/ss@h.example`; the `?` rule keeps `h:8080/x?e=a@b.c` (an `@` in the query) an ordinary address.
     private static func isHostAndDelimiter(_ text: ArraySlice<Unicode.Scalar>, endsToo: Bool) -> Bool {
-        let host = text.prefix { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "_.-".unicodeScalars.contains($0)) }.count
+        let host = text.prefix { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "_.-%".unicodeScalars.contains($0)) }.count
         guard (1...maxLoose).contains(host) else { return false }
         return host < text.count ? "/?#:".unicodeScalars.contains(text[text.startIndex + host]) : endsToo
     }
