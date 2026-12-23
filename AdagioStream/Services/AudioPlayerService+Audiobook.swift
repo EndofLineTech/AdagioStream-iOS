@@ -252,7 +252,7 @@ extension AudioPlayerService {
                 // server currentTime → book record. Never rewind past a position
                 // the user reached offline (ymf.6).
                 let resume = AudioPlayerService.resumePosition(
-                    override: startGlobalTime ?? self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId)),
+                    override: startGlobalTime ?? self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId), via: api),
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
                     bookCurrentTime: book.currentTime,
                 total: timeline.totalDuration
@@ -404,7 +404,7 @@ extension AudioPlayerService {
                     return
                 }
                 // Every caller's start is the server's place, so the one heard here goes first.
-                let here = self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id))
+                let here = self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id), via: api)
                 let resume = AudioPlayerService.resumePosition(
                     override: here ?? startGlobalTime,
                     sessionCurrentTime: session.currentTime,
@@ -1069,9 +1069,12 @@ extension AudioPlayerService {
     }
 
     /// Where `key` is now, when it is the item playing: picked again, /play answers before its last
-    /// place is sent, with an older one (beads_mobilemusic-mla2).
-    private func loadedPlace(of key: ABSEpisodeProgressKey) -> Double? {
-        audiobookSession?.progressKey == key ? audiobookCurrentGlobalTime : nil
+    /// place is sent, with an older one (beads_mobilemusic-mla2). Only with its own account: the
+    /// same item ID on another account is another copy, with its own place (beads_mobilemusic-piby).
+    func loadedPlace(of key: ABSEpisodeProgressKey, via api: AudiobookshelfAPI) -> Double? {
+        guard let session = audiobookSession, session.progressKey == key,
+              session.api.auth.providerID == api.auth.providerID else { return nil }
+        return audiobookCurrentGlobalTime
     }
 
     /// Opens a fresh `/play` session for `session` after a 404. Only its id and

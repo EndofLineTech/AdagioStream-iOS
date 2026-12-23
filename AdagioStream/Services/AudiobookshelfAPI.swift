@@ -46,7 +46,8 @@ public struct AudiobookshelfAPI {
     /// and its user on its server. A place stores the account's ID and only a hash of the user,
     /// the server and the item, never the login.
     func placeOwner() async -> ABSPlaceOwner {
-        ABSPlaceOwner(account: auth.providerID, server: ABSPlaceOwner.server(host), users: await auth.users())
+        ABSPlaceOwner(account: auth.providerID, server: ABSPlaceOwner.server(host), users: await auth.users(),
+                      dotted: ABSPlaceOwner.server(host, keepingDot: true))
     }
 
     // MARK: - Libraries
@@ -349,14 +350,18 @@ struct ABSPlaceOwner {
     let server: String
     /// The user ID first, then the user name. Empty when neither is known.
     let users: [String]
+    /// The server with the dot at the end of its host that builds before 317 hashed: places they
+    /// queued still carry it (beads_mobilemusic-piby). Nil when the host has no such dot.
+    var dotted: String? = nil
 
-    /// The server as typed in, in any case and with or without its scheme's port or a slash at the
-    /// end: host, port and path, as two servers can be on one machine (Android's `server()`).
-    /// Changing it strands the queued places of accounts whose user is in the owner hash.
-    static func server(_ url: URL) -> String {
+    /// The server as typed in, with the host in any case and with or without a dot at its end, its
+    /// scheme's port or a slash at the end: host, port and path, as two servers can be on one machine
+    /// (Android's `server()`). An edit of it moves the account's places along, see
+    /// `ABSProgressSyncQueue.accountEdited`. `keepingDot`: as builds before 317 hashed it.
+    static func server(_ url: URL, keepingDot: Bool = false) -> String {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let name = parts.host, !name.isEmpty else { return "" }
-        // ponytail: a dot at the end stays (Android trims it): it is in the owner hash of places already queued.
-        let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if !keepingDot, !host.contains(":") { host = host.replacingOccurrences(of: "\\.+$", with: "", options: .regularExpression) }
         let defaultPort = ["http": 80, "https": 443][parts.scheme?.lowercased() ?? ""]
         let port = parts.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
         var path = parts.percentEncodedPath
@@ -364,11 +369,17 @@ struct ABSPlaceOwner {
         return (host.contains(":") ? "[\(host)]" : host) + port + path  // IPv6: its port stays apart
     }
 
+    /// This server, then as builds before 317 hashed it when that differs.
+    private var servers: [String] { [server] + [dotted].compactMap { $0 }.filter { $0 != server } }
+
     /// Stands for this server in a "not for" mark on a place in `item`: unlike the account ID, it
     /// outlives removing the account and adding it again (beads_mobilemusic-c2s7, Android's
     /// `serverMark`). Hashed, as the file holds no address. The account ID with no server key.
-    func mark(for item: String) -> String {
-        server.isEmpty ? account : SHA256.hash(data: Data("\(item) \(server)".utf8)).map { String(format: "%02x", $0) }.joined()
+    func mark(for item: String) -> String { marks(for: item)[0] }
+
+    /// `mark(for:)`, then the marks builds before 317 made for this server.
+    func marks(for item: String) -> [String] {
+        server.isEmpty ? [account] : servers.map { SHA256.hash(data: Data("\(item) \($0)".utf8)).map { String(format: "%02x", $0) }.joined() }
     }
 
     /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.
@@ -378,12 +389,17 @@ struct ABSPlaceOwner {
     /// by: a name can be someone else's on another server with the same key.
     func idKey(for item: String) -> String? { users.first?.hasPrefix("id ") == true ? key(for: item) : nil }
 
+    /// `idKey(for:)`, then as builds before 317 hashed it.
+    func idKeys(for item: String) -> [String] { users.first?.hasPrefix("id ") == true ? hashes(item, [users[0]]) : [] }
+
     /// The hashes this account's places in `item` may carry. The item in the hash keeps the same
     /// user's places in two items from looking alike. None without a server key: '' is no server.
-    func keys(for item: String) -> [String] {
+    func keys(for item: String) -> [String] { hashes(item, users) }
+
+    private func hashes(_ item: String, _ users: [String]) -> [String] {
         guard !server.isEmpty else { return [] }
-        return users.map { user in
-            SHA256.hash(data: Data("\(item) \(server) \(user)".utf8)).map { String(format: "%02x", $0) }.joined()
+        return servers.flatMap { server in
+            users.map { SHA256.hash(data: Data("\(item) \(server) \($0)".utf8)).map { String(format: "%02x", $0) }.joined() }
         }
     }
 }

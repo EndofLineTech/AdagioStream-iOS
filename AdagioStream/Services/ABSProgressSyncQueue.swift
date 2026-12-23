@@ -20,6 +20,10 @@
 // An old place without an owner that is older than that is marked in the file as not
 // that server's (`notFor`), so it can't set it back later, also after a restart or once the
 // account is removed and added again.
+//
+// The same user's places on one server count for each of their accounts there, so the newest
+// one wins (Android's beads_adagio-e9h7). An edit of an account's address takes its places along
+// (`accountEdited`, Android's beads_adagio-ousq / h0fp, beads_mobilemusic-piby).
 
 import Foundation
 
@@ -43,6 +47,17 @@ public actor ABSProgressSyncQueue {
     /// until it catches up or the app restarts (beads_mobilemusic-g7bq, point 4).
     private var deletedAt = Int64.min
     private let accounts: @Sendable () async -> [ABSAccount]
+    /// Address edits since the app started, by account: playback that started before one still
+    /// has the account as it was, and its places go to the new address (Android's `current`).
+    /// In memory: that playback ends with the app.
+    private var edits: [String: Edit] = [:]
+
+    private struct Edit {
+        /// The addresses it had, as `ABSPlaceOwner.server`.
+        var servers: Set<String>
+        let user: String
+        var now: ABSPlaceOwner
+    }
 
     /// A place `owner`'s server took: older ones that are theirs must not be queued or sent after it.
     private struct Sent {
@@ -106,7 +121,7 @@ public actor ABSProgressSyncQueue {
     /// Adds (or supersedes) a book's progress, played with `api`'s account, and persists it.
     /// Refused when it is older than what the server took, or made before a Delete All.
     public func enqueue(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) async {
-        let owner = await api.placeOwner()
+        let owner = current(await api.placeOwner())
         var owned = update
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
@@ -133,7 +148,7 @@ public actor ABSProgressSyncQueue {
     /// not necessarily the one being resumed (beads_mobilemusic-uxc kickback).
     /// Defaulting to `nil` keeps existing book call sites unchanged.
     public func pendingPosition(forBook id: String, episodeId: String? = nil, via api: AudiobookshelfAPI) async -> Double? {
-        let owner = await api.placeOwner()
+        let owner = current(await api.placeOwner())
         let accounts = await accounts()
         settle(accounts)
         return snapshot().filter { $0.libraryItemId == id && $0.episodeId == episodeId && Self.isFor($0, owner, accounts: accounts) }
@@ -143,7 +158,7 @@ public actor ABSProgressSyncQueue {
     /// `api`'s server has been told a newer place for `key`, sent at `date`: older ones of its
     /// account are dropped, and refused from now on.
     public func removeOutdated(_ key: ABSEpisodeProgressKey, before date: Date, via api: AudiobookshelfAPI) async {
-        let owner = await api.placeOwner()
+        let owner = current(await api.placeOwner())
         let accounts = await accounts()
         loadIfNeeded()
         noteSent(Sent(libraryItemId: key.libraryItemId, episodeId: key.episodeId, owner: owner,
@@ -151,8 +166,16 @@ public actor ABSProgressSyncQueue {
         settle(accounts)
     }
 
+    /// `owner` as stored now: the account after an address edit while it is the same user.
+    private func current(_ owner: ABSPlaceOwner) -> ABSPlaceOwner {
+        guard let edit = edits[owner.account], edit.servers.contains(owner.server), owner.users.first == edit.user else { return owner }
+        return edit.now
+    }
+
+    /// By account and server: an edit keeps the account and changes the server. The same user's
+    /// other account's limits count as well, see `isOutdated`.
     private func noteSent(_ place: Sent) {
-        let key = "\(place.owner.account) \(place.libraryItemId) \(place.episodeId ?? "")"
+        let key = "\(place.owner.account) \(place.owner.server) \(place.libraryItemId) \(place.episodeId ?? "")"
         if place.limit > sent[key]?.limit ?? .min { sent[key] = place }
     }
 
@@ -190,24 +213,65 @@ public actor ABSProgressSyncQueue {
 
     /// Whether `update` is `owner`'s account's to send or go on from (Android's `isFor`):
     ///  - the same account's, unless it is now another user;
-    ///  - the same user's, known by the user ID, when the account it was played with is gone (added
-    ///    again, or a new phone). Not by name: another server with the same key may have that name;
+    ///  - the same user's on that server, known by the user ID, from another account of theirs, also
+    ///    one that is gone (added again, or a new phone): the newest is theirs on either (Android's
+    ///    beads_adagio-e9h7). Not by name: another server with the same key may have that name;
     ///  - one from a version before 287, which names neither, while no other account is on the same
-    ///    host, which may be the same server, and that server had no newer one (`notFor`).
+    ///    host, which may be the same server, and that server had no newer one (`notFor`). Android
+    ///    holds it the same way: a 404 from the other server is no proof that it isn't theirs.
     ///    ponytail: compares host names, so two people on one server under two names aren't told apart.
     static func isFor(_ update: ABSProgressUpdate, _ owner: ABSPlaceOwner, accounts: [ABSAccount]) -> Bool {
         let users = owner.keys(for: update.libraryItemId)
         if update.account == owner.account { return update.owner.map { users.isEmpty || users.contains($0) } ?? true }
         guard let mine = accounts.first(where: { $0.id == owner.account }) else { return false }
-        if let account = update.account {
-            return update.owner != nil && update.owner == owner.idKey(for: update.libraryItemId) && !accounts.contains { $0.id == account }
-        }
+        if update.account != nil { return update.owner.map(owner.idKeys(for: update.libraryItemId).contains) ?? false }
         let marks = update.notFor ?? []
-        return !marks.contains(owner.account) && !marks.contains(owner.mark(for: update.libraryItemId))
+        return !marks.contains(owner.account) && Set(marks).isDisjoint(with: owner.marks(for: update.libraryItemId))
             && !accounts.contains { $0.id != mine.id && $0.host == mine.host }
     }
 
     public var isEmpty: Bool { snapshot().isEmpty }
+
+    /// `before` was edited to `after`, the same account (Android's `accountEdited`, beads_adagio-ousq).
+    /// While it is the same user, its places go along to the new address, or they would wait for
+    /// the old one forever. So do the same user's places from an account that is gone; another
+    /// account still on the old address keeps its own. Another user doesn't get them. What the old
+    /// server took still stops older places, and an old place held back from it stays held back.
+    /// Call once the edit is stored. No user known: they are held for the account's ID, which stays.
+    /// ponytail: places in a file that can't be read yet (before the first unlock) stay with the old
+    /// address, as on Android; an edit needs the phone unlocked, so that file is read by then.
+    func accountEdited(from before: ABSPlaceOwner, to after: ABSPlaceOwner) async {
+        guard before.account == after.account, let user = before.users.first, user == after.users.first else { return }
+        let accounts = await accounts()
+        loadIfNeeded()
+        var edit = edits[after.account].flatMap { $0.user == user ? $0 : nil } ?? Edit(servers: [], user: user, now: after)
+        edit.servers.insert(before.server)
+        edit.now = after
+        edits[after.account] = edit
+        // Copied, not moved: another account of the user may still be on the old address.
+        for place in sent.values where place.owner.server == before.server && place.owner.users.first == user {
+            noteSent(Sent(libraryItemId: place.libraryItemId, episodeId: place.episodeId, owner: after, limit: place.limit))
+        }
+        let moved = pending.map { place in
+            var place = place
+            let item = place.libraryItemId
+            if let key = place.owner, let account = place.account {
+                let theirs = account == after.account ? before.keys(for: item)
+                    : accounts.contains { $0.id == account } ? [] : before.idKeys(for: item)
+                guard theirs.contains(key) else { return place }
+                place.account = after.account
+                place.owner = after.key(for: item)
+            } else if place.account == nil, let marks = place.notFor, !Set(marks).isDisjoint(with: before.marks(for: item)),
+                      !marks.contains(after.mark(for: item)) {
+                place.notFor = marks + [after.mark(for: item)]
+            }
+            return place
+        }
+        if moved != pending {
+            pending = moved
+            persist()
+        }
+    }
 
     /// Flushes the queue via the batch endpoint. On a 2xx the queue is cleared;
     /// otherwise it is kept for the next attempt. A network error also keeps the
@@ -242,11 +306,14 @@ public actor ABSProgressSyncQueue {
             let status = try await api.batchUpdateProgress(batch)
             guard (200...299).contains(status) else { return false }
             // Only clear the items we actually sent — anything enqueued during
-            // the request is preserved.
+            // the request is preserved. Also under the account as it is now, and whoever owns them
+            // by now: its address may have been edited meanwhile (Android's h0fp).
             for place in batch {
-                noteSent(Sent(libraryItemId: place.libraryItemId, episodeId: place.episodeId, owner: owner, limit: place.lastUpdate))
+                for owner in [owner, current(owner)] {
+                    noteSent(Sent(libraryItemId: place.libraryItemId, episodeId: place.episodeId, owner: owner, limit: place.lastUpdate))
+                }
             }
-            pending.removeAll { mine.contains($0) }
+            pending.removeAll { place in mine.contains { $0.isSamePlace(as: place) } }
             persist()
             settle(accounts)
             return true
@@ -294,6 +361,14 @@ public actor ABSProgressSyncQueue {
         return appSupport
             .appendingPathComponent(Constants.appName, isDirectory: true)
             .appendingPathComponent("abs-progress-queue.json")
+    }
+}
+
+private extension ABSProgressUpdate {
+    /// The same place, whoever owns it by now (Android's `send`): an edit may have moved it.
+    func isSamePlace(as other: ABSProgressUpdate) -> Bool {
+        libraryItemId == other.libraryItemId && episodeId == other.episodeId && currentTime == other.currentTime
+            && isFinished == other.isFinished && lastUpdate == other.lastUpdate
     }
 }
 

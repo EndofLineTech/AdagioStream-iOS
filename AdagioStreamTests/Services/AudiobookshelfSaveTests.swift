@@ -232,6 +232,25 @@ final class AudiobookshelfSaveTests: XCTestCase {
         XCTAssertEqual(store.tokens, new)
     }
 
+    /// beads_mobilemusic-piby (Android's `accountEdited` in `updateAccount`): an edit tells the book
+    /// place queue whose places they were and whose they are now, once it is stored.
+    func testAnEditTellsTheBookPlacesTheOldAndNewOwner() async {
+        let manager = makeManager(stored: account("good", password: "p"))
+        var edits: [(ABSPlaceOwner, ABSPlaceOwner)] = []
+        manager.bookPlacesEdited = { edits.append(($0, $1)) }
+        answer(librariesStatus: 200)
+        await manager.updateProvider(account("other", password: "p"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(edits.map(\.0.server), ["good.example"])
+        XCTAssertEqual(edits.map(\.1.server), ["other.example"])
+        XCTAssertEqual(edits.map(\.0.account), [id.uuidString])
+        XCTAssertEqual(edits.map(\.1.users), [["name u"]])
+
+        answer(librariesStatus: 500)
+        await manager.updateProvider(account("bad", password: "p"))
+        XCTAssertEqual(edits.count, 1, "nothing is told when the edit isn't stored")
+    }
+
     // MARK: - Helpers
 
     private func account(_ host: String, password: String = "") -> Provider {
