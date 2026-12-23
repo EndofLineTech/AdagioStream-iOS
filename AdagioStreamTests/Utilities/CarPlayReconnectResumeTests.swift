@@ -236,5 +236,31 @@ final class CarPlayReconnectResumeTests: XCTestCase {
         XCTAssertTrue(Decision.isInCarPlayResumeTime(waited: justInTime))
         XCTAssertFalse(Decision.isInCarPlayResumeTime(waited: Decision.carPlayResumeLimit), "a late book or track lookup starts nothing")
     }
+
+    // MARK: - After the fetch (beads_mobilemusic-nr54)
+
+    func testAChoicePauseOrStopDuringTheFetchStartsNothing() {
+        // The listener's own book is still opening (nothing playing yet), or they
+        // paused or stopped: the generation moved, so the resume starts nothing.
+        XCTAssertFalse(Decision.carPlayResumeMayStartAfterFetch(
+            generationBefore: 7, generationNow: 8,
+            somethingPlaying: false, interrupted: false, connected: true, waited: .zero
+        ))
+    }
+
+    func testTheResumeStartsOnlyIfNothingChangedDuringTheFetch() {
+        func mayStart(playing: Bool = false, interrupted: Bool = false, connected: Bool = true,
+                      waited: Duration = .zero) -> Bool {
+            Decision.carPlayResumeMayStartAfterFetch(
+                generationBefore: 7, generationNow: 7, somethingPlaying: playing,
+                interrupted: interrupted, connected: connected, waited: waited
+            )
+        }
+        XCTAssertTrue(mayStart())
+        XCTAssertFalse(mayStart(playing: true))
+        XCTAssertFalse(mayStart(interrupted: true), "a call that started during the fetch")
+        XCTAssertFalse(mayStart(connected: false), "the car disconnected during the fetch")
+        XCTAssertFalse(mayStart(waited: Decision.carPlayResumeLimit))
+    }
 }
 #endif
