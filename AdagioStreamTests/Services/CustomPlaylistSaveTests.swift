@@ -1,0 +1,132 @@
+import XCTest
+@testable import AdagioStream
+
+/// beads_mobilemusic-nnbj (Android p624, 70sd): a change made in a sheet is shown only once it is
+/// stored, and the sheet gets the reason it was not, so it can stay open with what was typed.
+@MainActor
+final class CustomPlaylistSaveTests: XCTestCase {
+    private struct Failure: Error {}
+
+    /// The disk, a saver that fails while `full`, and how many saves were tried.
+    private final class Disk {
+        var stored: [CustomPlaylist]
+        var full = false
+        var saves = 0
+        init(_ stored: [CustomPlaylist]) { self.stored = stored }
+    }
+
+    private func manager(_ disk: Disk) async -> CustomPlaylistManager {
+        let manager = CustomPlaylistManager(
+            playlistLoader: { disk.stored },
+            playlistSaver: { playlists in
+                disk.saves += 1
+                if disk.full { throw Failure() }
+                disk.stored = playlists
+            }
+        )
+        await manager.waitUntilHydrated()
+        return manager
+    }
+
+    private let failed = "Could not save your playlists."
+    private let gone = "That playlist or group no longer exists."
+
+    func testAFailedChangeIsNotShownAndSaysWhy() async {
+        let group = CustomPlaylistGroup(name: "Group")
+        let old = CustomPlaylist(name: "Old", groups: [group])
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        disk.full = true
+        let entry = CustomPlaylistEntry(name: "Stream", streamURL: URL(string: "https://a.example/1")!)
+
+        let reasons = [
+            await manager.saveNewPlaylist(CustomPlaylist(name: "New")),
+            await manager.saveRename(of: old.id, to: "Renamed"),
+            await manager.saveNewGroup(CustomPlaylistGroup(name: "Second"), in: old.id),
+            await manager.saveGroupRename(group.id, to: "Renamed", in: old.id),
+            await manager.saveNewEntry(entry, to: group.id, in: old.id),
+        ]
+
+        XCTAssertEqual(reasons, Array(repeating: failed, count: 5))
+        XCTAssertEqual(manager.playlists, [old])
+        XCTAssertEqual(disk.stored, [old])
+        // The sheet says it: no app-wide alert as well.
+        XCTAssertNil(manager.saveError)
+    }
+
+    func testAStoredChangeIsShown() async {
+        let disk = Disk([])
+        let manager = await manager(disk)
+        let playlist = CustomPlaylist(name: "New")
+        let group = CustomPlaylistGroup(name: "Group")
+        let entry = CustomPlaylistEntry(name: "Stream", streamURL: URL(string: "https://a.example/1")!)
+
+        let created = await manager.saveNewPlaylist(playlist)
+        let renamed = await manager.saveRename(of: playlist.id, to: "Renamed")
+        let grouped = await manager.saveNewGroup(group, in: playlist.id)
+        let regrouped = await manager.saveGroupRename(group.id, to: "Group 2", in: playlist.id)
+        let added = await manager.saveNewEntry(entry, to: group.id, in: playlist.id)
+
+        XCTAssertEqual([created, renamed, grouped, regrouped, added], [nil, nil, nil, nil, nil])
+        XCTAssertEqual(manager.playlists, disk.stored)
+        XCTAssertEqual(disk.stored.map(\.name), ["Renamed"])
+        XCTAssertEqual(disk.stored[0].groups.map(\.name), ["Group 2"])
+        XCTAssertEqual(disk.stored[0].groups[0].entries, [entry])
+    }
+
+    /// 70sd: adding to a playlist or group that is not there says so, and stores nothing.
+    func testAddingToWhatIsGoneSaysSo() async {
+        let old = CustomPlaylist(name: "Old")
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        let entry = CustomPlaylistEntry(name: "Stream", streamURL: URL(string: "https://a.example/1")!)
+
+        let noPlaylist = await manager.saveNewGroup(CustomPlaylistGroup(name: "Group"), in: UUID())
+        let noGroup = await manager.saveNewEntry(entry, to: UUID(), in: old.id)
+
+        XCTAssertEqual([noPlaylist, noGroup], [gone, gone])
+        XCTAssertEqual(disk.saves, 0)
+        XCTAssertEqual(manager.playlists, [old])
+    }
+
+    /// Renaming what is gone has nothing left to change: closes, stores nothing (Android p624).
+    func testRenamingWhatIsGoneStoresNothing() async {
+        let disk = Disk([])
+        let manager = await manager(disk)
+
+        let playlist = await manager.saveRename(of: UUID(), to: "Name")
+        let group = await manager.saveGroupRename(UUID(), to: "Name", in: UUID())
+
+        XCTAssertEqual([playlist, group], [nil, nil])
+        XCTAssertEqual(disk.saves, 0)
+    }
+
+    /// Stored playlists that can't be read are not replaced; the sheet says why.
+    func testUnreadPlaylistsAreNotReplaced() async {
+        let manager = CustomPlaylistManager(playlistLoader: { throw Failure() }, playlistSaver: { _ in XCTFail("saved") })
+        await manager.waitUntilHydrated()
+
+        let reason = await manager.saveNewPlaylist(CustomPlaylist(name: "New"))
+
+        XCTAssertNotNil(reason)
+        XCTAssertEqual(reason, manager.refusedMessage)
+        XCTAssertEqual(manager.playlists, [])
+    }
+
+    /// One save per change, after the changes before it, which it doesn't undo.
+    func testASheetSaveComesAfterTheChangesBeforeIt() async {
+        let first = CustomPlaylist(name: "First")
+        let second = CustomPlaylist(name: "Second")
+        let disk = Disk([first, second])
+        let manager = await manager(disk)
+
+        manager.deletePlaylist(first.id)
+        let reason = await manager.saveNewPlaylist(CustomPlaylist(name: "New"))
+        await manager.waitUntilPersisted()
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(disk.saves, 2)
+        XCTAssertEqual(disk.stored.map(\.name), ["Second", "New"])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+}

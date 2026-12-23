@@ -138,6 +138,82 @@ public final class CustomPlaylistManager: ObservableObject {
         addEntry(entry, to: groupID, in: playlistID)
     }
 
+    // MARK: - Changes made in a sheet (nnbj, Android p624/70sd)
+
+    static let saveFailed = "Could not save your playlists."
+    static let gone = "That playlist or group no longer exists."
+
+    /// These answer nil once stored, else why not, for the sheet that made the change to show; it
+    /// stays open with what was typed. Unlike the changes above, they are shown only once stored.
+    func saveNewPlaylist(_ playlist: CustomPlaylist) async -> String? {
+        await store { $0.append(playlist); return true }
+    }
+
+    func saveRename(of playlistID: UUID, to name: String) async -> String? {
+        await store { playlists in
+            if let i = playlists.firstIndex(where: { $0.id == playlistID }) {
+                playlists[i].name = name
+                playlists[i].updatedAt = Date()
+            }
+            return true // gone: nothing left to rename
+        }
+    }
+
+    func saveNewGroup(_ group: CustomPlaylistGroup, in playlistID: UUID) async -> String? {
+        await store { playlists in
+            guard let i = playlists.firstIndex(where: { $0.id == playlistID }) else { return false }
+            playlists[i].groups.append(group)
+            playlists[i].updatedAt = Date()
+            return true
+        }
+    }
+
+    func saveGroupRename(_ groupID: UUID, to name: String, in playlistID: UUID) async -> String? {
+        await store { playlists in
+            if let pi = playlists.firstIndex(where: { $0.id == playlistID }),
+               let gi = playlists[pi].groups.firstIndex(where: { $0.id == groupID }) {
+                playlists[pi].groups[gi].name = name
+                playlists[pi].updatedAt = Date()
+            }
+            return true // gone: nothing left to rename
+        }
+    }
+
+    func saveNewEntry(_ entry: CustomPlaylistEntry, to groupID: UUID, in playlistID: UUID) async -> String? {
+        await store { playlists in
+            guard let pi = playlists.firstIndex(where: { $0.id == playlistID }),
+                  let gi = playlists[pi].groups.firstIndex(where: { $0.id == groupID }) else { return false }
+            playlists[pi].groups[gi].entries.append(entry)
+            playlists[pi].updatedAt = Date()
+            return true
+        }
+    }
+
+    /// `change` answers false when what it adds to is gone. Saved after the saves before it, as
+    /// `persist()` does, and in memory only once stored, so a failure leaves memory as on disk.
+    /// ponytail: a change made elsewhere while this waits is overwritten in memory; the sheet is modal,
+    /// so none is. Make every change store-then-show (as Android's mutate) if that stops holding.
+    private func store(_ change: (inout [CustomPlaylist]) -> Bool) async -> String? {
+        if !isLoaded { await waitUntilHydrated() }
+        guard isLoaded else { return refusedMessage ?? Self.saveFailed }
+        var updated = playlists
+        guard change(&updated) else { return Self.gone }
+        guard updated != playlists else { return nil }
+        let precedingTask = persistenceTask
+        let save = Task { @MainActor [playlistSaver] in
+            await precedingTask?.value
+            try await playlistSaver(updated)
+        }
+        persistenceTask = Task { _ = await save.result }
+        do {
+            try await save.value
+        } catch {
+            return Self.saveFailed
+        }
+        playlists = updated
+        return nil
+    }
+
     // MARK: - Persistence
 
     private func loadPlaylists() async {
