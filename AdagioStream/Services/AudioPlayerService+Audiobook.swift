@@ -778,15 +778,19 @@ extension AudioPlayerService {
             let generation = playbackGeneration
             Task { @MainActor in
                 let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api)
+                let settingOn = self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
+                // Read before the guard, so no wait comes between it and auto-play: a choice the
+                // listener makes meanwhile wins. Only with the setting on: no Keychain read otherwise.
+                let accountUser = settingOn ? await ProviderManager.shared.bookUser(ofAccount: owner) : nil
                 guard self.playbackGeneration == generation else { return }
                 // Auto-delete (E4 / 6b5.4): episode-only, checked here where "this
                 // episode just finished" is unambiguous — never touches books.
                 // Not before the guard: paused, the episode stays loaded.
                 if AudioPlayerService.shouldAutoDeleteEpisode(
                     finished: true,
-                    settingOn: self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false,
+                    settingOn: settingOn,
                     playedBy: playedBy,
-                    accountUser: await ProviderManager.shared.bookUser(ofAccount: owner)
+                    accountUser: accountUser
                 ) {
                     DownloadManager.shared.deletePlayedEpisode(showID: context.libraryItemId, episodeID: episodeId, accountID: owner)
                 }
