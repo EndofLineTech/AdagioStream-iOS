@@ -638,7 +638,9 @@ public struct NavidromeAPI {
     func serverText(_ message: String) -> String? {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = NSRange(text.startIndex..., in: text)
+        // Text the log scrubber would change ("token": "…", Bearer …) is rejected, as on Android.
         guard !text.isEmpty, text.utf16.count <= 200,
+              DebugLogger.redactCredentials(text) == text,
               Self.addressOrLogin.firstMatch(in: text, range: range) == nil,
               !holdsCredentials(text) else { return nil }
         return text
@@ -647,8 +649,8 @@ public struct NavidromeAPI {
     /// True if `text` holds this account's user name (as a whole word, any case) or password.
     /// A blank user name matches nothing. Same as Android `NavidromeApi.holdsCredentials`.
     func holdsCredentials(_ text: String) -> Bool {
-        let login = username.trimmingCharacters(in: .whitespaces)
-        // ASCII word characters, as in Kotlin's `\w`: ICU's Unicode `\w` would let "élogin" through.
+        let login = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ASCII word characters on purpose: with a Unicode `\w` boundary, "élogin" would let the login through.
         if !login.isEmpty,
            text.range(of: "(?<![A-Za-z0-9_])\(NSRegularExpression.escapedPattern(for: login))(?![A-Za-z0-9_])",
                       options: [.regularExpression, .caseInsensitive]) != nil {

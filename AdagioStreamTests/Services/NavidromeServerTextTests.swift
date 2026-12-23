@@ -48,6 +48,15 @@ final class NavidromeServerTextTests: XCTestCase {
         XCTAssertEqual(shown("User+not+authorized+for+the+given+operation"), "User+not+authorized+for+the+given+operation")
     }
 
+    func testTextTheLogScrubberWouldChangeIsNeverShown() {
+        XCTAssertNil(shown("Bearer abc123"))
+        XCTAssertNil(shown(#"bad request {"token": "abc123"}"#))
+    }
+
+    func testALoginWithATrailingNewlineStillMatches() {
+        XCTAssertNil(shown("Playlist of bob is locked", login: "bob\n"))
+    }
+
     func testAddressesQueriesAndHiddenTextAreNeverShown() {
         for text in ["see https://music.example.test/rest/ping.view", "u=listener&t=abc&s=def", "fake:fake@host",
                      "bad %2F path", "host music.example.test down", "10.0.0.2 refused", "fe80::1 refused",
