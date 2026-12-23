@@ -209,7 +209,7 @@ extension AudioPlayerService {
         LastPlayedItem.audiobook(id: book.id).save()
 
         let offlineMode = settingsViewModel?.settings.offlineMode ?? false
-        let downloaded = DownloadManager.shared.downloadedBook(itemID: book.id)
+        let downloaded = DownloadManager.shared.downloadedBook(itemID: book.id, accountID: api.auth.providerID)
 
         // Offline mode + a local copy → play offline directly, no network.
         if offlineMode, let downloaded {
@@ -375,7 +375,7 @@ extension AudioPlayerService {
         LastPlayedItem.podcastEpisode(showId: context.libraryItemId, episodeId: episode.id).save()
 
         let offlineMode = settingsViewModel?.settings.offlineMode ?? false
-        let downloaded = DownloadManager.shared.downloadedEpisode(showID: context.libraryItemId, episodeID: episode.id)
+        let downloaded = DownloadManager.shared.downloadedEpisode(showID: context.libraryItemId, episodeID: episode.id, accountID: api.auth.providerID)
 
         if offlineMode, let downloaded {
             playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime)
@@ -1004,7 +1004,7 @@ extension AudioPlayerService {
             case .podcast(let episodeId, _): return AudiobookDownloadRecord.episodeRecordID(showID: book.libraryItemId, episodeID: episodeId)
             }
         }()
-        DownloadManager.shared.updateDownloadedCurrentTime(itemID: downloadRecordID, currentTime: global)
+        DownloadManager.shared.updateDownloadedCurrentTime(itemID: downloadRecordID, accountID: api.auth.providerID, currentTime: global)
 
         // Offline session → queue the progress for a batched flush on reconnect.
         // Routes through `progressKey` (E2 / 72i.1) so a podcast episode's

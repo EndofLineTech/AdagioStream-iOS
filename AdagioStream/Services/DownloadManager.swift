@@ -115,8 +115,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// avoid creating duplicate tasks if download() is called twice quickly.
     private var enqueuedTrackIDs: Set<String> = []
 
-    /// The ABS API per in-flight book, so a background file task that 401s can
-    /// re-fetch a fresh token and re-enqueue itself (ymf.5). Keyed by bookID.
+    /// The ABS API per in-flight copy, so a background file task that 401s can
+    /// re-fetch a fresh token and re-enqueue itself (ymf.5). Keyed by `downloadKey`.
     private var bookAPIs: [String: AudiobookshelfAPI] = [:]
 
     /// Book file task descriptions we've already re-authed once, so a persistent
@@ -230,12 +230,22 @@ public final class DownloadManager: NSObject, ObservableObject {
         return isInsideDownloads(url) ? url : nil
     }
 
-    /// `Downloads/abs/<bookID>/`, or nil for an empty ID.
-    nonisolated static func bookDirectoryURL(bookID: String) -> URL? {
+    /// One account's folder for a book or episode,
+    /// `Downloads/abs-accounts/<accountID>/<bookID>/`, so two accounts' copies
+    /// never share a file (beads_mobilemusic-r1kr). The account is a provider
+    /// UUID, never a login or address. A row with no owner (`nil`) uses
+    /// `Downloads/abs/<bookID>/`, where every build before r1kr put its files;
+    /// those rows keep their stored paths. Nil for an empty ID or account.
+    nonisolated static func bookDirectoryURL(bookID: String, accountID: String?) -> URL? {
         guard let id = safeFileName(bookID) else { return nil }
-        let url = downloadsDirectory()
-            .appendingPathComponent("abs", isDirectory: true)
-            .appendingPathComponent(id, isDirectory: true)
+        var url = downloadsDirectory()
+        if let accountID {
+            guard let account = safeFileName(accountID) else { return nil }
+            url = url.appendingPathComponent("abs-accounts", isDirectory: true).appendingPathComponent(account, isDirectory: true)
+        } else {
+            url = url.appendingPathComponent("abs", isDirectory: true)
+        }
+        url = url.appendingPathComponent(id, isDirectory: true)
         return isInsideDownloads(url) ? url : nil
     }
 
@@ -531,18 +541,23 @@ public final class DownloadManager: NSObject, ObservableObject {
     }
 
     // MARK: - Audiobook downloads (E3 / mkj.1)
+    //
+    // Every row is one account's copy, keyed by (id, accountID)
+    // (beads_mobilemusic-r1kr, Android aqd3). Lookups, requests, deletes and
+    // auto-delete take the asking account and touch only its row and files.
+    // A row with no owner (saved before owners) is no account's: only the
+    // storage screen lists and deletes it (`deleteDownload(_:)`).
 
-    /// taskDescription marker for a book file: `abs#<bookId>#<ino>`. Music tasks
-    /// use the bare trackID, so the `abs#` prefix cleanly disambiguates the two
-    /// in the shared URLSession delegate.
+    /// taskDescription marker for a book file: `abs#<bookId>#<ino>#<accountID>`.
+    /// Music tasks carry `musicTaskPrefix`, so the `abs#` prefix cleanly
+    /// disambiguates the two in the shared URLSession delegate.
     ///
-    /// The `bookId` and `ino` components are percent-encoded so a `#` inside them
-    /// (an EPISODE record id is `ep#<show>#<episode>`) doesn't collide with the
-    /// `#` field separator. A book's plain `li_...` id and a numeric `ino` contain
-    /// no reserved characters, so they encode to themselves — book task
-    /// descriptions stay byte-identical (no in-flight/resumed-task migration).
-    nonisolated static func bookTaskDescription(bookID: String, ino: String) -> String {
-        "abs#\(encodeTaskComponent(bookID))#\(encodeTaskComponent(ino))"
+    /// Components are percent-encoded so a `#` inside them (an EPISODE record
+    /// id is `ep#<show>#<episode>`) doesn't collide with the field separator.
+    /// The account (a provider UUID, never a login or address) says whose copy
+    /// the file is for (r1kr); tasks from older builds have no account part.
+    nonisolated static func bookTaskDescription(bookID: String, accountID: String, ino: String) -> String {
+        "abs#\(encodeTaskComponent(bookID))#\(encodeTaskComponent(ino))#\(encodeTaskComponent(accountID))"
     }
 
     /// taskDescription for a music task. The prefix guarantees `parseBookTaskDescription`
@@ -559,13 +574,24 @@ public final class DownloadManager: NSObject, ObservableObject {
         return d == musicTaskDescription(trackID: trackID) || d == trackID
     }
 
-    /// Parses a book-file taskDescription back into `(bookID, ino)`, or `nil`
-    /// when the description is a plain music trackID.
-    nonisolated static func parseBookTaskDescription(_ desc: String) -> (bookID: String, ino: String)? {
+    /// Parses a book-file taskDescription back into `(bookID, ino, accountID)`,
+    /// or `nil` when the description is a plain music trackID. `accountID` is
+    /// `nil` for a task from a build before r1kr (`abs#<bookId>#<ino>`).
+    nonisolated static func parseBookTaskDescription(_ desc: String) -> (bookID: String, ino: String, accountID: String?)? {
         guard desc.hasPrefix("abs#"), !desc.hasPrefix(musicTaskPrefix) else { return nil }
-        let parts = desc.dropFirst(4).split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        return (decodeTaskComponent(String(parts[0])), decodeTaskComponent(String(parts[1])))
+        let parts = desc.dropFirst(4).split(separator: "#", omittingEmptySubsequences: false).map { decodeTaskComponent(String($0)) }
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        return (parts[0], parts[1], parts.count == 3 ? parts[2] : nil)
+    }
+
+    /// The row a book file task belongs to: `accountID`'s copy. A task from an
+    /// older build names no account: it belongs to the only row with its id,
+    /// or to none, and then its file is dropped (r1kr). Every row before r1kr
+    /// had a unique id, so right after the upgrade that row is the task's.
+    nonisolated static func taskRecord(bookID: String, accountID: String?, store: NavidromeStore) -> AudiobookDownloadRecord? {
+        if let accountID { return try? store.audiobookDownload(forBook: bookID, accountID: accountID) }
+        let rows = (try? store.audiobookDownloads(forBook: bookID)) ?? []
+        return rows.count == 1 ? rows[0] : nil
     }
 
     /// Percent-encodes a task-description component so `#` (the field separator)
@@ -582,20 +608,21 @@ public final class DownloadManager: NSObject, ObservableObject {
         s.removingPercentEncoding ?? s
     }
 
-    /// On-disk path for one book file. Books live under `Downloads/abs/<bookId>/`
-    /// so a whole book deletes as a directory and never collides with music.
-    nonisolated static func bookFilePath(bookID: String, ino: String) -> String? {
-        guard let dir = bookDirectoryURL(bookID: bookID),
+    /// On-disk path for one file of `accountID`'s copy, in its
+    /// `bookDirectoryURL` so a whole copy deletes as a directory.
+    nonisolated static func bookFilePath(bookID: String, accountID: String?, ino: String) -> String? {
+        guard let dir = bookDirectoryURL(bookID: bookID, accountID: accountID),
               let inoName = safeFileName(ino) else { return nil }
         let url = dir.appendingPathComponent("\(inoName).audio")
         return isInsideDownloads(url) ? url.path : nil
     }
 
-    /// Starts downloading every file of a book. `files` carry the global
+    /// Starts downloading every file of a book for `api`'s account. `files` carry the global
     /// `startOffset`/`duration` from the streaming session joined with each
     /// file's `ino`; the manifest is persisted immediately so a relaunch can
     /// reconcile in-flight file tasks and offline playback can rebuild the
-    /// timeline. Completed / in-progress books are a no-op.
+    /// timeline. A no-op when this account's copy is completed / in progress;
+    /// another account's copy is never looked at or replaced (r1kr).
     public func downloadBook(
         itemID: String,
         title: String,
@@ -607,15 +634,16 @@ public final class DownloadManager: NSObject, ObservableObject {
         via api: AudiobookshelfAPI
     ) {
         guard !files.isEmpty else { return }
+        let owner = api.auth.providerID
 
-        if let existing = try? store.audiobookDownload(forBook: itemID),
+        if let existing = try? store.audiobookDownload(forBook: itemID, accountID: owner),
            existing.status == .completed || existing.status == .downloading {
             return
         }
 
-        // Ensure the book directory exists.
-        guard let bookDir = Self.bookDirectoryURL(bookID: itemID),
-              files.allSatisfy({ Self.bookFilePath(bookID: itemID, ino: $0.ino) != nil }) else {
+        // Ensure the copy's directory exists.
+        guard let bookDir = Self.bookDirectoryURL(bookID: itemID, accountID: owner),
+              files.allSatisfy({ Self.bookFilePath(bookID: itemID, accountID: owner, ino: $0.ino) != nil }) else {
             return
         }
         try? FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
@@ -633,20 +661,20 @@ public final class DownloadManager: NSObject, ObservableObject {
             error: nil,
             createdAt: now,
             updatedAt: now,
-            accountID: api.auth.providerID  // the owner: only its auto-delete removes this copy (oi1h)
+            accountID: owner
         )
         try? store.upsert(audiobookDownload: record)
         refreshAudiobookDownloads()
 
         // Keep the API so a 401'd file task can re-auth and re-enqueue (ymf.5).
-        bookAPIs[itemID] = api
+        bookAPIs[record.downloadKey] = api
 
         // Fetch a live token once, then enqueue a task per file with the Bearer
         // header. Token-in-header keeps short-lived JWTs out of URLs/logs.
         Task { @MainActor in
             let token = await api.currentAccessToken()
             for file in files {
-                self.enqueueBookFileTask(bookID: itemID, ino: file.ino, token: token, api: api)
+                self.enqueueBookFileTask(bookID: itemID, accountID: owner, ino: file.ino, token: token, api: api)
             }
         }
     }
@@ -657,77 +685,103 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// `bookID` is the DB record id (which is `ep#<show>#<episode>` for an
     /// episode); the file-download URL must use the SERVER item id — the SHOW id
     /// for an episode, the record id itself for a book — via `serverItemID`.
-    private func enqueueBookFileTask(bookID: String, ino: String, token: String?, api: AudiobookshelfAPI) {
+    private func enqueueBookFileTask(bookID: String, accountID: String, ino: String, token: String?, api: AudiobookshelfAPI) {
         let serverItemID = AudiobookDownloadRecord.serverItemID(forRecordID: bookID)
         guard let url = api.fileDownloadURL(itemID: serverItemID, ino: ino) else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 300
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let task = backgroundSession.downloadTask(with: request)
-        task.taskDescription = Self.bookTaskDescription(bookID: bookID, ino: ino)
+        task.taskDescription = Self.bookTaskDescription(bookID: bookID, accountID: accountID, ino: ino)
         task.resume()
     }
 
     /// On a 401 for a book file (stale snapshot token after OS-deferral), fetch a
     /// fresh token and re-enqueue JUST that file — at most once per file — instead
     /// of failing the whole book (ymf.5). Returns false if we've already retried
-    /// this file or have no API for the book, so the caller fails it.
+    /// this file or have no API for the copy, so the caller fails it.
     @MainActor
-    fileprivate func retryBookFileAfterAuth(bookID: String, ino: String) async -> Bool {
-        let desc = Self.bookTaskDescription(bookID: bookID, ino: ino)
-        guard !reauthedBookTasks.contains(desc), let api = bookAPIs[bookID] else { return false }
+    fileprivate func retryBookFileAfterAuth(bookID: String, accountID: String?, ino: String) async -> Bool {
+        guard let accountID else { return false }
+        let desc = Self.bookTaskDescription(bookID: bookID, accountID: accountID, ino: ino)
+        guard !reauthedBookTasks.contains(desc),
+              let api = bookAPIs[AudiobookDownloadRecord.downloadKey(id: bookID, accountID: accountID)] else { return false }
         reauthedBookTasks.insert(desc)
         let stale = await api.currentAccessToken()
         guard let fresh = await api.refreshedAccessToken(stale: stale) else { return false }
-        enqueueBookFileTask(bookID: bookID, ino: ino, token: fresh, api: api)
+        enqueueBookFileTask(bookID: bookID, accountID: accountID, ino: ino, token: fresh, api: api)
         return true
     }
 
-    /// Deletes a downloaded book: cancels any in-flight file tasks, removes the
-    /// on-disk directory + manifest row.
-    public func deleteBookDownload(itemID: String) {
-        cancelBookTasks(itemID: itemID)
-        // Remove the whole book directory (covers files not yet in the manifest).
-        if let bookDir = Self.bookDirectoryURL(bookID: itemID) {
-            try? FileManager.default.removeItem(at: bookDir)
+    /// Deletes `accountID`'s copy of a book: cancels its in-flight file tasks,
+    /// removes its files + manifest row. Another account's copy stays (r1kr).
+    public func deleteBookDownload(itemID: String, accountID: String) {
+        removeDownload(id: itemID, owner: accountID)
+    }
+
+    /// The storage screen's delete: the row it lists, whoever it belongs to,
+    /// a row with no owner included.
+    public func deleteDownload(_ record: AudiobookDownloadRecord) {
+        removeDownload(id: record.id, owner: record.accountID)
+    }
+
+    /// Removes exactly the (id, owner) row, its files and its in-flight tasks.
+    private func removeDownload(id: String, owner: String?) {
+        cancelBookTasks(itemID: id, owner: owner)
+        _ = try? store.deleteAudiobookDownload(forBook: id, accountID: owner)   // and its stored files
+        // The whole directory covers a file that landed but isn't in the manifest yet.
+        if let dir = Self.bookDirectoryURL(bookID: id, accountID: owner) {
+            try? FileManager.default.removeItem(at: dir)
         }
-        try? store.deleteAudiobookDownload(forBook: itemID)
-        forgetBookRetryState(bookID: itemID)
+        // An owned copy saved before r1kr kept its files in the old folder (removed above by
+        // their stored paths); the folder itself goes once empty, never with anyone's file in it.
+        if owner != nil, let old = Self.bookDirectoryURL(bookID: id, accountID: nil),
+           (try? FileManager.default.contentsOfDirectory(atPath: old.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: old)
+        }
+        forgetBookRetryState(bookID: id, owner: owner)
         refreshAudiobookDownloads()
     }
 
-    private func cancelBookTasks(itemID: String) {
+    /// Cancels the (id, owner) copy's file tasks. A task from an older build
+    /// (no account) is cancelled only when this is the one row it can belong to.
+    private func cancelBookTasks(itemID: String, owner: String?) {
+        let soleRow = ((try? store.audiobookDownloads(forBook: itemID)) ?? []).count == 1
         backgroundSession.getAllTasks { tasks in
             for task in tasks {
-                if let desc = task.taskDescription,
-                   Self.parseBookTaskDescription(desc)?.bookID == itemID {
-                    task.cancel()
-                }
+                guard let desc = task.taskDescription,
+                      let parsed = Self.parseBookTaskDescription(desc),
+                      parsed.bookID == itemID else { continue }
+                if parsed.accountID.map({ $0 == owner }) ?? soleRow { task.cancel() }
             }
         }
     }
 
-    /// The offline `AudiobookTimeline` for a fully-downloaded book, or `nil` if
-    /// the book isn't completely downloaded. Used by offline playback (mkj.2).
-    public func downloadedBook(itemID: String) -> AudiobookDownloadRecord? {
-        guard let record = try? store.audiobookDownload(forBook: itemID),
+    /// `accountID`'s copy of a book when it is completely downloaded and on
+    /// disk, else `nil` — never another account's (r1kr). Used by offline playback (mkj.2).
+    public func downloadedBook(itemID: String, accountID: String) -> AudiobookDownloadRecord? {
+        guard let record = try? store.audiobookDownload(forBook: itemID, accountID: accountID),
               record.status == .completed, record.allFilesPresent
         else { return nil }
         return record
     }
 
-    /// True when a book is fully downloaded and present on disk.
-    public func isBookDownloaded(itemID: String) -> Bool {
-        downloadedBook(itemID: itemID) != nil
+    /// `accountID`'s row of a book or episode in the published list, in any
+    /// status, for a row's download control. `nil` with no ABS account, and
+    /// for another account's copy or a row with no owner (r1kr).
+    public func downloadRecord(id: String, accountID: String?) -> AudiobookDownloadRecord? {
+        guard let accountID else { return nil }
+        return audiobookDownloads.first { $0.id == id && $0.accountID == accountID }
     }
 
     /// Updates the local resume cache (`AudiobookDownloadRecord.currentTime`,
-    /// beads_mobilemusic-uxi) for a downloaded item — book OR episode; `itemID`
+    /// beads_mobilemusic-uxi) of `accountID`'s copy — book OR episode; `itemID`
     /// is the download record's id (`book.id` for a book,
     /// `AudiobookDownloadRecord.episodeRecordID` for an episode). No-op if the
-    /// item has no download record (never downloaded) — unlike
-    /// `downloadedBook(itemID:)` this does NOT require `.completed` status, so
-    /// a still-downloading item's progress isn't silently dropped either.
+    /// account has no copy (never downloaded) — unlike `downloadedBook` this
+    /// does NOT require `.completed` status, so a still-downloading item's
+    /// progress isn't silently dropped either. Another account's copy keeps
+    /// its own place (r1kr).
     /// Called from `AudioPlayerService.syncAudiobookProgress`, the single sync
     /// funnel already shared by pause/stop/periodic/seek — that call happens on
     /// the ~20s main-actor sync tick, so this dispatches into a `Task` and
@@ -735,16 +789,14 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// writer queue (beads_mobilemusic-uxi review kickback). The store does a
     /// targeted UPDATE (see `NavidromeStore.updateAudiobookDownloadCurrentTime`),
     /// not a full-row save, so it never re-serializes filesJSON/chaptersJSON on
-    /// this hot path, and it's a no-op when there's no record for `itemID`.
-    /// Fire-and-forget: this can race a concurrent `deleteBookDownload` for the
-    /// same item — an UPDATE against an already-deleted row affects 0 rows and
-    /// is a harmless no-op, so no ordering between the two is needed.
+    /// this hot path. Fire-and-forget: an UPDATE racing a delete of the same
+    /// copy affects 0 rows and is a harmless no-op.
     /// `@discardableResult` — production callers don't need the handle; tests
     /// await `.value` to observe the write's completion.
     @discardableResult
-    public func updateDownloadedCurrentTime(itemID: String, currentTime: Double) -> Task<Void, Never> {
+    public func updateDownloadedCurrentTime(itemID: String, accountID: String, currentTime: Double) -> Task<Void, Never> {
         Task {
-            try? await store.updateAudiobookDownloadCurrentTime(id: itemID, currentTime: currentTime)
+            try? await store.updateAudiobookDownloadCurrentTime(id: itemID, accountID: accountID, currentTime: currentTime)
         }
     }
 
@@ -756,73 +808,62 @@ public final class DownloadManager: NSObject, ObservableObject {
     // as a book. These are thin id-composing wrappers over the book methods
     // above; no separate download engine.
 
-    /// The offline record for one episode, or `nil` if not fully downloaded.
-    public func downloadedEpisode(showID: String, episodeID: String) -> AudiobookDownloadRecord? {
-        downloadedBook(itemID: AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID))
+    /// `accountID`'s offline copy of one episode, or `nil` if not fully downloaded.
+    public func downloadedEpisode(showID: String, episodeID: String, accountID: String) -> AudiobookDownloadRecord? {
+        downloadedBook(itemID: AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID), accountID: accountID)
     }
 
-    /// True when the given episode is fully downloaded and present on disk.
-    public func isEpisodeDownloaded(showID: String, episodeID: String) -> Bool {
-        downloadedEpisode(showID: showID, episodeID: episodeID) != nil
+    /// Deletes `accountID`'s copy of one episode (file + record); another account's stays.
+    public func deleteEpisodeDownload(showID: String, episodeID: String, accountID: String) {
+        deleteBookDownload(itemID: AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID), accountID: accountID)
     }
 
-    /// Deletes one episode's download (file + record).
-    public func deleteEpisodeDownload(showID: String, episodeID: String) {
-        deleteBookDownload(itemID: AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID))
-    }
-
-    /// Auto-delete after played (6b5.4): deletes the episode's download only
-    /// when `accountID`, the account that just finished it, owns it
-    /// (beads_mobilemusic-oi1h). Accounts can share an episode id and the row is
-    /// the one copy on the device; a row with no owner is kept. The owner is
-    /// checked before cancelling a download in progress (another owner's keeps
-    /// going) and again in the write that deletes the row.
+    /// Auto-delete after played (6b5.4): deletes the copy of `accountID`, the
+    /// account that just finished it (beads_mobilemusic-oi1h). Another
+    /// account's copy, finished or in flight, and a row with no owner stay:
+    /// rows are per account (r1kr), so this is `deleteEpisodeDownload`.
     func deletePlayedEpisode(showID: String, episodeID: String, accountID: String) {
-        let id = AudiobookDownloadRecord.episodeRecordID(showID: showID, episodeID: episodeID)
-        guard (try? store.audiobookDownload(forBook: id))?.accountID == accountID else { return }
-        cancelBookTasks(itemID: id)
-        guard let record = try? store.deleteAudiobookDownload(forBook: id, ownedBy: accountID) else { return }
-        for path in record.files.compactMap(\.localPath) { Self.removeStoredFile(atPath: path) }
-        if let dir = Self.bookDirectoryURL(bookID: id) { try? FileManager.default.removeItem(at: dir) }
-        forgetBookRetryState(bookID: id)
-        refreshAudiobookDownloads()
+        deleteEpisodeDownload(showID: showID, episodeID: episodeID, accountID: accountID)
     }
 
-    /// Records that one book file finished downloading: stamps its `localPath`
-    /// in the manifest and, when every file is present, flips the book to
-    /// `.completed`. Called from the shared download delegate.
-    func markBookFileComplete(bookID: String, ino: String, localPath: String) {
-        guard var record = try? store.audiobookDownload(forBook: bookID) else { return }
+    /// Records that one file of the (bookID, accountID) copy finished
+    /// downloading: stamps its `localPath` in the manifest and, when every
+    /// file is present, flips the copy to `.completed`. Called from the shared
+    /// download delegate with the row `taskRecord` placed the task in.
+    func markBookFileComplete(bookID: String, accountID: String?, ino: String, localPath: String) {
+        guard var record = try? store.audiobookDownload(forBook: bookID, accountID: accountID) else { return }
         if let idx = record.files.firstIndex(where: { $0.ino == ino }) {
             record.files[idx].localPath = localPath
         }
         record.updatedAt = Int(Date().timeIntervalSince1970)
         if record.allFilesPresent {
             record.status = .completed
-            forgetBookRetryState(bookID: bookID)
+            forgetBookRetryState(bookID: bookID, owner: accountID)
         }
         try? store.upsert(audiobookDownload: record)
         refreshAudiobookDownloads()
     }
 
-    /// Marks a book download failed (a file task errored). Best-effort.
-    fileprivate func markBookFileFailed(bookID: String, error: String) {
-        guard var record = try? store.audiobookDownload(forBook: bookID),
+    /// Marks the (bookID, accountID) copy failed (a file task errored). Best-effort.
+    fileprivate func markBookFileFailed(bookID: String, accountID: String?, error: String) {
+        guard var record = try? store.audiobookDownload(forBook: bookID, accountID: accountID),
               record.status != .completed else { return }
         record.status = .failed
         record.error = error
         record.updatedAt = Int(Date().timeIntervalSince1970)
-        forgetBookRetryState(bookID: bookID)
+        forgetBookRetryState(bookID: bookID, owner: accountID)
         try? store.upsert(audiobookDownload: record)
         refreshAudiobookDownloads()
     }
 
-    /// Drops the per-book API + re-auth bookkeeping once the book is settled
+    /// Drops the copy's API + re-auth bookkeeping once it is settled
     /// (completed, failed, or deleted) so the maps don't grow unbounded (ymf.5).
-    private func forgetBookRetryState(bookID: String) {
-        bookAPIs.removeValue(forKey: bookID)
-        let prefix = Self.bookTaskDescription(bookID: bookID, ino: "")
-        reauthedBookTasks = reauthedBookTasks.filter { !$0.hasPrefix(prefix) }
+    private func forgetBookRetryState(bookID: String, owner: String?) {
+        bookAPIs.removeValue(forKey: AudiobookDownloadRecord.downloadKey(id: bookID, accountID: owner))
+        reauthedBookTasks = reauthedBookTasks.filter {
+            guard let parsed = Self.parseBookTaskDescription($0) else { return true }
+            return !(parsed.bookID == bookID && parsed.accountID == owner)
+        }
     }
 
     // MARK: - Launch reconciliation
@@ -868,13 +909,15 @@ public final class DownloadManager: NSObject, ObservableObject {
 
         // Same for audiobook downloads: a book stuck in .downloading with no
         // live file task (and not all files on disk) is genuinely interrupted.
-        let liveBookIDs = Set(tasks.compactMap {
-            $0.taskDescription.flatMap { Self.parseBookTaskDescription($0)?.bookID }
-        })
+        // A live task keeps its own account's copy going (r1kr); one from an
+        // older build names no account and keeps every row of its id going.
+        let liveBookTasks = tasks.compactMap { $0.taskDescription.flatMap(Self.parseBookTaskDescription) }
+        let liveBookKeys = Set(liveBookTasks.compactMap { t in t.accountID.map { AudiobookDownloadRecord.downloadKey(id: t.bookID, accountID: $0) } })
+        let olderLiveBookIDs = Set(liveBookTasks.filter { $0.accountID == nil }.map(\.bookID))
         let stuckBooks = (try? store.audiobookDownloads(withStatus: .downloading)) ?? []
         var didChangeBooks = false
         for var book in stuckBooks {
-            if liveBookIDs.contains(book.id) { continue }
+            if liveBookKeys.contains(book.downloadKey) || olderLiveBookIDs.contains(book.id) { continue }
             if book.allFilesPresent {
                 book.status = .completed        // all files landed before quit
             } else {
@@ -915,8 +958,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
         // Audiobook file? Handle on the book path and return (music logic below
         // is keyed by the single `downloads` table row).
-        if let (bookID, ino) = Self.parseBookTaskDescription(desc) {
-            finishBookFileDownload(bookID: bookID, ino: ino, task: downloadTask, location: location)
+        if let (bookID, ino, accountID) = Self.parseBookTaskDescription(desc) {
+            finishBookFileDownload(bookID: bookID, accountID: accountID, ino: ino, task: downloadTask, location: location)
             return
         }
         let trackID = Self.trackID(fromTaskDescription: desc)
@@ -1035,12 +1078,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
         guard let desc = task.taskDescription else { return }
 
         // Audiobook file error → mark the book failed (unless user-cancelled).
-        if let (bookID, _) = Self.parseBookTaskDescription(desc) {
+        if let (bookID, _, accountID) = Self.parseBookTaskDescription(desc) {
             let nsErr = error as NSError
             let isCancelled = nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled
             if !isCancelled {
                 Task { @MainActor [weak self] in
-                    self?.markBookFileFailed(bookID: bookID, error: error.localizedDescription)
+                    guard let self, let row = Self.taskRecord(bookID: bookID, accountID: accountID, store: self.store) else { return }
+                    self.markBookFileFailed(bookID: bookID, accountID: row.accountID, error: error.localizedDescription)
                 }
             }
             return
@@ -1088,25 +1132,28 @@ extension DownloadManager: URLSessionDownloadDelegate {
     /// re-enqueue just this file once (ymf.5), only failing if that retry can't run.
     private nonisolated func finishBookFileDownload(
         bookID: String,
+        accountID: String?,
         ino: String,
         task: URLSessionDownloadTask,
         location: URL
     ) {
-        // Only complete files the manifest actually expects. A pre-231 music task whose
-        // raw trackID looked like `abs#...` lands here; with no matching manifest entry
-        // it is discarded rather than written over a book file.
-        guard let manifest = try? NavidromeStore.shared.audiobookDownload(forBook: bookID),
+        // Only complete files the manifest of the task's own copy expects (r1kr). A pre-231
+        // music task whose raw trackID looked like `abs#...` lands here; with no matching
+        // manifest entry it is discarded rather than written over a book file. So is a task
+        // from an older build that no single row can be placed for.
+        guard let manifest = Self.taskRecord(bookID: bookID, accountID: accountID, store: NavidromeStore.shared),
               manifest.files.contains(where: { $0.ino == ino }) else {
             try? FileManager.default.removeItem(at: location)
             return
         }
+        let owner = manifest.accountID
         if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: location)
             if http.statusCode == 401 {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if await self.retryBookFileAfterAuth(bookID: bookID, ino: ino) { return }
-                    self.markBookFileFailed(bookID: bookID, error: "Download failed (HTTP 401).")
+                    if await self.retryBookFileAfterAuth(bookID: bookID, accountID: owner, ino: ino) { return }
+                    self.markBookFileFailed(bookID: bookID, accountID: owner, error: "Download failed (HTTP 401).")
                 }
                 return
             }
@@ -1114,15 +1161,15 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 ? "Download not permitted for this account."
                 : "Download failed (HTTP \(http.statusCode))."
             Task { @MainActor [weak self] in
-                self?.markBookFileFailed(bookID: bookID, error: message)
+                self?.markBookFileFailed(bookID: bookID, accountID: owner, error: message)
             }
             return
         }
 
-        guard let localPath = Self.bookFilePath(bookID: bookID, ino: ino) else {
+        guard let localPath = Self.bookFilePath(bookID: bookID, accountID: owner, ino: ino) else {
             try? FileManager.default.removeItem(at: location)
             Task { @MainActor [weak self] in
-                self?.markBookFileFailed(bookID: bookID, error: "Unsafe download path.")
+                self?.markBookFileFailed(bookID: bookID, accountID: owner, error: "Unsafe download path.")
             }
             return
         }
@@ -1136,7 +1183,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
             try FileManager.default.moveItem(at: location, to: destination)
         } catch {
             Task { @MainActor [weak self] in
-                self?.markBookFileFailed(bookID: bookID, error: error.localizedDescription)
+                self?.markBookFileFailed(bookID: bookID, accountID: owner, error: error.localizedDescription)
             }
             return
         }
@@ -1147,7 +1194,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         )
 
         Task { @MainActor [weak self] in
-            self?.markBookFileComplete(bookID: bookID, ino: ino, localPath: Self.storedPath(for: destination) ?? localPath)
+            self?.markBookFileComplete(bookID: bookID, accountID: owner, ino: ino, localPath: Self.storedPath(for: destination) ?? localPath)
         }
     }
 
