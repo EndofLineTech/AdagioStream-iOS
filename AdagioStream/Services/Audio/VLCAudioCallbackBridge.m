@@ -139,7 +139,9 @@ static void adg_ring_write(const int16_t *samples, uint64_t frames) {
 static uint64_t adg_ring_read_planar(float *left, float *right,
                                      uint64_t max_frames) {
     if (max_frames == 0 || atomic_load_explicit(&adg_output_held, memory_order_acquire)) { return 0; }
-    uint64_t tail = atomic_load_explicit(&adg_ring_tail, memory_order_relaxed);
+    // Acquire: a flush on another thread moves the tail, and the head must be read after it, or a
+    // head from before that flush is behind the tail and the subtraction below wraps.
+    uint64_t tail = atomic_load_explicit(&adg_ring_tail, memory_order_acquire);
     uint64_t head = atomic_load_explicit(&adg_ring_head, memory_order_acquire);
     uint64_t available = head - tail;
     uint64_t to_read = available < max_frames ? available : max_frames;
@@ -150,7 +152,10 @@ static uint64_t adg_ring_read_planar(float *left, float *right,
         left[i]  = adg_ring_buffer[idx * ADG_FRAME_FLOATS + 0];
         right[i] = adg_ring_buffer[idx * ADG_FRAME_FLOATS + 1];
     }
-    atomic_store_explicit(&adg_ring_tail, tail + to_read, memory_order_release);
+    // A flush moved the tail while this read: what was read is flushed, and the flush must stay
+    // (storing the old tail + to_read would bring back up to a second of audio after a pause).
+    if (!atomic_compare_exchange_strong_explicit(&adg_ring_tail, &tail, tail + to_read,
+                                                 memory_order_acq_rel, memory_order_acquire)) { return 0; }
     atomic_fetch_add_explicit(&adg_rendered_frames, (long)to_read, memory_order_relaxed);
     return to_read;
 }
