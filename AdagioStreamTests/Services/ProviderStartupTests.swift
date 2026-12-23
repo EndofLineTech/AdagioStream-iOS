@@ -231,13 +231,16 @@ final class ProviderStartupTests: XCTestCase {
         store.data = try JSONEncoder().encode([a, b])
         let manager = await loadedManager(store)
         store.isWritable = false
-        await manager.deleteProvider(a)
+        let failed = await manager.deleteProvider(a)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(manager.error, "Your accounts could not be saved on this device, so nothing was changed. Try again.")
         XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
 
         store.isWritable = true
         store.data = try JSONEncoder().encode([a, b, account("C")])
-        await manager.deleteProvider(b)
-        XCTAssertNil(manager.error)
+        // A delete that works doesn't clear the message of an earlier one: its result tells.
+        let deleted = await manager.deleteProvider(b)
+        XCTAssertTrue(deleted)
         XCTAssertEqual(store.names, ["A", "C"])
         XCTAssertEqual(manager.providers.map(\.name), ["A", "C"])
     }
