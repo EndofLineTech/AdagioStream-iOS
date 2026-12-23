@@ -211,6 +211,10 @@ public struct Playlist: Codable, Hashable {
     public var created: String?
     /// ISO-8601 last-modified timestamp string as returned by the server.
     public var changed: String?
+    /// Navidrome's `serverVersion` from the `getPlaylist` answer, `""` when
+    /// Navidrome sent none; nil from other servers and endpoints
+    /// (beads_mobilemusic-jz3d).
+    public var navidromeVersion: String?
 
     public init(
         id: String,
@@ -222,7 +226,8 @@ public struct Playlist: Codable, Hashable {
         comment: String? = nil,
         coverArt: String? = nil,
         created: String? = nil,
-        changed: String? = nil
+        changed: String? = nil,
+        navidromeVersion: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -234,6 +239,7 @@ public struct Playlist: Codable, Hashable {
         self.coverArt = coverArt
         self.created = created
         self.changed = changed
+        self.navidromeVersion = navidromeVersion
     }
 }
 

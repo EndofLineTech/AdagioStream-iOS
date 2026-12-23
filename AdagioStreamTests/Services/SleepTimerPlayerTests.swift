@@ -1178,7 +1178,8 @@ final class SleepTimerPlayerTests: XCTestCase {
         settings.settings.autoDeleteEpisodeAfterPlayed = true
         let id = AudiobookDownloadRecord.episodeRecordID(showID: "item", episodeID: "b")
         let store = NavidromeStore.shared
-        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "This", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0))
+        // The playing account's copy ("pid", see openBook): one with no owner is kept (beads_mobilemusic-oi1h).
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "This", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0, accountID: "pid"))
         defer { try? store.deleteAudiobookDownload(forBook: id) }
         try await playLastSeconds(ofEpisodeIn: "item")
         service.audiobookFileEnded()

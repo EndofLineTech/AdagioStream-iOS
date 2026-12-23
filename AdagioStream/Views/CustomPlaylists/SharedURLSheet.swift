@@ -35,14 +35,17 @@ struct SharedURLSheet: View {
             Form {
                 Section("Stream") {
                     TextField("Name", text: $entryName)
-                    HStack {
-                        Text("URL")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(entry.url.absoluteString)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    // The host alone: a login can be anywhere else in the address (lv2d).
+                    if let host = entry.url.displayHost {
+                        HStack {
+                            Text("Host")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(host)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
@@ -154,9 +157,8 @@ struct SharedURLSheet: View {
     private func addEntry() {
         guard let playlistID = selectedPlaylistID, let groupID = selectedGroupID,
               ProviderFormValidation.isAllowedStreamURL(entry.url) else { return }
-        let name = entryName.trimmingCharacters(in: .whitespaces)
         let playlistEntry = CustomPlaylistEntry(
-            name: name.isEmpty ? entry.url.absoluteString : name,
+            name: ProviderFormValidation.sharedEntryName(typed: entryName, url: entry.url),
             streamURL: entry.url
         )
         playlistManager.addEntry(playlistEntry, to: groupID, in: playlistID)

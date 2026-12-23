@@ -78,6 +78,18 @@ extension URL {
         DebugLogger.loggedAddress(absoluteString)
     }
 
+    /// What a screen may show of this address: its host alone, as written (`tv.example.com`, `[2001:db8::1]`),
+    /// read the same way as `redactedForLog`. Nil without a host, or when an `@` after the host makes it
+    /// unclear where a password ends. Matches Android `UrlSanitizer.host`, which ends the host at a `\`
+    /// (URL encodes it to `%5C`, so a `\` in the login also gives no host).
+    public var displayHost: String? {
+        guard let parts = AddressParts(absoluteString),
+              !(parts.path + parts.query + parts.fragment).unicodeScalars.contains("@"),
+              parts.login.range(of: "%5C", options: .caseInsensitive) == nil else { return nil }
+        let host = parts.host.hasPrefix("[") ? parts.host.prefix { $0 != "]" } + "]" : parts.host.prefix { $0 != ":" }
+        return host.isEmpty ? nil : String(host)
+    }
+
     /// Builds an Xtream Codes API URL with the given action and optional
     /// extra parameters layered onto the existing query string.
     public func xtreamCodesURL(
