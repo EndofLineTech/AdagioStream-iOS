@@ -144,10 +144,32 @@ public final class CustomPlaylistManager: ObservableObject {
         do {
             let stored = try await playlistLoader()
             // Another read was faster: what it loaded may have been changed since.
-            if !isLoaded { show(stored) }
+            guard !isLoaded else { return }
+            let renamed = Self.withoutLoginNames(stored)
+            show(renamed)
+            if renamed != stored { persist() }
         } catch {
             if !isLoaded { problem = StoredDataProblem(error) }
         }
+    }
+
+    /// Builds before lv2d could name a shared stream with its whole address, login included (j43s). Such a
+    /// name (`ShareURLValidation.nameHoldsLogin`, narrower than the share-in rule so chosen names survive) gets
+    /// the one a share gets now (`ProviderFormValidation.sharedEntryName`); only the name changes, and a second
+    /// run changes nothing.
+    static func withoutLoginNames(_ playlists: [CustomPlaylist]) -> [CustomPlaylist] {
+        var playlists = playlists
+        for pi in playlists.indices {
+            for gi in playlists[pi].groups.indices {
+                for ei in playlists[pi].groups[gi].entries.indices {
+                    let entry = playlists[pi].groups[gi].entries[ei]
+                    guard ShareURLValidation.nameHoldsLogin(entry.name, url: entry.streamURL) else { continue }
+                    playlists[pi].groups[gi].entries[ei].name =
+                        ProviderFormValidation.sharedEntryName(typed: nil, url: entry.streamURL)
+                }
+            }
+        }
+        return playlists
     }
 
     private func show(_ stored: [CustomPlaylist]) {

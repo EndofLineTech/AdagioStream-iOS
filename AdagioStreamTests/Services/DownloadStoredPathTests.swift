@@ -69,7 +69,7 @@ final class DownloadStoredPathTests: XCTestCase {
     func testStoredPathIsRelativeAndRoundTrips() {
         let url = DownloadManager.trackFileURL(trackID: "trk-1", suffix: "mp3")!
         XCTAssertEqual(DownloadManager.storedPath(for: url), "trk-1.mp3")
-        let book = URL(fileURLWithPath: DownloadManager.bookFilePath(bookID: "li_ok", ino: "9")!)
+        let book = URL(fileURLWithPath: DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: "9")!)
         XCTAssertEqual(DownloadManager.storedPath(for: book), "abs/li_ok/9.audio")
         XCTAssertNil(DownloadManager.storedPath(for: URL(fileURLWithPath: "/etc/passwd")))
     }
@@ -97,7 +97,7 @@ final class DownloadStoredPathTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: f.path), hostile)
         }
         // Book-directory removal path is unaffected (it goes via bookDirectoryURL).
-        let bookDir = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: "gnm5dir"))
+        let bookDir = try XCTUnwrap(DownloadManager.bookDirectoryURL(bookID: "gnm5dir", accountID: nil))
         XCTAssertEqual(bookDir.standardizedFileURL.path, dir.standardizedFileURL.path)
         try FileManager.default.removeItem(at: bookDir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.path))
@@ -111,9 +111,9 @@ final class DownloadStoredPathTests: XCTestCase {
         try store.upsert(audiobookDownload: AudiobookDownloadRecord(
             id: "gnm5mark", title: "T", status: .downloading, files: [file], chapters: [], createdAt: 1, updatedAt: 1))
         // Same composition the URLSession delegate uses (DownloadManager ~1111).
-        let dest = URL(fileURLWithPath: try XCTUnwrap(DownloadManager.bookFilePath(bookID: "gnm5mark", ino: "1")))
-        manager.markBookFileComplete(bookID: "gnm5mark", ino: "1", localPath: DownloadManager.storedPath(for: dest) ?? dest.path)
-        let saved = try XCTUnwrap(store.audiobookDownload(forBook: "gnm5mark"))
+        let dest = URL(fileURLWithPath: try XCTUnwrap(DownloadManager.bookFilePath(bookID: "gnm5mark", accountID: nil, ino: "1")))
+        manager.markBookFileComplete(bookID: "gnm5mark", accountID: nil, ino: "1", localPath: DownloadManager.storedPath(for: dest) ?? dest.path)
+        let saved = try XCTUnwrap(store.audiobookDownload(forBook: "gnm5mark", accountID: nil))
         XCTAssertEqual(saved.files[0].localPath, "abs/gnm5mark/1.audio")
     }
 

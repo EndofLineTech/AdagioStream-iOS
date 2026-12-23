@@ -1180,16 +1180,16 @@ final class SleepTimerPlayerTests: XCTestCase {
         let store = NavidromeStore.shared
         // The playing account's copy ("pid", see openBook): one with no owner is kept (beads_mobilemusic-oi1h).
         try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "This", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0, accountID: "pid"))
-        defer { try? store.deleteAudiobookDownload(forBook: id) }
+        defer { try? store.deleteAudiobookDownload(forBook: id, accountID: "pid") }
         try await playLastSeconds(ofEpisodeIn: "item")
         service.audiobookFileEnded()
         service.pause()
         try await assertSilent(for: 1)
-        XCTAssertNotNil(try store.audiobookDownload(forBook: id))
+        XCTAssertNotNil(try store.audiobookDownload(forBook: id, accountID: "pid"))
         service.resume()
         try await waitForSound()
         XCTAssertEqual(service.audiobookSession?.book.id, "next")
-        XCTAssertNil(try store.audiobookDownload(forBook: id))
+        XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: "pid"))
     }
 
     /// The signal goes after 21 of 42 s, and what had been received is played.
@@ -1997,10 +1997,10 @@ final class SleepTimerPlayerTests: XCTestCase {
         for id in ["replay", episodeID] {
             try audio.write(to: downloads)  // deleting the record deletes it
             let file = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: length, localPath: "replay.mp3")
-            try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "R", status: .completed, files: [file], chapters: [], createdAt: 0, updatedAt: 0))
-            defer { try? store.deleteAudiobookDownload(forBook: id) }
+            try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "R", status: .completed, files: [file], chapters: [], createdAt: 0, updatedAt: 0, accountID: "pid"))  // the playing account's copy (r1kr)
+            defer { try? store.deleteAudiobookDownload(forBook: id, accountID: "pid") }
             func play(at start: Double?) throws {
-                let download = try XCTUnwrap(DownloadManager.shared.downloadedBook(itemID: id))
+                let download = try XCTUnwrap(DownloadManager.shared.downloadedBook(itemID: id, accountID: "pid"))
                 if id == "replay" {
                     service.playDownloadedAudiobook(book, download: download, via: api, startGlobalTime: start)
                 } else {
@@ -2010,7 +2010,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             try play(at: 12)
             try await waitForSound()
             try await wait(12, "for the end") { service.audiobookSession == nil }
-            try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id))??.currentTime ?? 0 > 13 }
+            try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id, accountID: "pid"))??.currentTime ?? 0 > 13 }
             try play(at: nil)
             try await waitForSound()
             XCTAssertLessThan(service.audiobookGlobalTime, 3)

@@ -40,9 +40,9 @@ final class DownloadPathSafetyTests: XCTestCase {
     }
 
     func testBookPathsRefuseOnlyEmptyIDs() {
-        XCTAssertNil(DownloadManager.bookDirectoryURL(bookID: ""))
-        XCTAssertNil(DownloadManager.bookFilePath(bookID: "", ino: "123"))
-        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: ""))
+        XCTAssertNil(DownloadManager.bookDirectoryURL(bookID: "", accountID: nil))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "", accountID: nil, ino: "123"))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: ""))
     }
 
     func testBookFilePathValidMatchesLegacyPath() {
@@ -50,7 +50,7 @@ final class DownloadPathSafetyTests: XCTestCase {
             .appendingPathComponent("abs", isDirectory: true)
             .appendingPathComponent("li_ok", isDirectory: true)
             .appendingPathComponent("12345.audio").path
-        XCTAssertEqual(DownloadManager.bookFilePath(bookID: "li_ok", ino: "12345"), expected)
+        XCTAssertEqual(DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: "12345"), expected)
     }
 
     func testIsInsideDownloads() {
@@ -91,11 +91,11 @@ final class DownloadPathSafetyTests: XCTestCase {
             XCTAssertTrue(DownloadManager.isInsideDownloads(url!), id)
             XCTAssertEqual(url!.deletingLastPathComponent().standardizedFileURL.path,
                            DownloadManager.downloadsDirectory().standardizedFileURL.path, id)
-            XCTAssertNotNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: id), id)
-            XCTAssertNotNil(DownloadManager.bookDirectoryURL(bookID: id), id)
+            XCTAssertNotNil(DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: id), id)
+            XCTAssertNotNil(DownloadManager.bookDirectoryURL(bookID: id, accountID: nil), id)
         }
         XCTAssertNil(DownloadManager.trackFileURL(trackID: "", suffix: "mp3"))
-        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", ino: ""))
+        XCTAssertNil(DownloadManager.bookFilePath(bookID: "li_ok", accountID: nil, ino: ""))
     }
 
     func testResumeDataURLDistinctForDistinctUnusualIDs() {
@@ -105,24 +105,24 @@ final class DownloadPathSafetyTests: XCTestCase {
     }
 
     func testHashSignInRoundTripsThroughFileURL() {
-        let dir = DownloadManager.bookDirectoryURL(bookID: "ep#s#e")!
+        let dir = DownloadManager.bookDirectoryURL(bookID: "ep#s#e", accountID: nil)!
         XCTAssertEqual(URL(fileURLWithPath: dir.path).path, dir.path)
         XCTAssertTrue(dir.path.hasSuffix("/abs/ep#s#e"))
-        let p = DownloadManager.bookFilePath(bookID: "ep#s#e", ino: "i#1")!
+        let p = DownloadManager.bookFilePath(bookID: "ep#s#e", accountID: nil, ino: "i#1")!
         XCTAssertEqual(URL(fileURLWithPath: p).path, p)
         XCTAssertTrue(p.hasSuffix("/abs/ep#s#e/i#1.audio"))
         XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: p)))
     }
 
     func testPercentDecodedTraversalInoIsMappedSafely() {
-        let desc = DownloadManager.bookTaskDescription(bookID: "li_ok", ino: "../../x")
+        let desc = DownloadManager.bookTaskDescription(bookID: "li_ok", accountID: "account-a", ino: "../../x")
         let parsed = DownloadManager.parseBookTaskDescription(desc)!
         XCTAssertEqual(parsed.ino, "../../x")
-        let p = DownloadManager.bookFilePath(bookID: parsed.bookID, ino: parsed.ino)!
+        let p = DownloadManager.bookFilePath(bookID: parsed.bookID, accountID: nil, ino: parsed.ino)!
         XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: p)))
         let raw = DownloadManager.parseBookTaskDescription("abs#li_ok#%2e%2e%2f")!
         XCTAssertEqual(raw.ino, "../")
-        XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: DownloadManager.bookFilePath(bookID: raw.bookID, ino: raw.ino)!)))
+        XCTAssertTrue(DownloadManager.isInsideDownloads(URL(fileURLWithPath: DownloadManager.bookFilePath(bookID: raw.bookID, accountID: nil, ino: raw.ino)!)))
     }
 
     func testMusicTrackIDLookingLikeBookNeverParsesAsBook() {
@@ -163,7 +163,7 @@ final class DownloadPathSafetyTests: XCTestCase {
         try store.upsert(audiobookDownload: rec)
         XCTAssertFalse(rec.allFilesPresent, "unsafe path must not count as present")
         XCTAssertTrue(rec.timeline().files.isEmpty, "unsafe path excluded from timeline")
-        try store.deleteAudiobookDownload(forBook: "b")
+        try store.deleteAudiobookDownload(forBook: "b", accountID: nil)
         XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path), "deleteAudiobookDownload")
     }
 

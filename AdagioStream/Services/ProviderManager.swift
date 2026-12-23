@@ -147,6 +147,8 @@ public final class ProviderManager: ObservableObject {
     var providerChannelLoader: (@MainActor (Provider) async throws -> [Channel])?
     /// Test seam for observing the exact candidates and selection sent to SXM.
     var sxmChannelMatcher: (([Channel], Set<String>) -> Void)?
+    /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
+    var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
 
     public convenience init() {
         self.init(
@@ -325,12 +327,14 @@ public final class ProviderManager: ObservableObject {
         }
         providers = decoded
         accountsProblem = stored == nil || (decoded.isEmpty && !undecodableProviders.isEmpty) ? .undecodable : nil
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
     }
 
     /// Migration: load from plaintext file, move to Keychain, delete file
     private func loadProvidersFromOldFile() async {
         providers = await read(Constants.StorageKeys.providers) ?? []
         accountsProblem = unreadable[Constants.StorageKeys.providers]
+        giveOwnerlessDownloadsToTheOnlyABSAccount()
         if !providers.isEmpty, (try? await storeProviders(providers)) != nil {
             await persistence.delete(Constants.StorageKeys.providers)
         }
@@ -685,6 +689,7 @@ public final class ProviderManager: ObservableObject {
     private func saveProviders(_ changed: [Provider]) async -> Bool {
         do {
             try await storeProviders(changed)
+            giveOwnerlessDownloadsToTheOnlyABSAccount()   // the first ABS account may just have come
             return true
         } catch let refused as AccountList.SaveError {
             DebugLogger.shared.log("saveProviders: refused — \(refused)", category: .providers)
@@ -701,6 +706,18 @@ public final class ProviderManager: ObservableObject {
             self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
             return false
         }
+    }
+
+    /// beads_mobilemusic-du1o: downloads saved before owners go to the only Audiobookshelf account,
+    /// on or off; with none or two or more nobody can tell whose they are, so they stay hidden.
+    /// Synchronous on the main actor, right after `providers` is set: no account comes or goes
+    /// in between. Never fails: a failure is logged and leaves the rows as they were.
+    /// An account this build can't read might be a second ABS account, so then nothing is given
+    /// (Android reads all accounts or none).
+    private func giveOwnerlessDownloadsToTheOnlyABSAccount() {
+        let abs = providers.filter { if case .audiobookshelf = $0.type { return true } else { return false } }
+        guard abs.count == 1, undecodableProviders.isEmpty else { return }
+        giveOwnerlessDownloads(abs[0].id.uuidString)
     }
 
     private func storeProviders(_ changed: [Provider]) async throws {
