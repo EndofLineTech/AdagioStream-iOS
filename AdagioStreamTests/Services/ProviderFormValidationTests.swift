@@ -283,4 +283,35 @@ final class ProviderFormValidationTests: XCTestCase {
         XCTAssertTrue(w.contains("credentials"))
         XCTAssertTrue(w.contains("https"))
     }
+
+    // MARK: - beads_mobilemusic-x1mr: Foundation reads http://bob:12/ss@h.example/x as host "bob", port 12
+
+    func testSharedEntryNameNeverSuggestsTheUserNameFoundationReadsAsHost() {
+        for (address, password) in [("http://bob:12/ss@h.example/x", "12/ss"), ("http://bob:12/ss@h.example", "12/ss"),
+                                    ("http://bob:12?ss@h.example/x", "12?ss")] {
+            let url = URL(string: address)!
+            for typed in [nil, "bob", password, "bob:\(password)"] as [String?] {
+                XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: typed, url: url), "Shared Stream",
+                               "\(typed ?? "nil") \(address)")
+            }
+        }
+    }
+
+    /// Ordinary addresses: the same suggested and kept names as before x1mr.
+    func testSharedEntryNameOfOrdinaryAddressesIsUnchanged() {
+        let cases: [(String, String)] = [
+            ("http://example.com/live/1.ts", "example.com"),
+            ("http://alice:secret@example.com/1.ts", "example.com"),
+            ("http://example.com/x?u=alice@example.org", "Shared Stream"),
+            ("http://example.com:8080/x", "example.com"),
+            ("http://[2001:db8::1]:8080/x", "[2001:db8::1]"),
+            ("http://example.com:8080/live/alice/secret/1.ts", "example.com"),
+        ]
+        for (address, host) in cases {
+            let url = URL(string: address)!
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: nil, url: url), host, address)
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "Kitchen Radio", url: url), "Kitchen Radio", address)
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "example.com", url: url), "example.com", address)
+        }
+    }
 }

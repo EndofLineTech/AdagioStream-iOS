@@ -97,4 +97,28 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.name), ["tv.example", "tv.example"])
         XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.id), entries.map(\.id))
     }
+
+    /// beads_mobilemusic-x1mr: Foundation reads http://bob:12/ss@h.example/x as host "bob", port 12, no login.
+    @MainActor
+    func testTheExportHoldsNoLoginFoundationReadsAsHostAndPort() async throws {
+        let persistence = PersistenceService.shared
+        let file = Constants.StorageKeys.customPlaylists
+        await persistence.delete(file)
+        let url = try XCTUnwrap(URL(string: "http://dave:7777/ss@tv.example/x"))
+        let entries = [CustomPlaylistEntry(name: "Radio dave:7777/ss", streamURL: url),
+                       CustomPlaylistEntry(name: "Radio 7777/ss", streamURL: url)]
+        try await persistence.save([CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "G", entries: entries)])],
+                                   to: file)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { nil }, save: { _ in }))
+        await manager.loadProviders()
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        let json = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        await persistence.delete(file)
+
+        for secret in ["dave", "7777"] { XCTAssertFalse(json.contains(secret), secret) }
+        XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.name), ["Shared Stream", "Shared Stream"])
+    }
 }
