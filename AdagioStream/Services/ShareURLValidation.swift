@@ -15,4 +15,11 @@ enum ShareURLValidation {
     static func hasURLAttachment(in attachments: [NSItemProvider]) -> Bool {
         attachments.contains { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
     }
+
+    /// The queue entry for a shared address. A name goes in only when the user typed one: the app names the
+    /// rest (`ProviderFormValidation.sharedEntryName`), as the address can hold a login (beads_mobilemusic-lv2d).
+    static func pendingEntry(url: URL, typedName: String?) -> [String: String] {
+        let name = typedName?.trimmingCharacters(in: .whitespaces) ?? ""
+        return name.isEmpty ? ["url": url.absoluteString] : ["url": url.absoluteString, "name": name]
+    }
 }

@@ -109,7 +109,14 @@ enum ProviderFormValidation {
         guard let urlString = first["url"],
               let url = URL(string: urlString),
               isAllowedStreamURL(url) else { return (remaining, nil) }
-        return (remaining, (first["name"] ?? url.host ?? url.absoluteString, url))
+        return (remaining, (sharedEntryName(typed: first["name"], url: url), url))
+    }
+
+    /// The name of a shared stream: what the user typed, else its host, else "Shared Stream". Never the
+    /// address, which can hold a login (beads_mobilemusic-lv2d, Android tkxx).
+    static func sharedEntryName(typed: String?, url: URL) -> String {
+        let typed = typed?.trimmingCharacters(in: .whitespaces) ?? ""
+        return typed.isEmpty ? url.displayHost ?? "Shared Stream" : typed
     }
 
     struct ManualEntryResult: Equatable {

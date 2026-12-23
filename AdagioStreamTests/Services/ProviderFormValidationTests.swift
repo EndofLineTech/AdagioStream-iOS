@@ -183,6 +183,36 @@ final class ProviderFormValidationTests: XCTestCase {
         }
     }
 
+    // MARK: - beads_mobilemusic-lv2d: a shared address names itself by its host only (Android tkxx parity)
+
+    func testSharedEntryNameIsHostOrFallbackNeverTheAddress() {
+        let cases: [(String, String)] = [
+            ("http://user:pass@example.com:8080/live/user/pass/1.ts", "example.com"),
+            ("https://tv.example.com/s.m3u8?username=user&password=pass", "tv.example.com"),
+            ("http://user@pass@example.com/x", "example.com"),
+            ("http://example.com/x?u=user@pass", "Shared Stream"),
+            ("rtsp:user:pass", "Shared Stream"),
+        ]
+        for (address, expected) in cases {
+            let url = URL(string: address)!
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: nil, url: url), expected)
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "  ", url: url), expected)
+        }
+    }
+
+    func testSharedEntryNameKeepsTypedText() {
+        let url = URL(string: "http://user:pass@example.com/1.ts")!
+        XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: " Kitchen Radio ", url: url), "Kitchen Radio")
+    }
+
+    func testConsumeSharedURLNamesByHostWhenNoNameWasTyped() {
+        let pending = [["url": "http://user:pass@example.com/live/user/pass/1.ts"], ["url": "rtsp:user:pass"]]
+        let first = ProviderFormValidation.consumeSharedURL(from: pending)
+        XCTAssertEqual(first.entry?.name, "example.com")
+        XCTAssertEqual(first.entry?.url.absoluteString, "http://user:pass@example.com/live/user/pass/1.ts")
+        XCTAssertEqual(ProviderFormValidation.consumeSharedURL(from: first.remaining).entry?.name, "Shared Stream")
+    }
+
     // MARK: - beads_mobilemusic-c0m: cleartext http warning (Android isHostCleartextHttp parity)
 
     func testIsCleartextHTTPDetectsHTTPIgnoringCaseAndWhitespace() {

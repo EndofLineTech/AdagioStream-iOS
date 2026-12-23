@@ -68,14 +68,8 @@ class ShareViewController: SLComposeServiceViewController {
     private func saveSharedURL(_ url: URL) {
         guard let defaults = UserDefaults(suiteName: appGroupID) else { return }
 
-        let name = contentText?.trimmingCharacters(in: .whitespaces) ?? ""
-        let entry: [String: String] = [
-            "url": url.absoluteString,
-            "name": name.isEmpty ? url.host ?? url.absoluteString : name
-        ]
-
         var pending = defaults.array(forKey: pendingURLKey) as? [[String: String]] ?? []
-        pending.append(entry)
+        pending.append(ShareURLValidation.pendingEntry(url: url, typedName: contentText))
         defaults.set(pending, forKey: pendingURLKey)
     }
 }
