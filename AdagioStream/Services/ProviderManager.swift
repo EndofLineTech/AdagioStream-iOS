@@ -150,10 +150,10 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: gives the downloads saved before owners to an account (beads_mobilemusic-du1o).
     var giveOwnerlessDownloads: @MainActor (String) -> Void = { DownloadManager.shared.giveOwnerlessDownloads(to: $0) }
     /// Test seam: an Audiobookshelf account was edited, its book places go along (beads_mobilemusic-piby).
-    var bookPlacesEdited: (ABSPlaceOwner, ABSPlaceOwner) async -> Void = {
-        await ABSProgressSyncQueue.shared.accountEdited(from: $0, to: $1)
-        await DownloadManager.shared.accountEdited(from: $0, to: $1).value  // its downloads' places (beads_mobilemusic-fj7w)
-    }
+    var bookPlacesEdited: (ABSPlaceOwner, ABSPlaceOwner) async -> Void = { await ABSProgressSyncQueue.shared.accountEdited(from: $0, to: $1) }
+    /// Test seam: an Audiobookshelf account is about to be saved as signed in as these users, its
+    /// downloads' places stay its user's before (beads_mobilemusic-fj7w, -zytt).
+    var keepDownloadPlaces: (ABSPlaceOwner, [String]) async throws -> Void = { try await DownloadManager.shared.keepPlaces(of: $0, editedTo: $1) }
 
     public convenience init() {
         self.init(
@@ -604,6 +604,19 @@ public final class ProviderManager: ObservableObject {
 
         // Whose book places it had: read before the new tokens replace the stored ones.
         let placesWere = await placeOwner(of: providers.first { $0.id == provider.id }, auth: nil)
+        let placesAre = await placeOwner(of: provider, auth: auth)
+        // Before anything of the edit is stored (Android's `keepDownloadPlaces`): a kill or a failure
+        // after it leaves the downloads' places correctly kept, and the next user never opens one at
+        // the last user's place.
+        if let placesWere {
+            do {
+                try await keepDownloadPlaces(placesWere, placesAre?.users ?? [])
+            } catch {
+                DebugLogger.shared.log("updateProvider: download places not kept, nothing saved", category: .providers)
+                self.error = "Your accounts could not be saved on this device, so nothing was changed. Try again."
+                return false
+            }
+        }
         guard await storeTokens(of: auth) else { return false }
         // Looked up only now: the list can change during the check.
         guard let index = providers.firstIndex(where: { $0.id == provider.id }) else {
@@ -621,11 +634,17 @@ public final class ProviderManager: ObservableObject {
         // Changed details mean a different guide: drop the old one, keep it otherwise.
         if old.type != provider.type { removeEPG(for: provider.id) }
         // Its queued book places follow it (Android's `accountEdited` in `updateAccount`).
-        if let placesWere, let placesAre = await placeOwner(of: provider, auth: auth) {
+        if let placesWere, let placesAre {
             await bookPlacesEdited(placesWere, placesAre)
         }
         await loadChannels()
         return true
+    }
+
+    /// The user `accountID` is signed in as now, `AudiobookshelfAuth.users().first`: nil when it is
+    /// unknown or the account is gone (beads_mobilemusic-zytt).
+    func bookUser(ofAccount accountID: String) async -> String? {
+        await placeOwner(of: providers.first { $0.id.uuidString == accountID }, auth: nil)?.users.first
     }
 
     /// Whose book places `provider` takes, with `auth`, else with its stored sign-in. Nil when it

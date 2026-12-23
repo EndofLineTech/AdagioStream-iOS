@@ -251,7 +251,47 @@ final class AudiobookshelfSaveTests: XCTestCase {
         XCTAssertEqual(edits.count, 1, "nothing is told when the edit isn't stored")
     }
 
+    /// beads_mobilemusic-zytt (Android's `keepDownloadPlaces`): the downloads' places are kept for the
+    /// user before the edit, from the stored sign-in, before anything of the edit is stored.
+    func testAnEditKeepsTheDownloadPlacesBeforeAnythingIsStored() async {
+        let manager = makeManager(stored: account("good", password: "p"))
+        var kept: [(ABSPlaceOwner, [String], storedHost: String?, storedTokens: Tokens?)] = []
+        manager.keepDownloadPlaces = { [unowned manager] old, users in
+            guard case .audiobookshelf(let host, _, _) = manager.providers.first?.type else { return XCTFail("no account") }
+            kept.append((old, users, host.host, self.store.tokens))
+        }
+        answer(librariesStatus: 200)
+        let saved = await manager.updateProvider(asUser("v"))
+        XCTAssertTrue(saved)
+        XCTAssertEqual(kept.map(\.0.users), [["name u"]], "the account's user before the edit")
+        XCTAssertEqual(kept.map(\.0.account), [id.uuidString])
+        XCTAssertEqual(kept.map(\.1), [["name v"]])
+        XCTAssertEqual(kept.map(\.storedHost), ["good.example"])
+        XCTAssertEqual(kept.map(\.storedTokens), [old], "the new sign-in isn't stored yet")
+        XCTAssertEqual(store.tokens, new)
+    }
+
+    /// The places could not be kept: nothing of the edit is saved, with the storage error.
+    func testAnEditWhoseDownloadPlacesCannotBeKeptSavesNothing() async {
+        let manager = makeManager(stored: account("good", password: "p"))
+        var edits = 0
+        manager.bookPlacesEdited = { _, _ in edits += 1 }
+        manager.keepDownloadPlaces = { _, _ in throw KeychainService.KeychainError.saveFailed(-1) }
+        answer(librariesStatus: 200)
+        let saved = await manager.updateProvider(asUser("v"))
+        XCTAssertFalse(saved)
+        XCTAssertEqual(manager.error, "Your accounts could not be saved on this device, so nothing was changed. Try again.")
+        XCTAssertEqual(manager.providers.map(\.type), [account("good", password: "p").type])
+        XCTAssertEqual(store.tokens, old)
+        XCTAssertEqual(edits, 0, "the queued places aren't moved either")
+    }
+
     // MARK: - Helpers
+
+    /// The stored account, signed in as `username` instead.
+    private func asUser(_ username: String) -> Provider {
+        Provider(id: id, name: "Books", type: .audiobookshelf(host: URL(string: "https://good.example")!, username: username, password: "p"))
+    }
 
     private func account(_ host: String, password: String = "") -> Provider {
         let url = URL(string: "https://\(host).example")!
