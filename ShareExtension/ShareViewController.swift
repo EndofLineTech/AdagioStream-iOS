@@ -14,6 +14,38 @@ class ShareViewController: SLComposeServiceViewController {
         return items.flatMap { $0.attachments ?? [] }
     }
 
+    /// The shared address, once loaded: the compose box's text is checked against it.
+    private var sharedURL: URL?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        placeholder = "Name"
+    }
+
+    /// The sending app's text shows in the compose box and can be the address, login included (3ifs).
+    /// Clear it before it's on screen, and again once the address has loaded.
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        clearTextThatIsNotAName()
+        guard let provider = allAttachments.first(
+            where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
+        ) else { return }
+        provider.loadItem(forTypeIdentifier: UTType.url.identifier) { [weak self] data, _ in
+            let url = (data as? URL) ?? (data as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+            DispatchQueue.main.async {
+                self?.sharedURL = url
+                self?.clearTextThatIsNotAName()
+            }
+        }
+    }
+
+    private func clearTextThatIsNotAName() {
+        guard let text = textView?.text, !text.isEmpty,
+              ShareURLValidation.usableName(text, url: sharedURL) == nil else { return }
+        textView.text = ""
+        validateContent()
+    }
+
     override func isContentValid() -> Bool {
         ShareURLValidation.hasURLAttachment(in: allAttachments)
     }
@@ -68,14 +100,8 @@ class ShareViewController: SLComposeServiceViewController {
     private func saveSharedURL(_ url: URL) {
         guard let defaults = UserDefaults(suiteName: appGroupID) else { return }
 
-        let name = contentText?.trimmingCharacters(in: .whitespaces) ?? ""
-        let entry: [String: String] = [
-            "url": url.absoluteString,
-            "name": name.isEmpty ? url.host ?? url.absoluteString : name
-        ]
-
         var pending = defaults.array(forKey: pendingURLKey) as? [[String: String]] ?? []
-        pending.append(entry)
+        pending.append(ShareURLValidation.pendingEntry(url: url, typedName: contentText))
         defaults.set(pending, forKey: pendingURLKey)
     }
 }

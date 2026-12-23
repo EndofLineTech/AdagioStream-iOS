@@ -71,6 +71,12 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     /// from before this migration decode as `nil` (added via nullable
     /// `ALTER TABLE ADD COLUMN`, no default; see NavidromeStore v6 migration).
     public var currentTime: TimeInterval?
+    /// The Audiobookshelf account (provider id) that downloaded this row
+    /// (beads_mobilemusic-oi1h). Accounts can share an item id and this row is
+    /// the one copy on the device, so only its owner's auto-delete removes it.
+    /// `nil` on rows saved before owners: nothing stored ties them to one
+    /// account, so they are kept (v7 migration).
+    public var accountID: String?
 
     public init(
         id: String,
@@ -84,7 +90,8 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         error: String? = nil,
         createdAt: Int,
         updatedAt: Int,
-        currentTime: TimeInterval? = nil
+        currentTime: TimeInterval? = nil,
+        accountID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -98,6 +105,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.currentTime = currentTime
+        self.accountID = accountID
     }
 
     /// True when every file in the manifest is present on disk.
@@ -108,7 +116,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     // MARK: GRDB row bridging (manifest columns are JSON text)
 
     enum Columns: String, ColumnExpression {
-        case id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime
+        case id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime, accountID
     }
 
     public init(row: Row) throws {
@@ -128,6 +136,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         // Nullable, no default (v6 migration) — absent/NULL on rows persisted
         // before this field existed decodes cleanly as nil.
         currentTime = row[Columns.currentTime]
+        accountID = row[Columns.accountID]  // nullable (v7): old rows decode as nil
     }
 
     public func encode(to container: inout PersistenceContainer) throws {
@@ -143,6 +152,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         container[Columns.createdAt] = createdAt
         container[Columns.updatedAt] = updatedAt
         container[Columns.currentTime] = currentTime
+        container[Columns.accountID] = accountID
     }
 }
 

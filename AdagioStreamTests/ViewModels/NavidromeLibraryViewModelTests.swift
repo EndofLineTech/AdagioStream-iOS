@@ -774,6 +774,105 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["tX", "tA"])
     }
 
+    // MARK: - Remove on Navidrome before 0.65 (beads_mobilemusic-jz3d)
+    //
+    // Navidrome < 0.65 leaves missing files out of getPlaylist but counts them
+    // in songIndexToRemove, so a position could hit a hidden song.
+
+    private static let hiddenSongsMessage =
+        "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first."
+    private static let getPlaylistsPath = "/rest/getPlaylists.view"
+
+    /// Navidrome at `version` (nil: none sent) shows ["t1", "t2", "t3"] and,
+    /// in getPlaylists, stores `stored` songs. `getPlaylistsFails` breaks getPlaylists.
+    private func serveNavidrome(version: String?, stored: Int, getPlaylistsFails: Bool = false) {
+        let envelope = #""type":"navidrome","# + (version.map { #""serverVersion":"\#($0)","# } ?? "")
+        var updated = false
+        MockURLProtocolHandler.responder = { request in
+            switch request.url?.path {
+            case Self.updatePlaylistPath:
+                updated = true
+                return .init(json: Self.okEmptyJSON)
+            case Self.getPlaylistsPath:
+                if getPlaylistsFails { return .init(data: Data(), statusCode: -1) }
+                return .init(json: #"{"subsonic-response":{"status":"ok","version":"1.16.1",\#(envelope)"playlists":{"playlist":[{"id":"pl1","name":"Chill Mix","songCount":\#(stored),"duration":0}]}}}"#)
+            default:
+                let json = Self.playlistJSON(updated ? ["t1", "t3"] : ["t1", "t2", "t3"])
+                return .init(json: json.replacingOccurrences(of: #""version":"1.16.1","#, with: #""version":"1.16.1",\#(envelope)"#))
+            }
+        }
+    }
+
+    func testRemoveIsNotSentOnNavidrome064WhenASongIsHidden() async {
+        await loadThreeTrackPlaylist()
+        serveNavidrome(version: "0.64.2 (abc123)", stored: 4)
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertEqual(requestedPaths, [Self.getPlaylistPath, Self.getPlaylistsPath, Self.getPlaylistPath])
+        XCTAssertTrue(sentRemovePositions.isEmpty)
+        XCTAssertEqual(vm.playlistEditError, Self.hiddenSongsMessage)
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t2", "t3"], "reloaded")
+    }
+
+    func testRemoveIsSentOnNavidrome064WhenNothingIsHidden() async {
+        await loadThreeTrackPlaylist()
+        serveNavidrome(version: "0.64.2 (abc123)", stored: 3)
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertEqual(sentRemovePositions, ["1"])
+        XCTAssertNil(vm.playlistEditError)
+        XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    func testRemoveOnNavidrome065SkipsTheHiddenSongCheck() async {
+        await loadThreeTrackPlaylist()
+        serveNavidrome(version: "0.65.0 (def456)", stored: 4)
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertFalse(requestedPaths.contains(Self.getPlaylistsPath))
+        XCTAssertEqual(sentRemovePositions, ["1"])
+        XCTAssertNil(vm.playlistEditError)
+    }
+
+    func testRemoveIsNotSentWhenGetPlaylistsFails() async {
+        await loadThreeTrackPlaylist()
+        serveNavidrome(version: "0.64.2 (abc123)", stored: 3, getPlaylistsFails: true)
+
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+        XCTAssertTrue(sentRemovePositions.isEmpty)
+        XCTAssertNotNil(vm.playlistEditError)
+        XCTAssertEqual(requestedPaths.last, Self.getPlaylistPath, "reloaded")
+    }
+
+    func testRemoveTreatsADevOrMissingNavidromeVersionAsOld() async {
+        for version in ["dev", nil] {
+            MockURLProtocolHandler.reset()
+            await loadThreeTrackPlaylist()
+            vm.clearPlaylistEditError()
+            serveNavidrome(version: version, stored: 4)
+
+            await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+
+            XCTAssertTrue(sentRemovePositions.isEmpty, "\(version ?? "nil")")
+            XCTAssertEqual(vm.playlistEditError, Self.hiddenSongsMessage, "\(version ?? "nil")")
+        }
+    }
+
+    func testNavidromeHidesSongsFromIndexBefore065() {
+        let cases: [(String, Bool)] = [
+            ("0.64.2 (abc)", true), ("0.55.0", true), ("0.9.1", true),
+            ("0.65.0 (abc)", false), ("0.65.1", false), ("1.0.0", false),
+            ("dev", true), ("", true), ("v0.66", true),
+        ]
+        for (version, old) in cases {
+            XCTAssertEqual(NavidromeLibraryViewModel.navidromeHidesSongsFromIndex(version), old, version)
+        }
+    }
+
     func testRemoveFailureReloadsThePlaylistFromTheServer() async {
         await loadThreeTrackPlaylist()
         // The server removed t2, but its answer never arrived.

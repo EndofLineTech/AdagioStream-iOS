@@ -343,6 +343,14 @@ public final class NavidromeStore {
             try db.execute(sql: "ALTER TABLE audiobook_downloads ADD COLUMN currentTime REAL")
         }
 
+        // ── v7: accountID on audiobook_downloads (beads_mobilemusic-oi1h) ─────
+        // The account that downloaded the row. Nullable, no default, no
+        // backfill: existing rows and their files are left as they are, and an
+        // old row (no owner) is never auto-deleted.
+        m.registerMigration("addAudiobookDownloadAccountID") { db in
+            try db.execute(sql: "ALTER TABLE audiobook_downloads ADD COLUMN accountID TEXT")
+        }
+
         return m
     }()
 }
@@ -673,6 +681,18 @@ extension NavidromeStore {
         }
         try writer.write { db in
             _ = try AudiobookDownloadRecord.deleteOne(db, key: bookId)
+        }
+    }
+
+    /// Deletes a download row only when `accountID` owns it, checked in the same
+    /// write (beads_mobilemusic-oi1h). Returns the deleted row, `nil` if kept.
+    /// Files are the caller's to remove.
+    public func deleteAudiobookDownload(forBook bookId: String, ownedBy accountID: String) throws -> AudiobookDownloadRecord? {
+        try writer.write { db in
+            guard let record = try AudiobookDownloadRecord.fetchOne(db, key: bookId),
+                  record.accountID == accountID else { return nil }
+            try record.delete(db)
+            return record
         }
     }
 

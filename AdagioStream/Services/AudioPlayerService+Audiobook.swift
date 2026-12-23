@@ -755,6 +755,7 @@ extension AudioPlayerService {
 
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api
+            let owner = api.auth.providerID  // read now: the next item may be on another account (oi1h)
             let behavior = settingsViewModel?.settings.podcastEpisodeEndBehavior ?? .nextUnplayed
             let generation = playbackGeneration
             Task { @MainActor in
@@ -767,7 +768,7 @@ extension AudioPlayerService {
                     finished: true,
                     settingOn: self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
                 ) {
-                    DownloadManager.shared.deleteEpisodeDownload(showID: context.libraryItemId, episodeID: episodeId)
+                    DownloadManager.shared.deletePlayedEpisode(showID: context.libraryItemId, episodeID: episodeId, accountID: owner)
                 }
                 if let next {
                     self.log.log("podcast: episode \(episodeId) ended — auto-playing next episode \(next.id)", category: .player)
