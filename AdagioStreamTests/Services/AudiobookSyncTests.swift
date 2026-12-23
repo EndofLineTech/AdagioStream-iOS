@@ -643,6 +643,22 @@ extension ABSPlaceOwnerTests {
         let late = await queue.pendingPosition(forBook: "c", via: one)
         XCTAssertNil(late, "older than what the other account sent")
     }
+    /// beads_mobilemusic-fj7w: an account edited to another user keeps its ID. What the new user's
+    /// server took doesn't replace what the last user's took, which still stops the last user's
+    /// older places.
+    func testAnotherUsersSentPlaceKeepsTheLastUsersLimit() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "mine")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob", account: "mine")
+        let queue = queue([ann])
+        let key = ABSEpisodeProgressKey(libraryItemId: "b")
+        await queue.removeOutdated(key, before: Date(timeIntervalSince1970: 2), via: ann)  // 2000
+        have([bob])
+        await queue.removeOutdated(key, before: Date(timeIntervalSince1970: 3), via: bob)  // 3000
+        have([ann])
+        await queue.enqueue(place("b", at: 10, updated: 1500), via: ann)
+        let older = await queue.pendingPosition(forBook: "b", via: ann)
+        XCTAssertNil(older, "ann's server has a newer one of hers")
+    }
 }
 
 /// beads_mobilemusic-piby, Android beads_adagio-6ix4: the item playing is another account's when
@@ -768,5 +784,29 @@ final class PlaceSendsTests: XCTestCase {
         isOpen = true
         await next.value
         XCTAssertEqual(log, ["last", "last done", "next"], "sent even though a newer one was read, and that waits for it")
+    }
+    /// beads_mobilemusic-fj7w (Android's finding): the same item reopened after an edit to another
+    /// user is another user's item. Ann's last place is sent again once her older one is done,
+    /// also when bob's first place is read meanwhile; an address edit keeps the user, and the item.
+    func testAnotherUsersPlaceOfTheSameItemDoesNotPassOverTheLastUsersOne() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "mine")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob", account: "mine")
+        let moved = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "ann", userID: "user-ann", account: "mine")
+        let key = ABSEpisodeProgressKey(libraryItemId: "b")
+        let anns = AudioPlayerService.placeSendsItem(key, via: ann, user: await ann.auth.users().first)
+        let bobs = AudioPlayerService.placeSendsItem(key, via: bob, user: await bob.auth.users().first)
+        XCTAssertNotEqual(anns, bobs)
+        let moveds = AudioPlayerService.placeSendsItem(key, via: moved, user: await moved.auth.users().first)
+        XCTAssertEqual(anns, moveds)
+
+        let sends = PlaceSends()
+        sends.run(anns) { _ in await self.held("ann 1") }
+        await waitFor("ann 1")  // on its way
+        sends.run(anns, wait: false, again: { self.log.append("ann again") }) { _ in self.log.append("ann last") }
+        sends.run(bobs) { _ in self.log.append("bob 1") }
+        isOpen = true
+        await waitFor("ann again")
+        XCTAssertTrue(log.contains("ann again"), "bob's place doesn't pass over ann's")
+        XCTAssertTrue(log.contains("bob 1"))
     }
 }

@@ -12,6 +12,7 @@
 
 import Foundation
 import GRDB
+import CryptoKit
 
 // MARK: - Per-file manifest entry
 
@@ -79,6 +80,11 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     /// removes or auto-deletes them; only the storage screen lists them.
     /// Stored as '' (the key can't hold NULL), like Android's blank owner.
     public var accountID: String?
+    /// Whose place `currentTime` is (beads_mobilemusic-fj7w): `placeUser(for:)` of the user who
+    /// saved it, as an edit to another user keeps the account. `nil` on a place saved before
+    /// build 319: the account's current user's, until an edit to another user (see
+    /// `DownloadManager.accountEdited`).
+    public var placeUser: String?
 
     public init(
         id: String,
@@ -112,6 +118,18 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
 
     /// Unique across rows (one item can have a row per account): list identity.
     public var downloadKey: String { Self.downloadKey(id: id, accountID: accountID) }
+
+    /// `currentTime`, when it is the place of the user signed in as `users` (the account's
+    /// `AudiobookshelfAuth.users()`), else nil: another user's place is no resume point.
+    public func place(by users: [String]) -> TimeInterval? {
+        placeUser == nil || placeUser == Self.placeUser(for: users) ? currentTime : nil
+    }
+
+    /// What `placeUser` stores for `users`: a hash of the first, the user ID (as
+    /// `AudioPlayerService.loadedPlace` compares), never the user itself. Nil when no user is known.
+    static func placeUser(for users: [String]) -> String? {
+        users.first.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+    }
     public static func downloadKey(id: String, accountID: String?) -> String { "\(accountID ?? "")#\(id)" }
 
     /// True when every file in the manifest is present on disk.
@@ -122,7 +140,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     // MARK: GRDB row bridging (manifest columns are JSON text)
 
     enum Columns: String, ColumnExpression {
-        case id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime, accountID
+        case id, title, author, coverPath, duration, status, filesJSON, chaptersJSON, error, createdAt, updatedAt, currentTime, accountID, placeUser
     }
 
     public init(row: Row) throws {
@@ -144,6 +162,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         currentTime = row[Columns.currentTime]
         let owner: String? = row[Columns.accountID]  // '' since v8, NULL before: both mean no owner
         accountID = owner?.isEmpty == false ? owner : nil
+        placeUser = row[Columns.placeUser]
     }
 
     public func encode(to container: inout PersistenceContainer) throws {
@@ -160,6 +179,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
         container[Columns.updatedAt] = updatedAt
         container[Columns.currentTime] = currentTime
         container[Columns.accountID] = accountID ?? ""
+        container[Columns.placeUser] = placeUser
     }
 }
 

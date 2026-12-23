@@ -827,16 +827,39 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// copy affects 0 rows and is a harmless no-op.
     /// `@discardableResult` — production callers don't need the handle; tests
     /// await `.value` to observe the write's completion.
+    /// The place is `api`'s account's and its user's: an edit to another user
+    /// keeps the account, and only the user who saved it resumes at it
+    /// (`AudiobookDownloadRecord.place(by:)`, beads_mobilemusic-fj7w).
     @discardableResult
-    public func updateDownloadedCurrentTime(itemID: String, accountID: String, currentTime: Double) -> Task<Void, Never> {
-        // One write at a time, in the order the places were read: the newest wins (beads_mobilemusic-x28s).
-        // ponytail: one line for every item; writes are tiny.
-        let write = Task { [currentTimeWrite, store] in
-            await currentTimeWrite?.value
-            try? await store.updateAudiobookDownloadCurrentTime(id: itemID, accountID: accountID, currentTime: currentTime)
+    public func updateDownloadedCurrentTime(itemID: String, via api: AudiobookshelfAPI, currentTime: Double) -> Task<Void, Never> {
+        let accountID = api.auth.providerID
+        return inTurn { store in
+            let user = AudiobookDownloadRecord.placeUser(for: await api.auth.users())
+            try? await store.updateAudiobookDownloadCurrentTime(id: itemID, accountID: accountID, placeUser: user, currentTime: currentTime)
         }
-        currentTimeWrite = write
-        return write
+    }
+
+    /// An account was edited (beads_mobilemusic-fj7w): to another user, its places saved before
+    /// build 319, with no user, stay its user's before. '' when that user is unknown: then nobody's.
+    /// Places and files are kept; an address edit by the same user changes nothing.
+    @discardableResult
+    func accountEdited(from old: ABSPlaceOwner, to new: ABSPlaceOwner) -> Task<Void, Never> {
+        guard old.users.first != new.users.first else { return Task {} }
+        let user = AudiobookDownloadRecord.placeUser(for: old.users) ?? ""
+        return inTurn { store in
+            try? await store.giveUserlessAudiobookDownloadPlaces(accountID: old.account, to: user)
+        }
+    }
+
+    /// One write at a time, in the order the places were read: the newest wins (beads_mobilemusic-x28s).
+    // ponytail: one line for every item; writes are tiny.
+    private func inTurn(_ write: @escaping @MainActor (NavidromeStore) async -> Void) -> Task<Void, Never> {
+        let next = Task { [currentTimeWrite, store] in
+            await currentTimeWrite?.value
+            await write(store)
+        }
+        currentTimeWrite = next
+        return next
     }
 
     // MARK: - Podcast episode downloads (E4 / 6b5.1)

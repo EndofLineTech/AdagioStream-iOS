@@ -29,6 +29,9 @@ final class AudiobookSession {
     var sessionID: String
     var timeline: AudiobookTimeline
     let api: AudiobookshelfAPI
+    /// `api`'s user when it was opened, `AudiobookshelfAuth.users().first`: an edit to another
+    /// user keeps the account, so the same item is then another user's (beads_mobilemusic-fj7w).
+    let user: String?
     /// book vs. podcast-episode (E2 / 72i.1) — drives end-of-media chaining and
     /// progress keying without a parallel session type.
     let kind: AudiobookSessionKind
@@ -88,8 +91,9 @@ final class AudiobookSession {
         }
     }
 
-    init(book: Audiobook, sessionID: String, timeline: AudiobookTimeline, api: AudiobookshelfAPI, startFile: AudiobookTimeline.File, startGlobalTime: Double, isOffline: Bool = false, kind: AudiobookSessionKind = .book) {
+    init(book: Audiobook, sessionID: String, timeline: AudiobookTimeline, api: AudiobookshelfAPI, startFile: AudiobookTimeline.File, startGlobalTime: Double, isOffline: Bool = false, kind: AudiobookSessionKind = .book, user: String? = nil) {
         self.book = book
+        self.user = user
         self.sessionID = sessionID
         self.timeline = timeline
         self.api = api
@@ -239,6 +243,7 @@ extension AudioPlayerService {
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: book.id)
+                let user = await api.auth.users().first
                 let here = startGlobalTime == nil ? await self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId), via: api) : nil
                 guard self.playbackGeneration == generation else {
                     await api.closeSession(sessionID: session.id)
@@ -266,7 +271,8 @@ extension AudioPlayerService {
                     timeline: timeline,
                     api: api,
                     startFile: located.file,
-                    startGlobalTime: resume
+                    startGlobalTime: resume,
+                    user: user
                 )
                 self.endAudiobookSession()  // the last book's
                 self.audiobookSession = abs
@@ -319,10 +325,13 @@ extension AudioPlayerService {
         let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
+            // Only this user's saved place: an edit to another user keeps the account (beads_mobilemusic-fj7w).
+            let users = await api.auth.users()
+            let saved = download.place(by: users)
             guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
-                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
+                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, saved),
                 bookCurrentTime: book.currentTime,
                 total: timeline.totalDuration
             )
@@ -335,7 +344,8 @@ extension AudioPlayerService {
                 api: api,
                 startFile: located.file,
                 startGlobalTime: resume,
-                isOffline: true
+                isOffline: true,
+                user: users.first
             )
             self.endAudiobookSession()  // the last book's
             self.audiobookSession = abs
@@ -395,6 +405,7 @@ extension AudioPlayerService {
             do {
                 let session = try await api.openPlaybackSession(itemID: context.libraryItemId, episodeID: episode.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: context.libraryItemId)
+                let user = await api.auth.users().first
                 // Every caller's start is the server's place, so the one heard here goes first.
                 let here = await self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id), via: api)
                 guard self.playbackGeneration == generation else {
@@ -435,7 +446,8 @@ extension AudioPlayerService {
                     api: api,
                     startFile: located.file,
                     startGlobalTime: resume,
-                    kind: .podcast(episodeId: episode.id, context: context)
+                    kind: .podcast(episodeId: episode.id, context: context),
+                    user: user
                 )
                 self.endAudiobookSession()  // the last book's
                 self.audiobookSession = abs
@@ -496,10 +508,13 @@ extension AudioPlayerService {
         let generation = playbackGeneration
         Task { @MainActor in
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api)
+            // Only this user's saved place: an edit to another user keeps the account (beads_mobilemusic-fj7w).
+            let users = await api.auth.users()
+            let saved = download.place(by: users)
             guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
                 override: startGlobalTime,
-                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, download.currentTime),
+                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, saved),
                 bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
                 total: timeline.totalDuration
             )
@@ -524,7 +539,8 @@ extension AudioPlayerService {
                 startFile: located.file,
                 startGlobalTime: resume,
                 isOffline: true,
-                kind: .podcast(episodeId: episode.id, context: context)
+                kind: .podcast(episodeId: episode.id, context: context),
+                user: users.first
             )
             self.endAudiobookSession()  // the last book's
             self.audiobookSession = abs
@@ -1009,7 +1025,7 @@ extension AudioPlayerService {
             case .podcast(let episodeId, _): return AudiobookDownloadRecord.episodeRecordID(showID: book.libraryItemId, episodeID: episodeId)
             }
         }()
-        DownloadManager.shared.updateDownloadedCurrentTime(itemID: downloadRecordID, accountID: api.auth.providerID, currentTime: global)
+        DownloadManager.shared.updateDownloadedCurrentTime(itemID: downloadRecordID, via: api, currentTime: global)
 
         // Queued first, in the order read; offline that is all, for a batched flush on reconnect.
         // Routes through `progressKey` (E2 / 72i.1) so a podcast episode's
@@ -1025,7 +1041,7 @@ extension AudioPlayerService {
             await self.enqueuePlace(update, via: api).value
             _ = await ABSProgressSyncQueue.shared.flush(via: api)
         }
-        let item = "\(api.auth.providerID) \(key.libraryItemId) \(key.episodeId ?? "")"
+        let item = Self.placeSendsItem(key, via: api, user: session.user)
         return placeSends.run(item, wait: !isLast, again: again) { outOfTurn in
             await enqueue.value
             do {
@@ -1057,6 +1073,13 @@ extension AudioPlayerService {
                 self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
             }
         }
+    }
+
+    /// The item `PlaceSends` keeps one place of at a time: of one account and one user, as an edit
+    /// to another user keeps the account, and the last user's place must not be passed over by
+    /// the next one's (beads_mobilemusic-fj7w, Android's finding). Kept in memory only.
+    static func placeSendsItem(_ key: ABSEpisodeProgressKey, via api: AudiobookshelfAPI, user: String?) -> String {
+        "\(api.auth.providerID) \(user ?? "") \(key.libraryItemId) \(key.episodeId ?? "")"
     }
 
     /// Queues `update` after the places queued before it. Delete All My Data waits for it.

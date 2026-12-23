@@ -205,11 +205,100 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
     func testSavedPlaceGoesToThePlayingAccountsCopyOnly() async throws {
         let id = try saveEpisode(episode: "ep-1", owner: "account-a")
         try saveEpisode(episode: "ep-1", owner: nil)
-        await manager.updateDownloadedCurrentTime(itemID: id, accountID: "account-b", currentTime: 7).value
+        await manager.updateDownloadedCurrentTime(itemID: id, via: .queueTest(account: "account-b"), currentTime: 7).value
         XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: "account-a")?.currentTime)
         XCTAssertNil(try store.audiobookDownload(forBook: id, accountID: nil)?.currentTime)
-        await manager.updateDownloadedCurrentTime(itemID: id, accountID: "account-a", currentTime: 9).value
+        await manager.updateDownloadedCurrentTime(itemID: id, via: .queueTest(account: "account-a"), currentTime: 9).value
         XCTAssertEqual(try store.audiobookDownload(forBook: id, accountID: "account-a")?.currentTime, 9)
+    }
+
+    // MARK: Whose place (beads_mobilemusic-fj7w)
+
+    /// An account edited from ann to bob on the same server keeps its ID.
+    private let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "account-a")
+    private let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob", account: "account-a")
+
+    private func place(_ id: String, for api: AudiobookshelfAPI) async throws -> TimeInterval? {
+        try XCTUnwrap(store.audiobookDownload(forBook: id, accountID: "account-a")).place(by: await api.auth.users())
+    }
+
+    /// As builds before 319 saved it: with no user.
+    private func savePlaceBefore319(_ id: String, at time: Double) throws {
+        try store.writer.write { db in
+            try db.execute(sql: "UPDATE audiobook_downloads SET currentTime = ? WHERE id = ? AND accountID = 'account-a'", arguments: [time, id])
+        }
+    }
+
+    func testAPlaceSavedByOneUserIsNoPlaceForAnotherOnTheSameAccount() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        await manager.updateDownloadedCurrentTime(itemID: id, via: ann, currentTime: 456).value
+        let annsPlace = try await place(id, for: ann)
+        let bobsPlace = try await place(id, for: bob)
+        XCTAssertEqual(annsPlace, 456)
+        XCTAssertNil(bobsPlace, "bob never resumes at, or sends, ann's place")
+    }
+
+    func testAnAddressEditBySameUserKeepsThePlace() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        await manager.updateDownloadedCurrentTime(itemID: id, via: ann, currentTime: 456).value
+        let moved = AudiobookshelfAPI.queueTest(host: "https://abs.other:8443", name: "ann", userID: "user-ann", account: "account-a")
+        await manager.accountEdited(from: ann.placeOwner(), to: moved.placeOwner()).value
+        let kept = try await place(id, for: moved)
+        XCTAssertEqual(kept, 456)
+    }
+
+    /// A place saved before build 319 has no user: its account's user at the edit, who keeps it.
+    func testAnEditToAnotherUserGivesAnOlderPlaceToTheUserBefore() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        try savePlaceBefore319(id, at: 12)
+        let before = try await place(id, for: bob)
+        XCTAssertEqual(before, 12, "no user: the account's current user's")
+        await manager.accountEdited(from: ann.placeOwner(), to: bob.placeOwner()).value
+        let bobsPlace = try await place(id, for: bob)
+        let annsPlace = try await place(id, for: ann)
+        XCTAssertNil(bobsPlace)
+        XCTAssertEqual(annsPlace, 12, "ann's again if the account is edited back")
+        XCTAssertNotNil(try manager.downloadedEpisode(showID: "show-1", episodeID: "ep-1", accountID: "account-a"), "the download stays")
+    }
+
+    func testAnEditFromAnUnknownUserLeavesTheOlderPlaceToNobody() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        try savePlaceBefore319(id, at: 12)
+        let unknown = ABSPlaceOwner(account: "account-a", server: "abs.example", users: [])
+        await manager.accountEdited(from: unknown, to: bob.placeOwner()).value
+        let bobsPlace = try await place(id, for: bob)
+        XCTAssertNil(bobsPlace)
+    }
+
+    /// Ann's session may still be playing after the edit: what it saves stays ann's.
+    func testAnnsSessionSavingAfterTheEditIsNoPlaceForBob() async throws {
+        let id = try saveEpisode(episode: "ep-1", owner: "account-a")
+        await manager.accountEdited(from: ann.placeOwner(), to: bob.placeOwner()).value
+        await manager.updateDownloadedCurrentTime(itemID: id, via: ann, currentTime: 99).value
+        let bobsPlace = try await place(id, for: bob)
+        XCTAssertNil(bobsPlace)
+        await manager.updateDownloadedCurrentTime(itemID: id, via: bob, currentTime: 5).value
+        let bobsOwn = try await place(id, for: bob)
+        XCTAssertEqual(bobsOwn, 5)
+    }
+
+    /// A place saved before build 319 is kept, with no user: its account's current user's.
+    func testMigrationKeepsPlacesWithNoUser() async throws {
+        let queue = try DatabaseQueue()
+        try NavidromeStore.migrator.migrate(queue, upTo: "keyAudiobookDownloadsByAccount")
+        try await queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO audiobook_downloads
+                    (id, accountID, title, status, filesJSON, chaptersJSON, createdAt, updatedAt, currentTime)
+                VALUES ('book-1', 'account-a', 'Book', 'completed', '[]', '[]', 1, 2, 42)
+                """)
+        }
+        try NavidromeStore.migrator.migrate(queue)
+        let row = try XCTUnwrap(NavidromeStore(writer: queue).audiobookDownload(forBook: "book-1", accountID: "account-a"))
+        XCTAssertEqual(row.currentTime, 42)
+        XCTAssertNil(row.placeUser)
+        let users = await ann.auth.users()
+        XCTAssertEqual(row.place(by: users), 42)
     }
 
     // MARK: Task descriptions (r1kr)
