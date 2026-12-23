@@ -221,6 +221,14 @@ final class ProviderFormValidationTests: XCTestCase {
         XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "Kitchen Radio", url: url), "Kitchen Radio")
     }
 
+    func testSharedEntryNameIgnoresTypedPathQueryOrAddressShapedText() {
+        let url = URL(string: "http://example.com/live/alice/secret/1.ts?username=alice&password=secret")!
+        for typed in ["/live/alice/secret/1.ts", "username=alice&password=secret", "x://y", "a@b", "\n\n"] {
+            XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: typed, url: url), "example.com", typed)
+        }
+        XCTAssertEqual(ProviderFormValidation.sharedEntryName(typed: "\nKitchen Radio\n", url: url), "Kitchen Radio")
+    }
+
     // An older Share Extension queued the full address as the name.
     func testConsumeSharedURLIgnoresOldQueuedNameThatIsTheAddress() {
         let address = "http://user:pass@example.com/live/user/pass/1.ts"

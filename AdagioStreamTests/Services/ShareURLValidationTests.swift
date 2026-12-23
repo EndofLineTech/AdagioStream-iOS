@@ -46,4 +46,41 @@ final class ShareURLValidationTests: XCTestCase {
         XCTAssertEqual(ShareURLValidation.pendingEntry(url: url, typedName: " Kitchen Radio "),
                        ["url": url.absoluteString, "name": "Kitchen Radio"])
     }
+
+    // beads_mobilemusic-3ifs / 9pzn / g9a3: one check decides whether text may be a name, in the
+    // extension's compose box and in the app.
+    func testUsableNameDropsTextHoldingAnAddressPiece() {
+        let url = URL(string: "http://alice:secret@example.com/live/alice/secret/1.ts?username=alice&password=secret")!
+        for text in ["http://example.com", "see rtsp://x", "alice@example", "/live/alice/secret/1.ts",
+                     "?username=alice&password=secret", "username=alice&password=secret", url.absoluteString] {
+            XCTAssertNil(ShareURLValidation.usableName(text, url: url), text)
+        }
+    }
+
+    func testUsableNameKeepsAPlainNameAndTrimsNewlines() {
+        let url = URL(string: "http://example.com/live/1.ts")!
+        XCTAssertEqual(ShareURLValidation.usableName("\n Kitchen Radio \n", url: url), "Kitchen Radio")
+        XCTAssertNil(ShareURLValidation.usableName(" \n\t", url: url))
+    }
+
+    func testUsableNameIgnoresATrivialPath() {
+        for address in ["http://example.com/", "http://example.com"] {
+            XCTAssertEqual(ShareURLValidation.usableName("Radio / Talk", url: URL(string: address)!), "Radio / Talk", address)
+        }
+    }
+
+    // Before the shared address has loaded, the compose box still drops anything address-shaped.
+    func testUsableNameWithoutURLDropsAddressShapedText() {
+        XCTAssertNil(ShareURLValidation.usableName("http://alice:secret@example.com/1.ts", url: nil))
+        XCTAssertNil(ShareURLValidation.usableName("alice:secret@example.com", url: nil))
+        XCTAssertEqual(ShareURLValidation.usableName("Kitchen Radio", url: nil), "Kitchen Radio")
+    }
+
+    func testPendingEntryDropsANameThatHoldsTheAddress() {
+        let url = URL(string: "http://alice:secret@example.com/1.ts")!
+        XCTAssertEqual(ShareURLValidation.pendingEntry(url: url, typedName: "Look: \(url.absoluteString)"),
+                       ["url": url.absoluteString])
+        XCTAssertEqual(ShareURLValidation.pendingEntry(url: url, typedName: "\nKitchen Radio\n"),
+                       ["url": url.absoluteString, "name": "Kitchen Radio"])
+    }
 }
