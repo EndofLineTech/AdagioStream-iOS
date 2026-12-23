@@ -16,10 +16,8 @@ extension NavidromeLibraryViewModel {
             let loaded = try await api.getArtists()
             artists = loaded.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             artistsState = loaded.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            artistsState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            artistsState = .error(error.localizedDescription)
+            artistsState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 }

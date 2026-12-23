@@ -56,15 +56,10 @@ extension NavidromeLibraryViewModel {
                     let hasAny = !results.artists.isEmpty || !results.albums.isEmpty || !results.songs.isEmpty
                     self?.searchState = hasAny ? .loaded : .empty
                 }
-            } catch let apiErr as NavidromeAPI.APIError {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    self?.searchState = .error(apiErr.errorDescription ?? "Unknown error")
-                }
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    self?.searchState = .error(error.localizedDescription)
+                    self?.searchState = .error(NavidromeAPI.userMessage(for: error))
                 }
             }
         }

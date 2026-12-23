@@ -22,10 +22,8 @@ extension NavidromeLibraryViewModel {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
             playlistsState = loaded.isEmpty ? .empty : .loaded
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistsState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
-            playlistsState = .error(error.localizedDescription)
+            playlistsState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 
@@ -57,12 +55,9 @@ extension NavidromeLibraryViewModel {
             playlistTrackStarStates = trackStates
             playlistTracksState = tracks.isEmpty ? .empty : .loaded
             backfillDownloadedDetails(tracks)
-        } catch let apiErr as NavidromeAPI.APIError {
-            guard generation == playlistLoadGeneration, id == openPlaylistID else { return }
-            playlistTracksState = .error(apiErr.errorDescription ?? "Unknown error")
         } catch {
             guard generation == playlistLoadGeneration, id == openPlaylistID else { return }
-            playlistTracksState = .error(error.localizedDescription)
+            playlistTracksState = .error(NavidromeAPI.userMessage(for: error))
         }
     }
 
@@ -98,11 +93,8 @@ extension NavidromeLibraryViewModel {
             // Refresh the list regardless of whether the server echoed the playlist.
             await loadPlaylists()
             return created
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistEditError = apiErr.errorDescription ?? "Failed to create playlist."
-            return nil
         } catch {
-            playlistEditError = error.localizedDescription
+            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to create playlist.")
             return nil
         }
     }
@@ -116,10 +108,8 @@ extension NavidromeLibraryViewModel {
                 resetPlaylistDetail()
             }
             await loadPlaylists()
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistEditError = apiErr.errorDescription ?? "Failed to delete playlist."
         } catch {
-            playlistEditError = error.localizedDescription
+            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to delete playlist.")
         }
     }
 
@@ -133,10 +123,8 @@ extension NavidromeLibraryViewModel {
             if selectedPlaylist?.id == id {
                 await loadPlaylist(id: id)
             }
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistEditError = apiErr.errorDescription ?? "Failed to rename playlist."
         } catch {
-            playlistEditError = error.localizedDescription
+            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to rename playlist.")
         }
     }
 
@@ -174,10 +162,8 @@ extension NavidromeLibraryViewModel {
                 refusal = "The playlist changed. It has been reloaded."
             }
             if let refusal { playlistEditError = refusal }
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistEditError = apiErr.errorDescription ?? "Failed to remove track."
         } catch {
-            playlistEditError = error.localizedDescription
+            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to remove track.")
         }
         await loadPlaylist(id: playlistId)
     }
@@ -228,10 +214,8 @@ extension NavidromeLibraryViewModel {
             if selectedPlaylist?.id == playlistId {
                 await loadPlaylist(id: playlistId)
             }
-        } catch let apiErr as NavidromeAPI.APIError {
-            playlistEditError = apiErr.errorDescription ?? "Failed to add track to playlist."
         } catch {
-            playlistEditError = error.localizedDescription
+            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to add track to playlist.")
         }
     }
 }

@@ -382,15 +382,8 @@ public final class ProviderManager: ObservableObject {
                     "\(context)[\(provider.name)]: Subsonic ping OK",
                     category: .providers
                 )
-            } catch let apiError as NavidromeAPI.APIError {
-                error = apiError.errorDescription ?? "Connection failed."
-                DebugLogger.shared.log(
-                    "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(apiError.redactedForLog)",
-                    category: .providers
-                )
-                return false
             } catch {
-                self.error = error.localizedDescription
+                self.error = NavidromeAPI.userMessage(for: error, fallback: "Connection failed.")
                 DebugLogger.shared.log(
                     "\(context)[\(provider.name)]: REJECTED — Subsonic ping failed: \(error.redactedForLog)",
                     category: .providers
