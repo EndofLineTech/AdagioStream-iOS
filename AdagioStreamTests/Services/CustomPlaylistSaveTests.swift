@@ -12,6 +12,9 @@ final class CustomPlaylistSaveTests: XCTestCase {
         var stored: [CustomPlaylist]
         var full = false
         var saves = 0
+        /// The next save waits until `release` is called.
+        var holdNext = false
+        var release: (() -> Void)?
         init(_ stored: [CustomPlaylist]) { self.stored = stored }
     }
 
@@ -20,6 +23,10 @@ final class CustomPlaylistSaveTests: XCTestCase {
             playlistLoader: { disk.stored },
             playlistSaver: { playlists in
                 disk.saves += 1
+                if disk.holdNext {
+                    disk.holdNext = false
+                    await withCheckedContinuation { c in disk.release = { c.resume() } }
+                }
                 if disk.full { throw Failure() }
                 disk.stored = playlists
             }
@@ -127,6 +134,27 @@ final class CustomPlaylistSaveTests: XCTestCase {
         XCTAssertNil(reason)
         XCTAssertEqual(disk.saves, 2)
         XCTAssertEqual(disk.stored.map(\.name), ["Second", "New"])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    /// The list stays usable while a sheet's change is written: a delete made meanwhile stays
+    /// deleted, in memory and on disk, and the sheet's change is kept.
+    func testAChangeMadeDuringTheWriteIsKept() async {
+        let first = CustomPlaylist(name: "First")
+        let second = CustomPlaylist(name: "Second")
+        let disk = Disk([first, second])
+        let manager = await manager(disk)
+        disk.holdNext = true
+
+        let saving = Task { await manager.saveNewPlaylist(CustomPlaylist(name: "New")) }
+        while disk.release == nil { await Task.yield() }
+        manager.deletePlaylist(first.id)
+        disk.release?()
+        let reason = await saving.value
+        await manager.waitUntilPersisted()
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(manager.playlists.map(\.name), ["Second", "New"])
         XCTAssertEqual(manager.playlists, disk.stored)
     }
 }

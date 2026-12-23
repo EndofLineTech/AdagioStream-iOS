@@ -191,14 +191,15 @@ public final class CustomPlaylistManager: ObservableObject {
 
     /// `change` answers false when what it adds to is gone. Saved after the saves before it, as
     /// `persist()` does, and in memory only once stored, so a failure leaves memory as on disk.
-    /// ponytail: a change made elsewhere while this waits is overwritten in memory; the sheet is modal,
-    /// so none is. Make every change store-then-show (as Android's mutate) if that stops holding.
+    /// The list stays usable while this writes (the alerts close at once): a change made meanwhile,
+    /// such as a delete, is kept, with this one applied to it and saved again after it.
     private func store(_ change: (inout [CustomPlaylist]) -> Bool) async -> String? {
         if !isLoaded { await waitUntilHydrated() }
         guard isLoaded else { return refusedMessage ?? Self.saveFailed }
-        var updated = playlists
+        let before = playlists
+        var updated = before
         guard change(&updated) else { return Self.gone }
-        guard updated != playlists else { return nil }
+        guard updated != before else { return nil }
         let precedingTask = persistenceTask
         let save = Task { @MainActor [playlistSaver] in
             await precedingTask?.value
@@ -210,7 +211,11 @@ public final class CustomPlaylistManager: ObservableObject {
         } catch {
             return Self.saveFailed
         }
-        playlists = updated
+        if playlists == before {
+            playlists = updated
+        } else if change(&playlists) {
+            persist() // after the save of the change made meanwhile, which lacks this one
+        }
         return nil
     }
 

@@ -122,7 +122,9 @@ struct AddManualEntryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // Not while saving, so a failure always shows here (nnbj).
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
@@ -139,14 +141,17 @@ struct AddManualEntryView: View {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
                     guard !name.isEmpty else { return }
                     let group = CustomPlaylistGroup(name: name)
+                    isSaving = true
                     Task {
                         newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        isSaving = false
                         if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
                     }
                 }
             } message: {
                 if let newGroupFailure { Text(newGroupFailure) }
             }
+            .interactiveDismissDisabled(isSaving)
             .onAppear {
                 selectedGroupID = playlist?.groups.first?.id
             }
