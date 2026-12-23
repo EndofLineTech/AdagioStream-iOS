@@ -179,17 +179,103 @@ final class ProviderStartupTests: XCTestCase {
         XCTAssertNil(manager.error)
         XCTAssertNil(manager.accountsProblem)
         XCTAssertEqual(manager.providers.map(\.name), ["New"])
-        XCTAssertEqual(try storedNames(), ["New", "Future"])
+        XCTAssertEqual(try storedNames(), ["Future", "New"])
 
         await manager.deleteProvider(added)
         XCTAssertEqual(manager.accountsProblem, .undecodable)
         XCTAssertEqual(try storedNames(), ["Future"])
     }
 
+    // MARK: - Another device changed the accounts (beads_mobilemusic-itzz)
+
+    func testAccountsChangedOnAnotherDeviceAreKeptBySaves() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        // Meanwhile, through iCloud Keychain: Y deleted, Z added.
+        store.data = try JSONEncoder().encode([x, account("Z")])
+        await manager.addProvider(account("New"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(store.names, ["X", "Z", "New"])
+        XCTAssertEqual(manager.providers.map(\.name), ["X", "Z", "New"])
+    }
+
+    func testAnEditOfAnAccountDeletedOnAnotherDeviceIsRefused() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        store.data = try JSONEncoder().encode([y])
+        await manager.toggleProviderEnabled(x)
+        XCTAssertEqual(manager.error, "This account was deleted, so nothing was changed.")
+        XCTAssertEqual(store.names, ["Y"])
+        XCTAssertEqual(manager.providers.map(\.name), ["Y"])
+    }
+
+    func testAnUpdateOfAnAccountDeletedOnAnotherDeviceIsRefused() async throws {
+        let x = account("X"), y = account("Y")
+        store.data = try JSONEncoder().encode([x, y])
+        let manager = await loadedManager(store)
+        store.data = try JSONEncoder().encode([y])
+        var renamed = x
+        renamed.name = "X2"
+        let saved = await manager.updateProvider(renamed)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(manager.error, "This account was deleted, so nothing was changed.")
+        XCTAssertEqual(store.names, ["Y"])
+        XCTAssertEqual(manager.providers.map(\.name), ["Y"])
+    }
+
+    /// A failed write changes neither the list nor what the next save merges from.
+    func testAFailedWriteLeavesTheNextSaveCorrect() async throws {
+        let a = account("A"), b = account("B")
+        store.data = try JSONEncoder().encode([a, b])
+        let manager = await loadedManager(store)
+        store.isWritable = false
+        let failed = await manager.deleteProvider(a)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(manager.error, "Your accounts could not be saved on this device, so nothing was changed. Try again.")
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "B"])
+
+        store.isWritable = true
+        store.data = try JSONEncoder().encode([a, b, account("C")])
+        // A delete that works doesn't clear the message of an earlier one: its result tells.
+        let deleted = await manager.deleteProvider(b)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(store.names, ["A", "C"])
+        XCTAssertEqual(manager.providers.map(\.name), ["A", "C"])
+    }
+
+    func testASaveIsAbortedWhenTheAccountsCannotBeReadRightThen() async throws {
+        store.data = try encoded(["A"])
+        let manager = await loadedManager(store)
+        let before = store.data
+        store.isReadable = false
+        await manager.addProvider(account("New"))
+        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        XCTAssertEqual(store.data, before)
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
+    }
+
     private func storedNames() throws -> [String] {
         let data = try XCTUnwrap(store.data)
         let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         return stored.compactMap { $0["name"] as? String }
+    }
+
+    /// Review of PR #65: Delete All forgets the unknown accounts too, so a later save, which
+    /// reads nothing, doesn't bring them back.
+    func testDeleteAllForgetsUnknownAccounts() async throws {
+        let known = try XCTUnwrap(String(bytes: JSONEncoder().encode(account("A")), encoding: .utf8))
+        store.data = Data("[\(known),\(unknownAccount)]".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.hasUnknownAccounts)
+
+        manager.resetAfterDeletingAllData()
+        store.data = nil
+        XCTAssertFalse(manager.hasUnknownAccounts)
+        await manager.addProvider(account("New"))
+        XCTAssertNil(manager.error)
+        XCTAssertEqual(try storedNames(), ["New"])
     }
 
     func testAnUnknownAccountTypeLeavesTheOthersAndStaysStored() async throws {
