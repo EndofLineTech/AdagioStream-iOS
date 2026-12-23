@@ -239,6 +239,7 @@ extension AudioPlayerService {
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: book.id)
+                let here = startGlobalTime == nil ? await self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId), via: api) : nil
                 guard self.playbackGeneration == generation else {
                     await api.closeSession(sessionID: session.id)
                     return
@@ -252,7 +253,7 @@ extension AudioPlayerService {
                 // server currentTime → book record. Never rewind past a position
                 // the user reached offline (ymf.6).
                 let resume = AudioPlayerService.resumePosition(
-                    override: startGlobalTime ?? self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: book.libraryItemId), via: api),
+                    override: startGlobalTime ?? here,
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
                     bookCurrentTime: book.currentTime,
                 total: timeline.totalDuration
@@ -394,6 +395,8 @@ extension AudioPlayerService {
             do {
                 let session = try await api.openPlaybackSession(itemID: context.libraryItemId, episodeID: episode.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: context.libraryItemId)
+                // Every caller's start is the server's place, so the one heard here goes first.
+                let here = await self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id), via: api)
                 guard self.playbackGeneration == generation else {
                     await api.closeSession(sessionID: session.id)
                     return
@@ -403,8 +406,6 @@ extension AudioPlayerService {
                     self.openingFailed("This episode has no playable audio.")
                     return
                 }
-                // Every caller's start is the server's place, so the one heard here goes first.
-                let here = self.loadedPlace(of: ABSEpisodeProgressKey(libraryItemId: context.libraryItemId, episodeId: episode.id), via: api)
                 let resume = AudioPlayerService.resumePosition(
                     override: here ?? startGlobalTime,
                     sessionCurrentTime: session.currentTime,
@@ -1071,9 +1072,14 @@ extension AudioPlayerService {
     /// Where `key` is now, when it is the item playing: picked again, /play answers before its last
     /// place is sent, with an older one (beads_mobilemusic-mla2). Only with its own account: the
     /// same item ID on another account is another copy, with its own place (beads_mobilemusic-piby).
-    func loadedPlace(of key: ABSEpisodeProgressKey, via api: AudiobookshelfAPI) -> Double? {
+    /// And only with its own user: an account edited to another user keeps its ID (beads_mobilemusic-aaem).
+    func loadedPlace(of key: ABSEpisodeProgressKey, via api: AudiobookshelfAPI) async -> Double? {
         guard let session = audiobookSession, session.progressKey == key,
               session.api.auth.providerID == api.auth.providerID else { return nil }
+        let playing = await session.api.auth.users().first
+        let opening = await api.auth.users().first
+        // The session may have changed while waiting.
+        guard playing == opening, audiobookSession === session else { return nil }
         return audiobookCurrentGlobalTime
     }
 

@@ -649,7 +649,7 @@ extension ABSPlaceOwnerTests {
 /// its account differs, so its place is no resume point for this one.
 @MainActor
 final class LoadedPlaceAccountTests: XCTestCase {
-    func testThePlayingItemsPlaceIsOnlyItsOwnAccounts() {
+    func testThePlayingItemsPlaceIsOnlyItsOwnAccounts() async {
         let service = AudioPlayerService.shared
         let mine = AudiobookshelfAPI.queueTest(account: "mine")
         let other = AudiobookshelfAPI.queueTest(account: "other")
@@ -661,8 +661,32 @@ final class LoadedPlaceAccountTests: XCTestCase {
             sessionID: "", timeline: AudiobookTimeline(files: [file]), api: mine, startFile: file, startGlobalTime: 0, isOffline: true)
         service.audiobookTarget = .init(position: 42)
         let key = ABSEpisodeProgressKey(libraryItemId: "b")
-        XCTAssertEqual(service.loadedPlace(of: key, via: mine), 42)
-        XCTAssertNil(service.loadedPlace(of: key, via: other))
+        let place = await service.loadedPlace(of: key, via: mine)
+        let others = await service.loadedPlace(of: key, via: other)
+        XCTAssertEqual(place, 42)
+        XCTAssertNil(others)
+    }
+
+    /// beads_mobilemusic-aaem: an account edited to another user keeps its ID, but the item playing
+    /// is the last user's, so its place is no resume point for the new one. An address-only edit
+    /// keeps the user, and the place.
+    func testThePlayingItemsPlaceIsOnlyItsOwnUsers() async {
+        let service = AudioPlayerService.shared
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "mine")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob", account: "mine")
+        let moved = AudiobookshelfAPI.queueTest(host: "https://abs.example:8443", name: "ann", userID: "user-ann", account: "mine")
+        let file = AudiobookTimeline.File(index: 0, startOffset: 0, duration: 100, contentPath: "/nothing.mp3")
+        let saved = (service.audiobookSession, service.audiobookTarget)
+        defer { (service.audiobookSession, service.audiobookTarget) = saved }
+        service.audiobookSession = AudiobookSession(
+            book: Audiobook(id: "b", libraryItemId: "b", libraryId: "L", title: "Book", updatedAt: 0),
+            sessionID: "", timeline: AudiobookTimeline(files: [file]), api: ann, startFile: file, startGlobalTime: 0, isOffline: true)
+        service.audiobookTarget = .init(position: 42)
+        let key = ABSEpisodeProgressKey(libraryItemId: "b")
+        let bobs = await service.loadedPlace(of: key, via: bob)
+        let movedAnns = await service.loadedPlace(of: key, via: moved)
+        XCTAssertNil(bobs, "edited to another user")
+        XCTAssertEqual(movedAnns, 42, "the same user at a new address")
     }
 }
 
