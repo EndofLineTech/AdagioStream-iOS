@@ -355,12 +355,20 @@ struct ABSPlaceOwner {
     /// Changing it strands the queued places of accounts whose user is in the owner hash.
     static func server(_ url: URL) -> String {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let name = parts.host, !name.isEmpty else { return "" }
+        // ponytail: a dot at the end stays (Android trims it): it is in the owner hash of places already queued.
         let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         let defaultPort = ["http": 80, "https": 443][parts.scheme?.lowercased() ?? ""]
         let port = parts.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
         var path = parts.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
         return (host.contains(":") ? "[\(host)]" : host) + port + path  // IPv6: its port stays apart
+    }
+
+    /// Stands for this server in a "not for" mark on a place in `item`: unlike the account ID, it
+    /// outlives removing the account and adding it again (beads_mobilemusic-c2s7, Android's
+    /// `serverMark`). Hashed, as the file holds no address. The account ID with no server key.
+    func mark(for item: String) -> String {
+        server.isEmpty ? account : SHA256.hash(data: Data("\(item) \(server)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.

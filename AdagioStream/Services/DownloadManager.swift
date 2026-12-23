@@ -97,6 +97,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     // MARK: - Private state
 
     private let store: NavidromeStore
+    /// The last write of a downloaded book's place, see `updateDownloadedCurrentTime`.
+    private var currentTimeWrite: Task<Void, Never>?
     private var isStoreRead = false
     private var reread: AnyCancellable?
     private let downloadsDirectory: URL
@@ -827,9 +829,14 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// await `.value` to observe the write's completion.
     @discardableResult
     public func updateDownloadedCurrentTime(itemID: String, accountID: String, currentTime: Double) -> Task<Void, Never> {
-        Task {
+        // One write at a time, in the order the places were read: the newest wins (beads_mobilemusic-x28s).
+        // ponytail: one line for every item; writes are tiny.
+        let write = Task { [currentTimeWrite, store] in
+            await currentTimeWrite?.value
             try? await store.updateAudiobookDownloadCurrentTime(id: itemID, accountID: accountID, currentTime: currentTime)
         }
+        currentTimeWrite = write
+        return write
     }
 
     // MARK: - Podcast episode downloads (E4 / 6b5.1)

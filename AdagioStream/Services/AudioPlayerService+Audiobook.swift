@@ -978,8 +978,12 @@ extension AudioPlayerService {
     /// `force` bypasses the throttle (pause, seek, background, file boundary,
     /// stop). On a 404 the session expired — reopen via `/play` at the current
     /// position so playback continues syncing. Returns what sends it.
+    ///
+    /// Each place is in the offline queue before it is sent: a failed send, or one the app ends
+    /// waiting for, leaves it there. An item's places go out one at a time, the newest only
+    /// (`PlaceSends`, beads_mobilemusic-x28s). `isLast`: the item is left, so it goes at once.
     @discardableResult
-    internal func syncAudiobookProgress(force: Bool = false) -> Task<Void, Never>? {
+    internal func syncAudiobookProgress(force: Bool = false, isLast: Bool = false) -> Task<Void, Never>? {
         guard let session = audiobookSession else { return nil }
         settleAudiobookTarget()
         let global = audiobookCurrentGlobalTime
@@ -1006,29 +1010,23 @@ extension AudioPlayerService {
         }()
         DownloadManager.shared.updateDownloadedCurrentTime(itemID: downloadRecordID, accountID: api.auth.providerID, currentTime: global)
 
-        // Offline session → queue the progress for a batched flush on reconnect.
+        // Queued first, in the order read; offline that is all, for a batched flush on reconnect.
         // Routes through `progressKey` (E2 / 72i.1) so a podcast episode's
         // queued update carries `episodeId`; a book's is unchanged (nil).
-        if session.isOffline {
-            let update = session.progressKey.progressUpdate(
-                currentTime: global,
-                duration: duration,
-                isFinished: duration > 0 && global >= duration - 1.0
-            )
-            let enqueue = Task { [progressEnqueue] in
-                await progressEnqueue?.value
-                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
-            }
-            progressEnqueue = enqueue
-            _ = force
-            return enqueue
-        }
+        let key = session.progressKey
+        let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0)
+        let enqueue = enqueuePlace(update, via: api)
+        if session.isOffline { return enqueue }
 
-        let sent = Date()
-        let update = session.progressKey.progressUpdate(
-            currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0
-        )
-        return Task { @MainActor in
+        // Sent out of turn, an older place may land after it: sent again from the queue once that's done.
+        // Queued again first, as a flush may have sent it and taken it out meanwhile (Android's runFinalSync).
+        let again: @MainActor () async -> Void = {
+            await self.enqueuePlace(update, via: api).value
+            _ = await ABSProgressSyncQueue.shared.flush(via: api)
+        }
+        let item = "\(api.auth.providerID) \(key.libraryItemId) \(key.episodeId ?? "")"
+        return placeSends.run(item, wait: !isLast, again: again) { outOfTurn in
+            await enqueue.value
             do {
                 let status = try await api.syncSession(
                     sessionID: sessionID,
@@ -1036,9 +1034,12 @@ extension AudioPlayerService {
                     timeListened: listened,
                     duration: duration
                 )
-                // What was queued offline before is out of date, and would set the server back.
+                // This place, and what was queued before, is out of date once the server has it. Out
+                // of turn it stays, for `again`.
                 if (200...299).contains(status) {
-                    await ABSProgressSyncQueue.shared.removeOutdated(session.progressKey, before: sent, via: api)
+                    // +1.5 ms: the limit is whole millis, after this place's.
+                    let after = Date(timeIntervalSince1970: (Double(update.lastUpdate) + 1.5) / 1000)
+                    if !outOfTurn { await ABSProgressSyncQueue.shared.removeOutdated(key, before: after, via: api) }
                     return
                 }
                 if status == 404, self.audiobookSession?.sessionID == sessionID {
@@ -1046,17 +1047,25 @@ extension AudioPlayerService {
                     self.log.log("audiobook sync 404 — session expired, reopening", category: .player)
                     self.reopenAudiobookSession(session)
                 }
-                // Not taken (a 5xx, or an expired session): sent when the server takes places
-                // again, unless it has a newer one by then (beads_mobilemusic-mla2).
+                // Not taken (a 5xx, or an expired session): it stays queued, sent when the server
+                // takes places again, unless it has a newer one by then (beads_mobilemusic-mla2).
                 self.log.log("audiobook sync HTTP \(status) — place queued", category: .player)
-                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             } catch {
+                // Queued already: the last place of a book that is switched or stopped has no later
+                // sync to make up for it (beads_mobilemusic-mla2).
                 self.log.log("audiobook sync error: \(error.redactedForLog)", category: .player)
-                // Sent when the server can be reached again (beads_mobilemusic-mla2): the last
-                // place of a book that is switched or stopped has no later sync to make up for it.
-                await ABSProgressSyncQueue.shared.enqueue(update, via: api)
             }
         }
+    }
+
+    /// Queues `update` after the places queued before it. Delete All My Data waits for it.
+    private func enqueuePlace(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) -> Task<Void, Never> {
+        let enqueue = Task { [progressEnqueue] in
+            await progressEnqueue?.value
+            await ABSProgressSyncQueue.shared.enqueue(update, via: api)
+        }
+        progressEnqueue = enqueue
+        return enqueue
     }
 
     /// Where `key` is now, when it is the item playing: picked again, /play answers before its last
@@ -1114,10 +1123,11 @@ extension AudioPlayerService {
 
     /// Before the session is replaced or stopped: sends (or queues) its last place, then closes
     /// it on the server. Sent in that order, or the place would come to a closed session
-    /// (beads_mobilemusic-mla2). Neither is waited for.
+    /// (beads_mobilemusic-mla2). Neither is waited for. The place goes at once, also while an
+    /// older one is on its way (beads_mobilemusic-x28s).
     internal func endAudiobookSession() {
         guard let session = audiobookSession else { return }
-        let sync = syncAudiobookProgress(force: true)
+        let sync = syncAudiobookProgress(force: true, isLast: true)
         guard !session.isOffline else { return }
         let sessionID = session.sessionID
         let api = session.api
@@ -1162,5 +1172,53 @@ extension AudioPlayerService {
             self.updateNowPlayingInfoForAudiobook()
         }
         #endif
+    }
+}
+
+/// One place of an item at a time, in the order they were read, and only the newest
+/// (beads_mobilemusic-x28s, Android's `InOrder`): the server takes whatever place comes last, so
+/// an older one still on its way must not land after a newer one. A newer place takes the turn of
+/// an older one still waiting. ponytail: on the main actor, where places are read, so the order
+/// they come in is the order they were read.
+@MainActor final class PlaceSends {
+    private var newest: [String: Int] = [:]
+    /// The last send of each item in line, and how many are in line.
+    private var line: [String: (last: Task<Void, Never>, count: Int)] = [:]
+    private var reads = 0
+
+    /// `wait` false: at once, for the last place of an item that is left. It takes the turn when it
+    /// is free. Else an older one is on its way and may land after it: then `again` runs once that
+    /// is done too, unless a newer place was read. `send` is told whether it went out of turn.
+    /// Returns what sends it.
+    @discardableResult
+    func run(_ key: String, wait: Bool = true, again: @escaping @MainActor () async -> Void = {},
+             send: @escaping @MainActor (_ outOfTurn: Bool) async -> Void) -> Task<Void, Never> {
+        reads += 1
+        let order = reads
+        newest[key] = order
+        let before = line[key]?.last
+        let outOfTurn = !wait && before != nil ? Task { await send(true) } : nil
+        let mine = Task {
+            await before?.value
+            if let outOfTurn {
+                await outOfTurn.value
+                if self.newest[key] == order { await again() }
+            } else if !wait || self.newest[key] == order {
+                await send(false)
+            }
+            self.leaveLine(key)
+        }
+        line[key] = (mine, (line[key]?.count ?? 0) + 1)
+        return outOfTurn ?? mine
+    }
+
+    private func leaveLine(_ key: String) {
+        guard let (last, count) = line[key] else { return }
+        if count > 1 {
+            line[key] = (last, count - 1)
+        } else {
+            line[key] = nil
+            newest[key] = nil
+        }
     }
 }

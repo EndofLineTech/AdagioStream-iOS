@@ -80,6 +80,12 @@ large jumps that delay ASC processing.
 - Playing another audiobook or episode first saves where the last one stopped, or keeps
   it to send later (also when the server has an error, or no longer knows the session),
   before its session is closed. Choosing the book that is playing goes on from where it is.
+- An audiobook's or episode's place now reaches the server in order: on a slow network a
+  pause and a quick seek no longer leave the server, or the downloaded copy, at the older
+  place. A place that couldn't be sent is kept to send later, and stopping or switching
+  sends the last place at once.
+- A place saved by an older version no longer sets a server back once its account is
+  removed and added again.
 - A phone call or Siri now pauses an audiobook or podcast and saves its place. It goes on
   after the call only when iOS says it may, so the sleep timer and the end of a chapter
   wait too. When Siri starts a call, the book waits for the end of the call.

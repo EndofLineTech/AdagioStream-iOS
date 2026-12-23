@@ -315,6 +315,24 @@ final class AudiobookDownloadTests: XCTestCase {
         XCTAssertEqual(fetched?.currentTime, 456)
     }
 
+    // beads_mobilemusic-x28s: one write at a time, in the order the places were read: the newest wins.
+    @MainActor
+    func testUpdateDownloadedCurrentTimeTheNewestWins() async throws {
+        let store = try makeInMemoryNavidromeStore()
+        let manager = DownloadManager(store: store)
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(
+            id: "book-1", title: "Book", status: .completed, files: [], chapters: [], createdAt: 0, updatedAt: 0,
+            accountID: "account-a"))
+
+        var last: Task<Void, Never>?
+        for time in 1...300 {
+            last = manager.updateDownloadedCurrentTime(itemID: "book-1", accountID: "account-a", currentTime: Double(time))
+        }
+        await last?.value
+
+        XCTAssertEqual(try store.audiobookDownload(forBook: "book-1", accountID: "account-a")?.currentTime, 300)
+    }
+
     // No download record exists (the item was never downloaded) — the targeted
     // UPDATE must match zero rows: silent no-op, not a crash and not a
     // spuriously-created row (the guard now lives in the UPDATE's row-matching,

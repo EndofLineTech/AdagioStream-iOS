@@ -25,6 +25,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// It refuses every part of "/range" but the start, and to refresh a token.
     private let refusesSeeks = OSAllocatedUnfairLock(initialState: false)
+    /// It takes queued places (the batch update); else it answers 404.
+    private let takesBatches = OSAllocatedUnfairLock(initialState: false)
     /// Token checks, counted from 0. It keeps those in `held` waiting.
     private struct Checks { var count = 0, held = 0..<0 }
     private let checks = OSAllocatedUnfairLock(initialState: Checks())
@@ -43,7 +45,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks, takesBatches] connection in
             let path = connection.request.path
             if path.contains("/me/progress/") {
                 let number = checks.withLock { $0.count += 1; return $0.count - 1 }
@@ -62,6 +64,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 guard isAllowed else { return _ = connection.head("401 Unauthorized", ["Content-Length: 0"]) }
             }
             if path.hasSuffix("/sync") {
+                if path.contains("/held") { usleep(1_000_000) }  // a slow network
                 let status = path.contains("expired") ? "404 Not Found" : path.contains("failing") ? "503 Service Unavailable" : "200 OK"
                 return _ = connection.head(status, ["Content-Length: 0"])
             }
@@ -70,6 +73,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if path.contains("slow") { usleep(500_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if path.hasSuffix("/batch/update"), takesBatches.withLock({ $0 }) { return _ = connection.head("200 OK", ["Content-Length: 0"]) }
             if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
@@ -1870,6 +1874,80 @@ final class SleepTimerPlayerTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(queued, "the place waits in the queue"), paused, accuracy: 0.01)
         await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "lapsed"), before: Date(), via: account)
+    }
+
+    // MARK: beads_mobilemusic-x28s: an item's places go out one at a time, the newest only
+
+    private func syncs(of session: String) -> [Date] {
+        server.requests.filter { $0.path.hasSuffix("/session/\(session)/sync") }.map(\.date)
+    }
+
+    /// A pause sync on a slow network, then two quick seeks: the older place can't land last, the one
+    /// passed over isn't sent, and each is in the queue before it is sent (Android's utgc).
+    func testAnItemsPlacesGoOutOneAtATimeTheNewestOnly() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        let key = ABSEpisodeProgressKey(libraryItemId: "held")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: "held", item: "held")
+        try await waitForSound()
+        let before = syncs(of: "held").count
+        service.pause()
+        let paused = service.audiobookGlobalTime
+        try await wait(2, "for the pause's sync") { syncs(of: "held").count == before + 1 }
+        let queued = await queue.pendingPosition(forBook: "held", via: account)
+        XCTAssertEqual(try XCTUnwrap(queued, "queued before it is sent"), paused, accuracy: 0.01)
+        service.seekAudiobook(toGlobal: 5)
+        service.seekAudiobook(toGlobal: 7)
+        try await wait(4, "for the newest place") { syncs(of: "held").count >= before + 2 }
+        var left = await queue.pendingPosition(forBook: "held", via: account)
+        for _ in 0..<150 where left != nil {  // until the newest is sent and out of the queue
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left = await queue.pendingPosition(forBook: "held", via: account)
+        }
+        XCTAssertNil(left, "sent, so out of the queue")
+        let sent = syncs(of: "held").dropFirst(before)
+        XCTAssertEqual(sent.count, 2, "the place passed over isn't sent")
+        if sent.count == 2 { XCTAssertGreaterThan(sent.last!.timeIntervalSince(sent.first!), 0.9, "one at a time") }
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    /// Stopped while an older place is on its way: the last one goes at once, the session is closed
+    /// after it, and it is sent again once the older one is done (Android's kpl5), also when a
+    /// library flush sent it from the queue meanwhile (review of PR #62, F1).
+    func testTheLastPlaceGoesAtOnceAndAgainAfterAnOlderOne() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        let key = ABSEpisodeProgressKey(libraryItemId: "held-last")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        try openBook([], files: 3, at: 2, path: "/file", sessionID: "held-last", item: "held-last")
+        try await waitForSound()
+        let before = syncs(of: "held-last").count
+        service.pause()
+        try await wait(2, "for the pause's sync") { syncs(of: "held-last").count == before + 1 }
+        let batches = server.requests.filter { $0.path.hasSuffix("/batch/update") }.count
+        takesBatches.withLock { $0 = true }
+        defer { takesBatches.withLock { $0 = false } }
+        service.stopFromUser()
+        try await wait(0.5, "for the last place, at once") { syncs(of: "held-last").count == before + 2 }
+        MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
+        defer { MockURLProtocolHandler.reset() }
+        let flushed = await queue.flush(via: account)  // the library opens: the last place goes, out of the queue
+        XCTAssertTrue(flushed)
+        try await wait(4, "for the close") { server.requests.contains { $0.path.hasSuffix("/session/held-last/close") } }
+        try await wait(4, "for it again") { server.requests.filter { $0.path.hasSuffix("/batch/update") }.count > batches }
+        let sent = syncs(of: "held-last").dropFirst(before)
+        let close = server.requests.first { $0.path.hasSuffix("/session/held-last/close") }?.date ?? .distantPast
+        let again = server.requests.last { $0.path.hasSuffix("/batch/update") }?.date ?? .distantPast
+        XCTAssertGreaterThan(close, sent.last ?? .distantFuture, "closed after the last place")
+        XCTAssertGreaterThan(again.timeIntervalSince(sent.first ?? .distantFuture), 0.9, "again after the older one")
+        var left = await queue.pendingPosition(forBook: "held-last", via: account)
+        for _ in 0..<150 where left != nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            left = await queue.pendingPosition(forBook: "held-last", via: account)
+        }
+        XCTAssertNil(left, "the server took it again")
+        await queue.removeOutdated(key, before: Date(), via: account)
     }
 
     /// Picking the book that is playing again: /play answers with the server's place, which is
