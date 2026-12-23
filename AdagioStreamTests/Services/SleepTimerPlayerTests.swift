@@ -1342,6 +1342,10 @@ final class SleepTimerPlayerTests: XCTestCase {
             speaker.clear()
             service.seekAudiobook(toGlobal: target)
             if target < 420 {
+                // First the reopen: until then, up to a second of the old place
+                // still in the buffer passes for sound at the new one (/range-late).
+                try await wait(12, "for the reopen, \(path) \(target)") { opensWithNewToken >= 1 }
+                speaker.clear()  // the reopen starts at the target: count from there
                 try await wait(12, "for \(path) \(target)") { service.isPlaying && speaker.seconds > 0.5 }
                 try await waitForPlace(from: target + 0.5, accuracy: 1.5)
                 XCTAssertEqual(service.audiobookSession?.currentFile.index, 0)
@@ -1928,7 +1932,9 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testACallDuringTheSleepTimerKeepsItsTime() async throws {
         try await playBook([], at: 2)
-        countDown(3)
+        // Enough that a slow machine, playing on through a hang, doesn't use it
+        // all up before the call.
+        countDown(5)
         try await waitForSound()
         try await post(.began)
         service.sleepTimer.tick()
@@ -1936,9 +1942,13 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertGreaterThan(left, 0)
         try await assertSilent(for: 4)
         XCTAssertEqual(remaining, left, accuracy: 0.001, "the call is not slept through")
+        // Not waitForSound: with less than its 0.3 s left, the timer rightly
+        // fires first. The fire, and what was heard on the way to it, show that
+        // the book played on after the call.
+        speaker.clear()
         try await post(.ended, shouldResume: true)
-        try await waitForSound()
-        try await waitForFire()
+        try await waitForFire(left + 8)
+        XCTAssertGreaterThan(speaker.seconds, left / 2, "the book plays on after the call, to the end of its time")
     }
 
     /// The call lasts longer than what is left of the chapter.
