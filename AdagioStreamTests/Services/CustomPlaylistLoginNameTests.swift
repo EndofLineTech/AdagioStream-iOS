@@ -51,6 +51,26 @@ final class CustomPlaylistLoginNameTests: XCTestCase {
         XCTAssertEqual(output, want, "a second run changes nothing")
     }
 
+    /// A password counts alone only from 4 characters: "1" would rename "BBC 1". The full address and the
+    /// login forms count whatever their length.
+    func testAShortPasswordAloneRenamesNothing() {
+        let short = URL(string: "http://a:1@example.com/x")!
+        XCTAssertFalse(ShareURLValidation.nameHoldsLogin("BBC 1", url: short))
+        XCTAssertTrue(ShareURLValidation.nameHoldsLogin("Radio a:1", url: short))
+        XCTAssertTrue(ShareURLValidation.nameHoldsLogin("http://a:1@example.com/x", url: short))
+        XCTAssertTrue(ShareURLValidation.nameHoldsLogin("Radio secret", url: URL(string: "http://a:secret@example.com/x")!))
+    }
+
+    /// A password that is also in the host renames to that host once; the host then maps to itself.
+    func testAPasswordInsideTheHostRenamesOnce() {
+        let entry = entry("Example FM", "http://admin:example@example.com/1.ts")
+        let once = CustomPlaylistManager.withoutLoginNames([CustomPlaylist(name: "P", groups: [
+            CustomPlaylistGroup(name: "G", entries: [entry])])])
+        XCTAssertEqual(once[0].groups[0].entries[0].name, "example.com")
+        XCTAssertEqual(once[0].groups[0].entries[0].id, entry.id)
+        XCTAssertEqual(CustomPlaylistManager.withoutLoginNames(once), once)
+    }
+
     func testNoNameHoldsItsLoginAfterwards() {
         for entry in CustomPlaylistManager.withoutLoginNames(stored()).flatMap(\.groups).flatMap(\.entries) {
             XCTAssertFalse(ShareURLValidation.nameHoldsLogin(entry.name, url: entry.streamURL))

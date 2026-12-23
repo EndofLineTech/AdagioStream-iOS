@@ -146,7 +146,8 @@ public struct DataExportService {
             providers: providers,
             favorites: favorites ?? [],
             savedSongs: (savedSongs ?? []).map(exportable),
-            customPlaylists: (customPlaylists ?? []).map(exportable),
+            // Read before (or despite) the rename on load: an old name can still hold its login (j43s).
+            customPlaylists: CustomPlaylistManager.withoutLoginNames(customPlaylists ?? []).map(exportable),
             favoriteGroups: favoriteGroups ?? [],
             // Without ProviderManager's own entries, which are not group names.
             enabledGroups: enabledGroups.map { $0.filter { !$0.hasPrefix("\u{0}") } },

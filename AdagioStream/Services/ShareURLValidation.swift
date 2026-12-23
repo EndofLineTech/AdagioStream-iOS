@@ -24,13 +24,14 @@ enum ShareURLValidation {
     }
 
     /// The narrow check for a saved name (j43s): true when it holds, ignoring case, the entry's whole address,
-    /// its password (raw or decoded) or its `user:password` / `user@host` login. A user name alone, an `@`, the
+    /// its password (raw or decoded, from 4 characters) or its `user:password` / `user@host` login. A user name alone, an `@`, the
     /// path and the query don't count: renaming is permanent, so a name the user chose must survive.
     static func nameHoldsLogin(_ name: String, url: URL) -> Bool {
         var pieces = [url.absoluteString]
         for encoded in [false, true] {
             let user = url.user(percentEncoded: encoded) ?? "", password = url.password(percentEncoded: encoded) ?? ""
-            pieces.append(password)
+            // ponytail: a short password ("1") alone would rename "BBC 1"; under 4 characters only the forms below count.
+            if password.count >= 4 { pieces.append(password) }
             if !user.isEmpty, !password.isEmpty { pieces.append("\(user):\(password)") }
             if !user.isEmpty, let host = url.host(percentEncoded: encoded), !host.isEmpty { pieces.append("\(user)@\(host)") }
         }
