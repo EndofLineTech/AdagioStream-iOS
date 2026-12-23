@@ -148,6 +148,12 @@ extension NavidromeLibraryViewModel {
     /// checked against the screen (see `removalPosition`). If the position
     /// can't be trusted, nothing is sent. The playlist is reloaded afterwards
     /// in every case.
+    ///
+    /// beads_mobilemusic-jz3d: Navidrome before 0.65 leaves missing files and
+    /// songs from libraries the user can't see out of `getPlaylist` but counts
+    /// them in `songIndexToRemove`, so a position could hit a hidden song
+    /// (0.55-0.60 drop every hidden song instead). On those servers nothing
+    /// is sent while the playlist holds hidden songs (see `hasHiddenSongs`).
     public func removeTracksFromPlaylist(playlistId: String, index: Int, songId: String) async {
         // Two removes at once would both read the list before either lands.
         guard !isRemovingPlaylistTracks else { return }
@@ -155,13 +161,19 @@ extension NavidromeLibraryViewModel {
         defer { isRemovingPlaylistTracks = false }
         let onScreen = playlistTracks.map(\.id)
         do {
-            let onServer = try await api.getPlaylist(id: playlistId).tracks.map(\.id)
-            if let position = Self.removalPosition(of: songId, tapped: index,
-                                                   onScreen: onScreen, onServer: onServer) {
+            let (fetched, tracks) = try await api.getPlaylist(id: playlistId)
+            let onServer = tracks.map(\.id)
+            let refusal: String?
+            if try await hasHiddenSongs(fetched, shown: onServer.count) {
+                refusal = Self.playlistHiddenSongsMessage
+            } else if let position = Self.removalPosition(of: songId, tapped: index,
+                                                          onScreen: onScreen, onServer: onServer) {
                 try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: [position])
+                refusal = nil
             } else {
-                playlistEditError = "The playlist changed. It has been reloaded."
+                refusal = "The playlist changed. It has been reloaded."
             }
+            if let refusal { playlistEditError = refusal }
         } catch let apiErr as NavidromeAPI.APIError {
             playlistEditError = apiErr.errorDescription ?? "Failed to remove track."
         } catch {
@@ -184,6 +196,28 @@ extension NavidromeLibraryViewModel {
         let onServerAt = onServer.indices.filter { onServer[$0] == songId }
         guard onScreen.filter({ $0 == songId }).count == 1, onServerAt.count == 1 else { return nil }
         return onServerAt[0]
+    }
+
+    static let playlistHiddenSongsMessage =
+        "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first."
+
+    /// True if `fetched` comes from Navidrome before 0.65 and `getPlaylist`
+    /// hid some of its songs. Its own songCount can't tell (it is the number
+    /// shown); `getPlaylists` reads the stored count, which counts every entry.
+    /// A playlist missing from `getPlaylists` counts as hiding songs.
+    private func hasHiddenSongs(_ fetched: Playlist, shown: Int) async throws -> Bool {
+        guard let version = fetched.navidromeVersion, Self.navidromeHidesSongsFromIndex(version) else { return false }
+        let stored = try await api.getPlaylists().first { $0.id == fetched.id }?.songCount
+        return stored != shown
+    }
+
+    /// True for Navidrome before 0.65.0, whose `songIndexToRemove` counts songs
+    /// `getPlaylist` hides (fixed by navidrome PR #6468). A version it can't
+    /// read ("dev", "") counts as old: the extra check only costs one request.
+    nonisolated static func navidromeHidesSongsFromIndex(_ serverVersion: String) -> Bool {
+        let parts = serverVersion.prefix { $0.isASCII && ($0.isNumber || $0 == ".") }.split(separator: ".")
+        guard parts.count >= 2, let major = Int(parts[0]), let minor = Int(parts[1]) else { return true }
+        return major == 0 && minor < 65
     }
 
     /// Adds a track to an existing playlist, then refreshes the playlist detail
