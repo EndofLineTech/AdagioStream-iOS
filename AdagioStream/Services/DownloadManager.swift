@@ -839,26 +839,35 @@ public final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
-    /// An account was edited (beads_mobilemusic-fj7w): to another user, its places saved before
-    /// build 319, with no user, stay its user's before. '' when that user is unknown: then nobody's.
-    /// Places and files are kept; an address edit by the same user changes nothing.
-    @discardableResult
-    func accountEdited(from old: ABSPlaceOwner, to new: ABSPlaceOwner) -> Task<Void, Never> {
-        guard old.users.first != new.users.first else { return Task {} }
-        let user = AudiobookDownloadRecord.placeUser(for: old.users) ?? ""
-        return inTurn { store in
-            try? await store.giveUserlessAudiobookDownloadPlaces(accountID: old.account, to: user)
-        }
+    /// An account is about to be saved as signed in as `users` (beads_mobilemusic-fj7w, -zytt; Android's
+    /// `keepDownloadPlaces`): when that is another user, its places saved before build 319, with no
+    /// user, stay `old`'s user's. Called before the edit is saved, so an edit cut short leaves them
+    /// correctly kept; throws when they could not be kept, and then the edit must save nothing.
+    /// Only that account's rows with no user change, and again changes nothing. Places and files are
+    /// kept; an address edit by the same user changes nothing.
+    func keepPlaces(of old: ABSPlaceOwner, editedTo users: [String]) async throws {
+        guard old.users.first != users.first else { return }
+        let user = AudiobookDownloadRecord.placeUser(for: old.users)
+        let failure = await inTurn { store -> Error? in
+            do {
+                try await store.giveUserlessAudiobookDownloadPlaces(accountID: old.account, to: user)
+                return nil
+            } catch {
+                return error
+            }
+        }.value
+        if let failure { throw failure }
     }
 
     /// One write at a time, in the order the places were read: the newest wins (beads_mobilemusic-x28s).
     // ponytail: one line for every item; writes are tiny.
-    private func inTurn(_ write: @escaping @MainActor (NavidromeStore) async -> Void) -> Task<Void, Never> {
-        let next = Task { [currentTimeWrite, store] in
-            await currentTimeWrite?.value
-            await write(store)
+    private func inTurn<T>(_ write: @escaping @MainActor (NavidromeStore) async -> T) -> Task<T, Never> {
+        let last = currentTimeWrite
+        let next = Task { [store] in
+            await last?.value
+            return await write(store)
         }
-        currentTimeWrite = next
+        currentTimeWrite = Task { _ = await next.value }
         return next
     }
 
