@@ -70,13 +70,19 @@ class CarPlayTemplateManager: NSObject {
     private var isPresentingMusicSetupHintAlert = false
     // beads_mobilemusic-cpr: CarPlay-reconnect resume. Mirrors the
     // startupStreamID/hasAttemptedStartupStream shape above exactly — same
-    // settings-load Task, same one-shot-on-first-non-empty-snapshot gate,
+    // settings-load Task, same one-shot gate (bounded, 6f2p),
     // same silent-no-op-if-never-found behavior. See
     // `attemptCarPlayReconnectResume()` for why this reuses that shape
     // instead of inventing a new bounded-wait mechanism.
     private(set) var carPlayReconnectResume: CarPlayReconnectResume = .off
     private var carPlayReconnectSpecificChannel: CarPlayResumeChannel?
     private var hasAttemptedCarPlayReconnectResume = false
+    /// When the car connected: the resume starts within `carPlayResumeLimit` of it or not at all.
+    /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p).
+    private let carPlayConnectedAt = ContinuousClock.now
+    private var isInCarPlayResumeTime: Bool {
+        Self.isInCarPlayResumeTime(waited: carPlayConnectedAt.duration(to: .now))
+    }
     private var providerRecoveryAttempts = 0
     private let maxProviderRecoveryAttempts = 2
     /// Separate counter for the "providers list still empty" reschedule path
@@ -205,6 +211,8 @@ class CarPlayTemplateManager: NSObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateRootSections()
+                // A book, episode or track needs only the accounts (beads_mobilemusic-6f2p).
+                self?.attemptCarPlayReconnectResume()
             }
 
         // 8rg.2: observe shuffle + repeat so the CarPlay now-playing buttons
@@ -513,16 +521,32 @@ class CarPlayTemplateManager: NSObject {
     /// `$channels` publish, so this self-heals into the real value on the
     /// next publish instead of latching a false negative.
     ///
-    /// Loading race: like `attemptStartupStream()`, this only proceeds once
-    /// `providerManager.visibleChannels` is non-empty — if the target
-    /// channel isn't in that first non-empty snapshot (or the account never
-    /// loads), it silently never resumes. No error, no retry loop —
-    /// satisfies acceptance criterion 4 by construction.
+    /// Loading race (beads_mobilemusic-6f2p, as Android wkco): a channel
+    /// target, or a set startup station (it goes first), waits for
+    /// `providerManager.visibleChannels` to be non-empty; a book, episode or
+    /// track waits only for the accounts. Either way it decides within
+    /// `carPlayResumeLimit` of the connection or never: if the target isn't
+    /// in that first snapshot, or nothing loads in time, it silently never
+    /// resumes. No error, no retry loop — acceptance criterion 4.
     private func attemptCarPlayReconnectResume() {
         guard carPlayReconnectResume != .off else { return }
         guard !hasAttemptedCarPlayReconnectResume else { return }
-        guard !providerManager.visibleChannels.isEmpty else { return }
+        let readiness = Self.carPlayResumeReadiness(
+            needsChannels: Self.carPlayResumeNeedsChannels(
+                preference: carPlayReconnectResume,
+                lastPlayed: LastPlayedItem.load(),
+                hasStartupStation: startupStreamID != nil
+            ),
+            accountsLoaded: providerManager.didHydrateProviders && providerManager.accountsProblem == nil,
+            channelsLoaded: !providerManager.visibleChannels.isEmpty,
+            waited: carPlayConnectedAt.duration(to: .now)
+        )
+        guard readiness != .wait else { return }
         hasAttemptedCarPlayReconnectResume = true
+        guard readiness == .ready else {
+            log.log("CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): gave up — nothing loaded in time", category: .carplay)
+            return
+        }
 
         let target = resolveCarPlayResumeTarget()
         // Block 1 (cpr kickback): a nil currentChannel does NOT mean nothing
@@ -545,8 +569,7 @@ class CarPlayTemplateManager: NSObject {
             preference: carPlayReconnectResume,
             targetExists: target != nil,
             somethingAlreadyPlaying: audioPlayer.hasActivePlayback,
-            interruptionInFlight: AudioOutput.shared.isInterrupted,
-            alreadyAttemptedThisConnection: false // this call site IS the one shot; see guard above
+            interruptionInFlight: AudioOutput.shared.isInterrupted
         )
 
         guard outcome == .play, let target else {
@@ -665,7 +688,7 @@ class CarPlayTemplateManager: NSObject {
                     book = nil
                 }
                 guard let book else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
+                guard !self.audioPlayer.hasActivePlayback, self.isInCarPlayResumeTime else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing audiobook \"\(book.title)\"", category: .carplay)
                 // playAudiobook owns resume-position math (server currentTime /
                 // offline pending / book record) — not reimplemented here.
@@ -692,7 +715,7 @@ class CarPlayTemplateManager: NSObject {
                     resolved = DownloadManager.shared.downloadedEpisode(showID: showId, episodeID: episodeId, accountID: api.auth.providerID)?.reconstructedEpisode()
                 }
                 guard let (episode, context) = resolved else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
+                guard !self.audioPlayer.hasActivePlayback, self.isInCarPlayResumeTime else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing podcast episode \"\(episode.title ?? episode.id)\"", category: .carplay)
                 self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: episode.userMediaProgress?.currentTime)
             }
@@ -703,7 +726,7 @@ class CarPlayTemplateManager: NSObject {
                 guard let self,
                       let (_, tracks) = try? await api.getAlbum(id: albumId),
                       let track = tracks.first(where: { $0.id == id }) else { return }
-                guard !self.audioPlayer.hasActivePlayback else { return }
+                guard !self.audioPlayer.hasActivePlayback, self.isInCarPlayResumeTime else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing track \"\(track.title)\"", category: .carplay)
                 // Single-track play, not full queue restoration — no clean
                 // way to recover "the rest of the queue" from a persisted id
@@ -724,24 +747,50 @@ class CarPlayTemplateManager: NSObject {
     /// Pure decision for the CarPlay-reconnect resume feature
     /// (beads_mobilemusic-cpr). Takes every input that varies — preference,
     /// whether a target resolved, whether something is already playing,
-    /// whether an interruption is in flight, and the one-shot guard — and
-    /// returns whether to play. No CarPlay/AVFoundation/ProviderManager
-    /// types involved, so the full truth table (off/lastPlayed/specific ×
-    /// exists/missing × already-playing × interrupted × one-shot) is
-    /// testable without a live CarPlay connection.
+    /// whether an interruption is in flight — and returns whether to play.
+    /// The one attempt per connection is `hasAttemptedCarPlayReconnectResume`,
+    /// latched before this runs, so it is no input (beads_mobilemusic-6f2p).
+    /// No CarPlay/AVFoundation/ProviderManager types involved, so the full
+    /// truth table is testable without a live CarPlay connection.
     nonisolated static func carPlayResumeDecision(
         preference: CarPlayReconnectResume,
         targetExists: Bool,
         somethingAlreadyPlaying: Bool,
-        interruptionInFlight: Bool,
-        alreadyAttemptedThisConnection: Bool
+        interruptionInFlight: Bool
     ) -> CarPlayResumeOutcome {
         guard preference != .off else { return .skip }
-        guard !alreadyAttemptedThisConnection else { return .skip }
         guard !somethingAlreadyPlaying else { return .skip }
         guard !interruptionInFlight else { return .skip }
         guard targetExists else { return .skip }
         return .play
+    }
+
+    /// The CarPlay resume starts within this of the connection or not at all (as Android wkco).
+    nonisolated static let carPlayResumeLimit: Duration = .seconds(20)
+
+    nonisolated static func isInCarPlayResumeTime(waited: Duration) -> Bool { waited < carPlayResumeLimit }
+
+    enum CarPlayResumeReadiness: Equatable { case wait, ready, tooLate }
+
+    /// Whether the resume can decide yet: what it needs has loaded, in time.
+    nonisolated static func carPlayResumeReadiness(
+        needsChannels: Bool, accountsLoaded: Bool, channelsLoaded: Bool, waited: Duration
+    ) -> CarPlayResumeReadiness {
+        guard isInCarPlayResumeTime(waited: waited) else { return .tooLate }
+        guard accountsLoaded, channelsLoaded || !needsChannels else { return .wait }
+        return .ready
+    }
+
+    /// A channel target needs the channel list; so does a startup station, which goes first.
+    /// A book, episode or track needs only its account.
+    nonisolated static func carPlayResumeNeedsChannels(
+        preference: CarPlayReconnectResume, lastPlayed: LastPlayedItem?, hasStartupStation: Bool
+    ) -> Bool {
+        if hasStartupStation || preference != .lastPlayed { return true }
+        switch lastPlayed {
+        case .audiobook, .libraryTrack, .podcastEpisode: return false
+        case .channel, nil: return true
+        }
     }
 
     private func updateNowPlayingButtons() {
