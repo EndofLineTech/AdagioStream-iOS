@@ -34,9 +34,16 @@ final class AudiobookSyncTests: XCTestCase {
     func testResumeStartsOverWithinTenSecondsOfTheEnd() {
         XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 3591, bookCurrentTime: 0, total: 3600), 0)
         XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 3589, bookCurrentTime: 0, total: 3600), 3589)
-        // A place the listener chose is kept, unless it is the very end.
-        XCTAssertEqual(AudioPlayerService.resumePosition(override: 3595, sessionCurrentTime: nil, bookCurrentTime: 0, total: 3600), 3595)
+        // A chosen 3595 is kept, a saved 3595 starts over; a chosen one only at the very end.
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: 3595, sessionCurrentTime: 3595, bookCurrentTime: 3595, total: 3600), 3595)
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 3595, bookCurrentTime: 3595, total: 3600), 0)
         XCTAssertEqual(AudioPlayerService.resumePosition(override: 3599.5, sessionCurrentTime: nil, bookCurrentTime: 0, total: 3600), 0)
+    }
+
+    /// An unknown (0) length keeps every place (beads_mobilemusic-oe4u).
+    func testResumeKeepsThePlaceWhenTheLengthIsUnknown() {
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 500, bookCurrentTime: 0, total: 0), 500)
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: 900, sessionCurrentTime: 500, bookCurrentTime: 0, total: 0), 900)
     }
 
     // MARK: - timeListened delta

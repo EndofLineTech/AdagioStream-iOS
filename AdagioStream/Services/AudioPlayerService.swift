@@ -432,6 +432,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var sessionAvailableOverride: Bool?
     /// Test seam: the delay of the output itself, long over AirPlay.
     internal var outputLatencyOverride: TimeInterval?
+    /// Test seam: what `isOnSpeaker` answers.
+    internal var onSpeakerOverride: Bool?
+    /// Whether the phone's own speaker is an output now.
+    internal var isOnSpeaker: Bool {
+        onSpeakerOverride ?? AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+    }
     /// Whether another app, or a call, owns the audio session.
     internal var isOtherAudioPlaying: Bool {
         otherAudioPlayingOverride ?? AVAudioSession.sharedInstance().isOtherAudioPlaying

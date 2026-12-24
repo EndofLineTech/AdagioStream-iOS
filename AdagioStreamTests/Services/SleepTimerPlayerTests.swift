@@ -942,6 +942,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// The headphones go while the next episode is looked up or opened: it doesn't start on the speaker,
     /// and nothing that plays goes on there either (beads_mobilemusic-oe4u).
     func testUnpluggingPausesWhatWouldStart() async throws {
+        service.onSpeakerOverride = true
+        defer { service.onSpeakerOverride = nil }
         func unplug() {
             NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
                 AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
@@ -963,6 +965,19 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await playTracks()
         unplug()
         try await assertSilent(for: 1.5, "music")
+    }
+
+    /// A Bluetooth handoff, or a call's profile swap, doesn't end on the speaker: it plays on (beads_mobilemusic-oe4u).
+    func testAHandoffToAnotherDeviceDoesNotPause() async throws {
+        service.onSpeakerOverride = false
+        defer { service.onSpeakerOverride = nil }
+        try await playTracks()
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        speaker.clear()
+        try await wait(3, "for more sound") { speaker.seconds > 0.3 }
+        XCTAssertTrue(service.isActiveSession)
     }
 
     /// "b" at 11.5 of 14 s, with one episode after it.
@@ -2156,7 +2171,9 @@ final class SleepTimerPlayerTests: XCTestCase {
             }
             try play(at: 12)
             try await waitForSound()
-            try await wait(12, "for the end") { service.audiobookSession == nil }
+            // An episode's start is the server's saved place: 2 s from the end, it starts over (beads_mobilemusic-oe4u).
+            if id != "replay" { XCTAssertLessThan(service.audiobookGlobalTime, 3) }
+            try await wait(id == "replay" ? 12 : 18, "for the end") { service.audiobookSession == nil }
             try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id, accountID: "pid"))??.currentTime ?? 0 > 13 }
             try play(at: nil)
             try await waitForSound()
