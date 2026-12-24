@@ -1393,7 +1393,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             stateTimer?.invalidate()
             stateTimer = nil
             endBufferingBackgroundTask()
+            let wasRejoiningLive = rejoiningLive
             discardTimeShift()
+            // The network may come back: then it is Back to live, as on Android (beads_mobilemusic-oe4u).
+            rejoiningLive = wasRejoiningLive
             timed("giveup: mediaPlayer.stop()") { mediaPlayer.stop() }
             timed("giveup: mediaPlayer.media=nil") { mediaPlayer.media = nil }
             isPlaying = false

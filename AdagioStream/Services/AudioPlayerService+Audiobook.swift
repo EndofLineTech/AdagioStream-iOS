@@ -168,10 +168,13 @@ extension AudioPlayerService {
     /// Resume-position precedence (yu8.3): an explicit override wins, then the
     /// server's `/play` currentTime (seeded from user progress), then the last
     /// cached book record. `nil` server value falls through. A finished item
-    /// (of `total` seconds) starts over: its very end can't be opened.
+    /// (of `total` seconds) starts over, as on Android: a saved place within
+    /// `itemEndTolerance` of the end, a chosen one only at its very end, which
+    /// can't be opened.
     static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double, total: Double = .infinity) -> Double {
-        let position = override ?? sessionCurrentTime ?? bookCurrentTime
-        return position >= total - SleepTimer.endTolerance ? 0 : position
+        if let override { return override >= total - SleepTimer.endTolerance ? 0 : override }
+        let position = sessionCurrentTime ?? bookCurrentTime
+        return position >= total - itemEndTolerance ? 0 : position
     }
 
     /// `timeListened` for a sync: seconds advanced since the last sync, clamped

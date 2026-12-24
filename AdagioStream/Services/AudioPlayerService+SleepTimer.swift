@@ -98,14 +98,16 @@ extension AudioPlayerService {
                              playerLength: known(Double(mediaPlayer.media?.length.intValue ?? 0) / 1000), isSecondEnd: isSecondEnd(at: place))
     }
 
+    /// This close to its length an on-demand item has ended, as on Android.
+    nonisolated static let itemEndTolerance: TimeInterval = 10
+
     /// Whether a stream that stopped at `place` is over, or was cut off. Wrongly
     /// over loses the listener's place; wrongly cut off only asks for Play.
     nonisolated static func hasEnded(at place: Double, serverLength: Double?, playerLength: Double?, isSecondEnd: Bool) -> Bool {
-        let isPlayersEnd = playerLength.map { $0 - place < 10 }
-        guard let serverLength else { return isPlayersEnd ?? true }
-        if serverLength - place < 10 { return true }
-        // The server's length may be a little wrong.
-        return place >= serverLength * 0.95 && (isPlayersEnd ?? isSecondEnd)
+        guard let serverLength else { return playerLength.map { $0 - place <= itemEndTolerance } ?? true }
+        if serverLength - place <= itemEndTolerance { return true }
+        // The server's length may be a little wrong. Far past the player's own isn't its end either.
+        return place >= serverLength * 0.95 && (playerLength.map { abs($0 - place) <= itemEndTolerance } ?? isSecondEnd)
     }
 
     /// Seconds into the loaded file.

@@ -949,6 +949,24 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertFalse(service.rejoiningLive)
     }
 
+    /// A rejoin that gave up for lack of data still says Back to live when the network returns,
+    /// as on Android (beads_mobilemusic-oe4u).
+    func testBackToLiveIsSaidAfterARejoinGaveUpForLackOfData() async throws {
+        try await playLive()
+        service.rejoiningLive = true
+        service.hasReceivedData = false
+        service.isReducedBufferRetry = true
+        service.streamStartTime = Date().addingTimeInterval(-60)
+        service.retryAfterBufferingTimeout()
+        XCTAssertNotNil(service.error)
+        XCTAssertTrue(service.rejoiningLive)
+        service.lastTeardownTime = .distantPast
+        service.lastPathReconnectTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(8, "for Back to live") { service.toast == "Back to live" }
+        XCTAssertFalse(service.rejoiningLive)
+    }
+
     /// Finding 1, end to end: a 7 s gap behind live doesn't end playback.
     func testGapInArrivalWhileBehindIsCovered() async throws {
         let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "live-radio-fixture", withExtension: "mp3")))

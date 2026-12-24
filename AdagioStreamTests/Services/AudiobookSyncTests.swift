@@ -30,6 +30,15 @@ final class AudiobookSyncTests: XCTestCase {
         XCTAssertEqual(r, 0, accuracy: 0.001)
     }
 
+    /// Within 10 s of its end an item is finished and starts over, as on Android (beads_mobilemusic-oe4u).
+    func testResumeStartsOverWithinTenSecondsOfTheEnd() {
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 3591, bookCurrentTime: 0, total: 3600), 0)
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: 3589, bookCurrentTime: 0, total: 3600), 3589)
+        // A place the listener chose is kept, unless it is the very end.
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: 3595, sessionCurrentTime: nil, bookCurrentTime: 0, total: 3600), 3595)
+        XCTAssertEqual(AudioPlayerService.resumePosition(override: 3599.5, sessionCurrentTime: nil, bookCurrentTime: 0, total: 3600), 0)
+    }
+
     // MARK: - timeListened delta
 
     func testTimeListenedIsForwardDelta() {

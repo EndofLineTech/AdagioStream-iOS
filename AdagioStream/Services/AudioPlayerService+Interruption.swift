@@ -220,7 +220,11 @@ extension AudioPlayerService {
         // buffering timeouts that expired while the process was suspended.
         Task { @MainActor in
             // The car or the headphones are gone: nothing goes on by itself on the speaker.
-            if reason == .oldDeviceUnavailable { self.movingOnSince = nil }
+            // What plays or is being opened pauses, as on Android (beads_mobilemusic-oe4u).
+            if reason == .oldDeviceUnavailable {
+                self.movingOnSince = nil
+                if self.isActiveSession || self.isBuffering || self.audiobookSession?.isLoading == true { self.pause() }
+            }
             self.syncState()
         }
     }
