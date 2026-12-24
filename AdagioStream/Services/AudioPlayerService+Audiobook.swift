@@ -776,17 +776,24 @@ extension AudioPlayerService {
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api
             let owner = api.auth.providerID  // read now: the next item may be on another account (oi1h)
+            let playedBy = session.user
             let behavior = settingsViewModel?.settings.podcastEpisodeEndBehavior ?? .nextUnplayed
             let generation = playbackGeneration
             Task { @MainActor in
                 let next = await self.nextPodcastEpisode(after: episodeId, context: context, behavior: behavior, api: api)
+                let settingOn = self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
+                // Read before the guard, so no wait comes between it and auto-play: a choice the
+                // listener makes meanwhile wins. Only with the setting on: no Keychain read otherwise.
+                let accountUser = settingOn ? await ProviderManager.shared.bookUser(ofAccount: owner) : nil
                 guard self.playbackGeneration == generation else { return }
                 // Auto-delete (E4 / 6b5.4): episode-only, checked here where "this
                 // episode just finished" is unambiguous — never touches books.
                 // Not before the guard: paused, the episode stays loaded.
                 if AudioPlayerService.shouldAutoDeleteEpisode(
                     finished: true,
-                    settingOn: self.settingsViewModel?.settings.autoDeleteEpisodeAfterPlayed ?? false
+                    settingOn: settingOn,
+                    playedBy: playedBy,
+                    accountUser: accountUser
                 ) {
                     DownloadManager.shared.deletePlayedEpisode(showID: context.libraryItemId, episodeID: episodeId, accountID: owner)
                 }
@@ -862,9 +869,11 @@ extension AudioPlayerService {
     /// just end" signal (always `true` at the one call site, `audiobookFileEnded`'s
     /// podcast branch); kept as an explicit parameter so the truth table is
     /// exhaustively testable: setting off → always keep; setting on → delete
-    /// only when finished.
-    nonisolated static func shouldAutoDeleteEpisode(finished: Bool, settingOn: Bool) -> Bool {
-        finished && settingOn
+    /// only when finished. And only when `playedBy`, the session's user, is still
+    /// `accountUser`, the account's user now: after an edit to another user the
+    /// copy is theirs, and they did not play it (beads_mobilemusic-zytt, Android's `deletePlayed`).
+    nonisolated static func shouldAutoDeleteEpisode(finished: Bool, settingOn: Bool, playedBy: String?, accountUser: String?) -> Bool {
+        finished && settingOn && playedBy == accountUser
     }
 
     // MARK: - Initial per-file seek (f0d — state-observed)

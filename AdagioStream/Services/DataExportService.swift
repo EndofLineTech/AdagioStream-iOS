@@ -62,8 +62,17 @@ public struct DataExportService {
     private static func exportable(_ song: SavedSong) -> SavedSong {
         SavedSong(
             id: song.id, trackID: song.trackID, title: song.title, artists: song.artists,
-            artworkURLString: song.artworkURLString.map(exportableAddress), channelName: song.channelName,
+            artworkURLString: song.artworkURLString.map(exportableAddress), channelName: exportableChannelName(song.channelName),
             channelLogoURLString: song.channelLogoURLString.map(exportableAddress), savedAt: song.savedAt)
+    }
+
+    /// A loved song keeps the name its channel had, and before lv2d a shared stream was named with its address,
+    /// login included (879a). The song has no stream address to check against, so any address shape (`://`, `@`)
+    /// gets the name a share gets now.
+    /// ponytail: a login typed into a name with no address shape can't be told apart here; needs the stream URL on SavedSong.
+    static func exportableChannelName(_ name: String) -> String {
+        guard !name.isEmpty, ShareURLValidation.usableName(name, url: nil) == nil else { return name }
+        return URL(string: name).map { ProviderFormValidation.sharedEntryName(typed: nil, url: $0) } ?? "Shared Stream"
     }
 
     /// An export without the user's data would look complete, so there is none.
