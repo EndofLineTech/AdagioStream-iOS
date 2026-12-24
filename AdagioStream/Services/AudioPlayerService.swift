@@ -1192,6 +1192,19 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         play(channel: channel)
     }
 
+    /// beads_mobilemusic-n1y3 (parity-t68.64): whether the play/pause control
+    /// pauses. Its icon, its VoiceOver label and togglePlayPause() all come
+    /// from here, so a station that is still connecting shows Pause, as a tap
+    /// cancels the start. Android: PlaybackContract.buttonPauses (sb7a).
+    nonisolated static func buttonPauses(isPlaying: Bool, isBuffering: Bool, isActiveSession: Bool, isLoadingBook: Bool) -> Bool {
+        isPlaying || isBuffering || isActiveSession || isLoadingBook
+    }
+
+    public var buttonPauses: Bool {
+        Self.buttonPauses(isPlaying: isPlaying, isBuffering: isBuffering, isActiveSession: isActiveSession,
+                          isLoadingBook: audiobookSession?.isLoading == true)
+    }
+
     public func togglePlayPause() {
         let now = Date()
         guard now.timeIntervalSince(lastToggleTime) > 0.5 else {
@@ -1201,7 +1214,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         lastToggleTime = now
         log.log("togglePlayPause() isActive=\(isActiveSession)", category: .player)
 
-        if isActiveSession || audiobookSession?.isLoading == true {
+        if buttonPauses {
             pause()
         } else {
             resume()
