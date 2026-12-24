@@ -6,6 +6,8 @@ struct CustomPlaylistDetailView: View {
     @EnvironmentObject var audioPlayer: AudioPlayerService
     @State private var showingAddGroup = false
     @State private var newGroupName = ""
+    /// Why the last New Group save failed; its alert shows again with the name (nnbj).
+    @State private var addGroupFailure: String?
     @State private var showingAddEntry = false
     @State private var groupToDelete: CustomPlaylistGroup?
 
@@ -76,6 +78,7 @@ struct CustomPlaylistDetailView: View {
                     .accessibilityLabel("Add entry")
                     Button {
                         newGroupName = ""
+                        addGroupFailure = nil
                         showingAddGroup = true
                     } label: {
                         Image(systemName: "folder.badge.plus")
@@ -88,15 +91,20 @@ struct CustomPlaylistDetailView: View {
         .sheet(isPresented: $showingAddEntry) {
             AddManualEntryView(playlistID: playlistID)
         }
+        // An alert closes when tapped: a failed save opens it again with the name and why (nnbj, Android p624).
         .alert("New Group", isPresented: $showingAddGroup) {
             TextField("Group name", text: $newGroupName)
             Button("Cancel", role: .cancel) { }
             Button("Add") {
                 let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty {
-                    _ = playlistManager.addGroup(named: name, to: playlistID)
+                guard !name.isEmpty else { return }
+                Task {
+                    addGroupFailure = await playlistManager.saveNewGroup(CustomPlaylistGroup(name: name), in: playlistID)
+                    if addGroupFailure != nil { showingAddGroup = true }
                 }
             }
+        } message: {
+            if let addGroupFailure { Text(addGroupFailure) }
         }
         // uxc.6: group deletion (context menu + swipe) had no confirmation —
         // mirrors CustomPlaylistListView's playlist-delete confirmationDialog.
@@ -145,12 +153,14 @@ private struct GroupHeader: View {
     @EnvironmentObject var playlistManager: CustomPlaylistManager
     @State private var showingRename = false
     @State private var renameText = ""
+    @State private var renameFailure: String?
 
     var body: some View {
         Text(group.name)
             .contextMenu {
                 Button {
                     renameText = group.name
+                    renameFailure = nil
                     showingRename = true
                 } label: {
                     Label("Rename", systemImage: "pencil")
@@ -166,10 +176,14 @@ private struct GroupHeader: View {
                 Button("Cancel", role: .cancel) { }
                 Button("Rename") {
                     let name = renameText.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        playlistManager.renameGroup(group.id, to: name, in: playlistID)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        renameFailure = await playlistManager.saveGroupRename(group.id, to: name, in: playlistID)
+                        if renameFailure != nil { showingRename = true }
                     }
                 }
+            } message: {
+                if let renameFailure { Text(renameFailure) }
             }
     }
 }

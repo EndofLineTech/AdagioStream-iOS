@@ -11,6 +11,10 @@ struct AddManualEntryView: View {
     @State private var selectedGroupID: UUID?
     @State private var showingNewGroup = false
     @State private var newGroupName = ""
+    /// Why the last save failed, shown here so what was typed is kept to try again (nnbj, Android p624).
+    @State private var newGroupFailure: String?
+    @State private var addFailure: String?
+    @State private var isSaving = false
 
     // beads_mobilemusic-uxb.3: inline field-level validation captions —
     // decision logic lives in ProviderFormValidation.validateManualEntry so
@@ -49,7 +53,7 @@ struct AddManualEntryView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Stream Info") {
+                Section {
                     TextField("Stream name", text: $streamName)
                         .onChange(of: streamName) { _, newValue in markTouched(.name, if: newValue) }
                     caption(fieldErrors.name, field: .name)
@@ -63,6 +67,13 @@ struct AddManualEntryView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                } header: {
+                    Text("Stream Info")
+                } footer: {
+                    if let addFailure {
+                        Text(addFailure)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 if let playlist {
@@ -89,6 +100,7 @@ struct AddManualEntryView: View {
 
                         Button {
                             newGroupName = ""
+                            newGroupFailure = nil
                             showingNewGroup = true
                         } label: {
                             Label("New Group...", systemImage: "plus")
@@ -110,27 +122,36 @@ struct AddManualEntryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // Not while saving, so a failure always shows here (nnbj).
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
                         addEntry()
                     }
-                    .disabled(!isValid)
+                    .disabled(!isValid || isSaving)
                 }
             }
             .alert("New Group", isPresented: $showingNewGroup) {
                 TextField("Group name", text: $newGroupName)
                 Button("Cancel", role: .cancel) { }
+                // An alert closes when tapped: a failed save opens it again with the name and why.
                 Button("Create") {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        if let group = playlistManager.addGroup(named: name, to: playlistID) {
-                            selectedGroupID = group.id
-                        }
+                    guard !name.isEmpty else { return }
+                    let group = CustomPlaylistGroup(name: name)
+                    isSaving = true
+                    Task {
+                        newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        isSaving = false
+                        if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
                     }
                 }
+            } message: {
+                if let newGroupFailure { Text(newGroupFailure) }
             }
+            .interactiveDismissDisabled(isSaving)
             .onAppear {
                 selectedGroupID = playlist?.groups.first?.id
             }
@@ -139,7 +160,7 @@ struct AddManualEntryView: View {
 
     private func addEntry() {
         hasSubmitted = true
-        guard let groupID = selectedGroupID,
+        guard !isSaving, let groupID = selectedGroupID,
               let streamURL = URL(string: streamURLText.trimmingCharacters(in: .whitespaces)) else { return }
         let logoURL = URL(string: logoURLText.trimmingCharacters(in: .whitespaces))
         let entry = CustomPlaylistEntry(
@@ -147,7 +168,11 @@ struct AddManualEntryView: View {
             streamURL: streamURL,
             logoURL: logoURL
         )
-        playlistManager.addEntry(entry, to: groupID, in: playlistID)
-        dismiss()
+        isSaving = true
+        Task {
+            addFailure = await playlistManager.saveNewEntry(entry, to: groupID, in: playlistID)
+            isSaving = false
+            if addFailure == nil { dismiss() }
+        }
     }
 }

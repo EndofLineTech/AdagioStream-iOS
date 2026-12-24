@@ -91,11 +91,40 @@ final class DataExportServiceTests: XCTestCase {
         await manager.loadProviders()
         let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
         let json = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        let saved: [CustomPlaylist]? = try await persistence.stored(in: file)
         await persistence.delete(file)
 
         for secret in ["dave", "pw7secret"] { XCTAssertFalse(json.contains(secret), secret) }
         XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.name), ["tv.example", "tv.example"])
+        XCTAssertEqual(saved?.first?.groups.first?.entries.map(\.name), entries.map(\.name), "an export doesn't change the saved file")
         XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.id), entries.map(\.id))
+    }
+
+    /// beads_mobilemusic-879a: a song loved on a shared stream an older build named with its address keeps that
+    /// name as its channel name; the export leaves the login out of it, and the saved file is not changed.
+    @MainActor
+    func testTheExportHoldsNoLoginInALovedSongsChannelName() async throws {
+        let persistence = PersistenceService.shared
+        let file = Constants.StorageKeys.savedSongs
+        await persistence.delete(file)
+        let songs = [SavedSong(trackID: "t1", title: "Song", artists: ["A"], artworkURLString: nil,
+                               channelName: "http://dave:pw7secret@tv.example/live/1.ts", channelLogoURLString: nil),
+                     SavedSong(trackID: "t2", title: "Song", artists: ["A"], artworkURLString: nil,
+                               channelName: "Hits 1", channelLogoURLString: nil)]
+        try await persistence.save(songs, to: file)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { nil }, save: { _ in }))
+        await manager.loadProviders()
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        let json = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        let saved: [SavedSong]? = try await persistence.stored(in: file)
+        await persistence.delete(file)
+
+        for secret in ["dave", "pw7secret"] { XCTAssertFalse(json.contains(secret), secret) }
+        XCTAssertEqual(data.savedSongs.map(\.channelName), ["tv.example", "Hits 1"])
+        XCTAssertEqual(saved?.map(\.channelName), songs.map(\.channelName), "an export doesn't change the saved file")
     }
 
     /// beads_mobilemusic-x1mr: Foundation reads http://bob:12/ss@h.example/x as host "bob", port 12, no login.
