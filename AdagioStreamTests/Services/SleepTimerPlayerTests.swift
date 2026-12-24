@@ -152,7 +152,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         return left
     }
 
-    private func wait(_ timeout: TimeInterval = 8, _ what: String = "", line: UInt = #line, until done: () -> Bool) async throws {
+    private func wait(_ timeout: TimeInterval = 8, _ what: @autoclosure () -> String = "", line: UInt = #line, until done: () -> Bool) async throws {
         // Counted in looks, not by the clock. What the app has queued behind a
         // main thread that hung for seconds still gets its turn before the end.
         var left = timeout
@@ -161,7 +161,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
             left -= min(Date().timeIntervalSince(start), 0.1)
         }
-        XCTAssertTrue(done(), "timed out \(what); timer=\(timer) error=\(service.error ?? "none") player=\(service.mediaPlayer.state.rawValue) queued=\(VLCAudioCallbackBridge.bufferedFrames)", line: line)
+        XCTAssertTrue(done(), "timed out \(what()); timer=\(timer) error=\(service.error ?? "none") player=\(service.mediaPlayer.state.rawValue) queued=\(VLCAudioCallbackBridge.bufferedFrames)", line: line)
     }
 
     private func waitForSound(line: UInt = #line) async throws {
@@ -172,7 +172,9 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// The place is where the sound since `start` has got to. A moment after a
     /// hang it may still be older.
     private func waitForPlace(from start: Double, accuracy: Double, _ what: String = "", line: UInt = #line) async throws {
-        try await wait(2, "for the place, \(what)", line: line) { abs(service.audiobookGlobalTime - start - speaker.seconds) < accuracy }
+        try await wait(2, "for the place, \(what) \(service.audiobookGlobalTime) vs \(start) + \(speaker.seconds) heard", line: line) {
+            abs(service.audiobookGlobalTime - start - speaker.seconds) < accuracy
+        }
     }
 
     private func assertSilent(for seconds: Double, _ what: String = "", line: UInt = #line) async throws {
@@ -641,10 +643,14 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(service.audiobookCurrentGlobalTime, 12)
         XCTAssertEqual(service.currentChapter?.title, "Chapter 3")
         try await assertSilent(for: 0.5)
-        speaker.clear()
         service.resume()
+        // Play opens the file again at 12. Until syncState, on the main thread, has
+        // told libVLC to go there, it plays from the file's start. On a slow runner
+        // that may still be so after 400 ms, and then the hang below is heard at 0 s,
+        // not at 12 (beads_mobilemusic-qmpu). Counted from the seek.
+        try await wait(8, "for the seek to 12") { service.pendingAudiobookSeekMs == nil }
+        speaker.clear()
         // The main thread hangs, as on CI. There the 2 s left in a book of one file were over by the next look.
-        try await Task.sleep(nanoseconds: 400_000_000)
         Thread.sleep(forTimeInterval: 2.5)
         try await wait { service.isPlaying && service.audiobookGlobalTime > 12.2 }
         try await waitForPlace(from: 12, accuracy: 2)
