@@ -395,7 +395,68 @@ final class NeverPlayedStopTests: XCTestCase {
         service.syncState()
 
         XCTAssertFalse(service.isPlaying)
+        XCTAssertFalse(service.isActiveSession)
         XCTAssertFalse(service.buttonPauses, "silent and nothing reconnects: Play, as idle")
+    }
+
+    // A reconnect cancelled without releasing its guard showed Pause on what
+    // came next, and Play couldn't resume for up to 120 s.
+
+    func testALibraryTrackReleasesTheGuardOfAStationsRetries() {
+        activateRadio(decodedSoFar: 500)
+        service.scheduleDeferredReconnect(for: radioChannel)  // claims the guard
+        XCTAssertNotNil(service.reconnectInFlightSince)
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertNil(service.deferredReconnectWorkItem)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testALibraryTrackReleasesTheGuardOfADebouncedReconnect() {
+        activateRadio(decodedSoFar: 500)
+        XCTAssertTrue(service.claimReconnectGuard(path: "path-monitor"))
+        service.isActiveSession = false
+        service.lastTeardownTime = Date()
+        service.play(channel: radioChannel, userInitiated: false)  // owns the guard through its debounce
+        XCTAssertTrue(service.pendingPlayOwnsReconnectGuard)
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertFalse(service.pendingPlayOwnsReconnectGuard)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testPausingALibraryTrackReleasesAGuard() {
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        XCTAssertTrue(service.claimReconnectGuard(path: "test"))
+
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testStopDuringADeferredReconnectShowsPlay() {
+        activateRadio(decodedSoFar: 500)
+        service.scheduleDeferredReconnect(for: radioChannel)
+        XCTAssertTrue(service.buttonPauses, "a retry of the loaded station is pending")
+
+        service.stop()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertNil(service.deferredReconnectWorkItem)
+        XCTAssertFalse(service.buttonPauses)
     }
 }
 #endif

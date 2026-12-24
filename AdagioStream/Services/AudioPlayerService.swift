@@ -460,8 +460,17 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// recovery forever.
     internal var reconnectInFlightSince: Date? {
         // n1y3: buttonPauses reads it, and the guard can change on its own (a
-        // deferred reconnect giving up), so the controls redraw.
-        didSet { if (oldValue == nil) != (reconnectInFlightSince == nil) { objectWillChange.send() } }
+        // deferred reconnect giving up, a reclaim), so the controls redraw on
+        // every change, and once more when this claim goes stale.
+        didSet {
+            objectWillChange.send()
+            guard let claimed = reconnectInFlightSince else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + reconnectGuardStaleAfter + 1) { [weak self] in
+                guard let self, self.reconnectInFlightSince == claimed else { return }
+                self.objectWillChange.send()
+                self.updateNowPlayingInfo()
+            }
+        }
     }
     /// Longest bound of any single retry path (deferred reconnect polls for
     /// up to `deferredReconnectMaxAttempts` seconds) plus margin. A guard
@@ -1127,6 +1136,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             holdRadio(.paused, buffering: bufferingRadio)
             return
         }
+        cancelPendingStarts()
         discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
@@ -1212,8 +1222,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                           isLoadingBook: audiobookSession?.isLoading == true, hasError: error != nil,
                           // The reconnect guard: held from a path change through play()'s
                           // 1.5 s debounce, a probe chain or a deferred reconnect.
-                          reconnectPending: !Self.canClaimReconnectGuard(claimedAt: reconnectInFlightSince, now: Date(),
-                                                                         staleAfter: reconnectGuardStaleAfter))
+                          // Only a retry of the loaded station counts.
+                          reconnectPending: currentChannel != nil
+                              && !Self.canClaimReconnectGuard(claimedAt: reconnectInFlightSince, now: Date(),
+                                                              staleAfter: reconnectGuardStaleAfter))
     }
 
     public func togglePlayPause() {
@@ -1274,18 +1286,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
         // A stop cancels any pending automatic reconnect so it can't resurrect
-        // playback after the user (or the system) has stopped.
-        deferredReconnectWorkItem?.cancel()
-        deferredReconnectWorkItem = nil
+        // playback after the user (or the system) has stopped, and releases
+        // the guard it held.
+        cancelPendingStarts()
         discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
         endBufferingBackgroundTask()
-        streamProbeTask?.cancel()
-        streamProbeTask = nil
-        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
-        probeStartTime = nil
         vlcZeroByteRetryCount = 0
         listeningStartDate = nil
         accumulatedListeningTime = 0

@@ -294,7 +294,10 @@ extension AudioPlayerService {
 
     /// A start still waiting (debounce, deferred reconnect, probe) must not
     /// bring the station back under a pause.
-    private func cancelPendingStarts() {
+    /// Cancels every pending start or retry and releases the reconnect guard
+    /// they hold. n1y3: anything that cancels them must release it too, or a
+    /// leaked guard keeps the play/pause button on Pause.
+    internal func cancelPendingStarts() {
         pendingPlayWorkItem?.cancel()
         pendingPlayWorkItem = nil
         pendingPlayOwnsReconnectGuard = false
