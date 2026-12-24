@@ -397,6 +397,8 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
         guard let files = Self.downloadFiles(session: session, audioFiles: item.audioFiles()) else { return }
         let chapters = item.chapters()
         let total = files.map { $0.startOffset + $0.duration }.max() ?? 0
+        // This user's server place, so the first offline play resumes there (beads_mobilemusic-w3qj).
+        let users = await api.auth.users()
 
         downloadManager.downloadBook(
             itemID: book.id,
@@ -406,6 +408,7 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
             duration: book.duration ?? session.duration ?? total,
             files: files,
             chapters: chapters,
+            place: session.currentTime.map { ($0, users) },
             via: api
         )
     }

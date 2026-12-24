@@ -166,8 +166,8 @@ extension AudioPlayerService {
     // MARK: - Pure helpers (unit-tested)
 
     /// Resume-position precedence (yu8.3): an explicit override wins, then the
-    /// server's `/play` currentTime (seeded from user progress), then the last
-    /// cached book record. `nil` server value falls through. A finished item
+    /// server's `/play` currentTime (seeded from user progress), then the caller's
+    /// fallback (an episode's own progress; 0 for a book, gsvg). `nil` falls through. A finished item
     /// (of `total` seconds) starts over: its very end can't be opened.
     static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double, total: Double = .infinity) -> Double {
         let position = override ?? sessionCurrentTime ?? bookCurrentTime
@@ -270,7 +270,7 @@ extension AudioPlayerService {
                     override: startGlobalTime ?? here,
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
                     bookCurrentTime: 0,
-                total: timeline.totalDuration
+                    total: timeline.totalDuration
                 )
                 guard let located = timeline.locate(global: resume) else { return }
 
