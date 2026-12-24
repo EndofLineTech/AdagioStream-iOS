@@ -1337,6 +1337,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     // MARK: - State Sync
 
     static let neverPlayedMessage = "This stream couldn't be played."
+    /// A library track that failed after audio played (parity-fu3).
+    static let playbackErrorMessage = "Playback error"
 
     /// j41: halt a source that stopped/ended without ever playing audio and
     /// tell the user, instead of silence or a silent auto-advance.
@@ -1598,8 +1600,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .error:
                 isPlaying = false
                 isBuffering = false
-                error = "Stream playback error"
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+                if case .library = playbackSource, currentChannel == nil, audiobookSession == nil {
+                    // parity-fu3: halt, no skip; copy as on Android.
+                    if neverPlayedAudio { failNeverPlayed() } else { error = Self.playbackErrorMessage }
+                    break
+                }
+                error = "Stream playback error"
                 if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
