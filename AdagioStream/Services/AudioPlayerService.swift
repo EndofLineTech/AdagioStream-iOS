@@ -305,7 +305,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             }
         }
     }
-    private var lastToggleTime: Date = .distantPast
+    internal var lastToggleTime: Date = .distantPast
     internal var lastLoggedVLCState: VLCMediaPlayerState?
     internal var channelChangeRetryCount = 0
     internal var vlcZeroByteRetryCount = 0
@@ -458,7 +458,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// completion, failure, or timeout. `reconnectGuardStaleAfter` is a
     /// staleness escape so a bug that forgets to clear the flag can't wedge
     /// recovery forever.
-    internal var reconnectInFlightSince: Date?
+    internal var reconnectInFlightSince: Date? {
+        // n1y3: buttonPauses reads it, and the guard can change on its own (a
+        // deferred reconnect giving up), so the controls redraw.
+        didSet { if (oldValue == nil) != (reconnectInFlightSince == nil) { objectWillChange.send() } }
+    }
     /// Longest bound of any single retry path (deferred reconnect polls for
     /// up to `deferredReconnectMaxAttempts` seconds) plus margin. A guard
     /// older than this is treated as stale/abandoned and ignored.
@@ -1193,16 +1197,23 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     /// beads_mobilemusic-n1y3 (parity-t68.64): whether the play/pause control
-    /// pauses. Its icon, its VoiceOver label and togglePlayPause() all come
-    /// from here, so a station that is still connecting shows Pause, as a tap
-    /// cancels the start. Android: PlaybackContract.buttonPauses (sb7a).
-    nonisolated static func buttonPauses(isPlaying: Bool, isBuffering: Bool, isActiveSession: Bool, isLoadingBook: Bool) -> Bool {
-        isPlaying || isBuffering || isActiveSession || isLoadingBook
+    /// pauses. Its icon, its VoiceOver label, the lock screen / CarPlay state
+    /// and togglePlayPause() all come from here, so a station that is still
+    /// connecting, or has a retry pending, shows Pause, as a tap cancels the
+    /// start. An error with nothing pending shows Play, and a tap reopens.
+    /// Android: PlaybackContract.buttonPauses (sb7a).
+    nonisolated static func buttonPauses(isPlaying: Bool, isBuffering: Bool, isActiveSession: Bool,
+                                         isLoadingBook: Bool, hasError: Bool, reconnectPending: Bool) -> Bool {
+        isPlaying || isBuffering || isLoadingBook || reconnectPending || (isActiveSession && !hasError)
     }
 
     public var buttonPauses: Bool {
         Self.buttonPauses(isPlaying: isPlaying, isBuffering: isBuffering, isActiveSession: isActiveSession,
-                          isLoadingBook: audiobookSession?.isLoading == true)
+                          isLoadingBook: audiobookSession?.isLoading == true, hasError: error != nil,
+                          // The reconnect guard: held from a path change through play()'s
+                          // 1.5 s debounce, a probe chain or a deferred reconnect.
+                          reconnectPending: !Self.canClaimReconnectGuard(claimedAt: reconnectInFlightSince, now: Date(),
+                                                                         staleAfter: reconnectGuardStaleAfter))
     }
 
     public func togglePlayPause() {
@@ -1667,6 +1678,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     }
                     log.log("Library track ended naturally — auto-advancing queue (d6q.3)", category: .player)
                     advance()
+                } else if currentChannel != nil {
+                    // n1y3: radio that played and then ended. Nothing reconnects,
+                    // so the session ends as for .stopped after data: Play reopens.
+                    log.log("Radio ended after playing, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+                    isActiveSession = false
+                    stateTimer?.invalidate()
+                    stateTimer = nil
                 }
             default:
                 break

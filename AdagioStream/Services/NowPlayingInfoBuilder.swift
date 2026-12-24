@@ -56,9 +56,10 @@ enum NowPlayingInfoBuilder {
         return nil
     }
 
-    /// Buffering counts as playing so the system keeps us as the
+    /// The app's play/pause button (AudioPlayerService.buttonPauses, n1y3).
+    /// Connecting counts as playing, so the system keeps us as the
     /// now-playing app while a stream (re)fills.
-    static func playbackState(isPlaying: Bool, isBuffering: Bool) -> MPNowPlayingPlaybackState {
-        (isPlaying || isBuffering) ? .playing : .paused
+    static func playbackState(buttonPauses: Bool) -> MPNowPlayingPlaybackState {
+        buttonPauses ? .playing : .paused
     }
 }

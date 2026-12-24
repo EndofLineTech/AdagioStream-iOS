@@ -1189,7 +1189,7 @@ extension AudioPlayerService {
         let chapterTitle = currentChapter?.title
         let title = chapterTitle ?? session.book.title
         let rate: Double = isPlaying ? Double(AudioPlayerService.playbackRate) : 0.0
-        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
+        let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
 
         let info = NowPlayingInfoBuilder.info(for: .init(
             title: title, artist: session.book.author ?? "", albumTitle: session.book.title,
