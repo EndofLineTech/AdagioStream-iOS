@@ -2045,14 +2045,17 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     /// The call lasts longer than what is left of the chapter.
     func testACallOverTheEndOfAChapter() async throws {
-        try await playBook([2.5, 5, 7.5, 10, 12.5, length])
-        // The place is libVLC's, which plays on through a hang on a slow machine,
-        // before the timer is chosen or before the call's pause gets its turn on
-        // the main actor. So the chapter is the one more than 5 s ahead, not a
-        // fixed one it may be past already (beads_mobilemusic-de4r).
-        let end = try XCTUnwrap(service.chapterEnd(after: service.audiobookCurrentGlobalTime + 5))
-        XCTAssertLessThan(end, length, "a chapter, not the end of the file")
-        service.sleepTimer.choose(.endOfChapter(end: end))
+        // The menu's own option: the end of the chapter the place is in. Play after
+        // the call reopens the file and aims the timer at that chapter again, so a
+        // later one would become this one (beads_mobilemusic-okv7). The chapter is
+        // long: libVLC plays on through a hang on a slow machine, before the timer
+        // is chosen or before the call's pause gets its turn (beads_mobilemusic-de4r).
+        try await playBook([11, length])
+        let option = try XCTUnwrap(service.endOfItemSleepOption?.timer)
+        guard case .endOfChapter(let end) = option else { return XCTFail("\(option)") }
+        XCTAssertEqual(end, 11)
+        XCTAssertLessThan(service.audiobookCurrentGlobalTime + 5, end, "a hang of more than 6 s before the choice")
+        service.sleepTimer.choose(option)
         try await post(.began)
         let place = service.audiobookGlobalTime
         XCTAssertLessThan(place, end)
