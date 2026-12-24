@@ -18,7 +18,7 @@ final class TestSpeaker: @unchecked Sendable {
     /// sound heard, stands still however long the machine takes.
     var allowance: Double? {
         get { lock.withLock { allowedFrames.map { Double($0) / 48_000 } } }
-        set { lock.withLock { allowedFrames = newValue.map { Int($0 * 48_000) } } }
+        set { lock.withLock { allowedFrames = newValue.map { max(0, Int($0 * 48_000)) } } }
     }
     /// When the last sample came out.
     var lastSound: Date? { lock.withLock { _lastSound } }
@@ -31,7 +31,9 @@ final class TestSpeaker: @unchecked Sendable {
             while lock.withLock({ isOpen }) {
                 let now = Int(Date().timeIntervalSince(start) * 48_000)
                 let wanted = min(now - due, left.count)
-                due += wanted  // behind after a hang: it catches up, so `seconds` stays true
+                // Behind after a hang: it catches up, so `seconds` stays true. Time
+                // held back by `allowance` is skipped, not caught up.
+                due += wanted
                 // Pulled and kept under one lock: a clear() can't fall between the two
                 // and leave audio pulled before it counted as heard after it.
                 lock.withLock {
