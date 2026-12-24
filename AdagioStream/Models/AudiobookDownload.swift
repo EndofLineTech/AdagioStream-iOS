@@ -83,7 +83,7 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     /// Whose place `currentTime` is (beads_mobilemusic-fj7w): `placeUser(for:)` of the user who
     /// saved it, as an edit to another user keeps the account. `nil` on a place saved before
     /// build 319: the account's current user's, until an edit to another user (see
-    /// `DownloadManager.accountEdited`).
+    /// `DownloadManager.keepPlaces`). '' when the user who saved it is unknown: no known user's.
     public var placeUser: String?
 
     public init(
@@ -126,9 +126,11 @@ public struct AudiobookDownloadRecord: FetchableRecord, PersistableRecord, Equat
     }
 
     /// What `placeUser` stores for `users`: a hash of the first, the user ID (as
-    /// `AudioPlayerService.loadedPlace` compares), never the user itself. Nil when no user is known.
-    static func placeUser(for users: [String]) -> String? {
-        users.first.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+    /// `AudioPlayerService.loadedPlace` compares), never the user itself. '' when no user is known,
+    /// which no known user's hash matches: nil would be the account's current user's (beads_mobilemusic-zytt,
+    /// Android's `placeUserOf`).
+    static func placeUser(for users: [String]) -> String {
+        users.first.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() } ?? ""
     }
     public static func downloadKey(id: String, accountID: String?) -> String { "\(accountID ?? "")#\(id)" }
 

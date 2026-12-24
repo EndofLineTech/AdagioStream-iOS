@@ -514,17 +514,30 @@ final class PodcastBulkDownloadTests: XCTestCase {
 
 final class PodcastAutoDeleteTests: XCTestCase {
 
+    private func shouldDelete(finished: Bool, settingOn: Bool, playedBy: String? = "id ann", accountUser: String? = "id ann") -> Bool {
+        AudioPlayerService.shouldAutoDeleteEpisode(finished: finished, settingOn: settingOn, playedBy: playedBy, accountUser: accountUser)
+    }
+
     func testDeletesWhenFinishedAndSettingOn() {
-        XCTAssertTrue(AudioPlayerService.shouldAutoDeleteEpisode(finished: true, settingOn: true))
+        XCTAssertTrue(shouldDelete(finished: true, settingOn: true))
     }
 
     func testKeepsWhenSettingOffRegardlessOfFinished() {
-        XCTAssertFalse(AudioPlayerService.shouldAutoDeleteEpisode(finished: true, settingOn: false))
-        XCTAssertFalse(AudioPlayerService.shouldAutoDeleteEpisode(finished: false, settingOn: false))
+        XCTAssertFalse(shouldDelete(finished: true, settingOn: false))
+        XCTAssertFalse(shouldDelete(finished: false, settingOn: false))
     }
 
     func testKeepsWhenNotFinishedRegardlessOfSetting() {
-        XCTAssertFalse(AudioPlayerService.shouldAutoDeleteEpisode(finished: false, settingOn: true))
+        XCTAssertFalse(shouldDelete(finished: false, settingOn: true))
+    }
+
+    /// beads_mobilemusic-zytt (Android's `deletePlayed`): the account was edited to another user
+    /// while ann played it. The copy is bob's now, and bob did not finish it.
+    func testKeepsWhenTheAccountIsAnotherUsersNow() {
+        XCTAssertFalse(shouldDelete(finished: true, settingOn: true, accountUser: "id bob"))
+        XCTAssertFalse(shouldDelete(finished: true, settingOn: true, accountUser: nil), "the user is unknown now, or the account is gone")
+        XCTAssertFalse(shouldDelete(finished: true, settingOn: true, playedBy: nil))
+        XCTAssertTrue(shouldDelete(finished: true, settingOn: true, playedBy: nil, accountUser: nil), "unknown then and now: the same")
     }
 }
 

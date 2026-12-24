@@ -141,6 +141,41 @@ final class DebugLoggerTests: XCTestCase {
         XCTAssertFalse(line.contains("JWTSECRET"))
     }
 
+    /// ktcb: older builds named some streams with their full address, login included. The SXM matcher logs
+    /// channel names (and their stripped and lowercased forms); none of those lines may carry the login.
+    func testSXMMatcherLogLinesHideLoginsInAddressShapedChannelNames() throws {
+        let logger = DebugLogger.shared
+        let wasEnabled = logger.isEnabled
+        logger.clearLogs()
+        logger.isEnabled = true
+        defer {
+            logger.clearLogs()
+            logger.isEnabled = wasEnabled
+        }
+        let names = [
+            "Radio: http://ktcbuser:ktcbpass@iptv.example.com:8080/live/ktcbuser/ktcbpass/101.ts",
+            "http://iptv.example.com/get.php?username=ktcbuser&password=ktcbpass&type=m3u_plus",
+            "http://iptv.example.com:8080/ktcbuser/ktcbpass/102",
+            "HTTP://KTCBUSER:KTCBPASS@IPTV.EXAMPLE.COM/stream",
+        ]
+        let channels = names.enumerated().map { index, name in
+            Channel(id: "ktcb\(index)", name: name, streamURL: URL(string: "http://example.com/\(index)")!, group: "SiriusXM")
+        }
+        _ = SXMMetadataService.buildDeeplinkMap(
+            appChannels: channels, stations: [(name: "90s on 9", identifier: "8206")], sortPrefixes: ["Radio: "])
+        _ = logger.isEnabled // waits for the log's queue
+
+        let text = try String(contentsOf: logger.logFileURL, encoding: .utf8)
+        let lines = text.split(separator: "\n").filter { $0.contains("[SXM]") }
+        XCTAssertTrue(lines.contains { $0.contains("stripped") }, "the prefix-strip line was logged")
+        XCTAssertTrue(lines.contains { $0.contains("Unmatched channels:") }, "the unmatched list was logged")
+        XCTAssertTrue(lines.contains { $0.contains("iptv.example.com") }, "the host is kept for debugging")
+        for line in lines {
+            XCTAssertFalse(line.lowercased().contains("ktcbuser"), "login in log line: \(line)")
+            XCTAssertFalse(line.lowercased().contains("ktcbpass"), "password in log line: \(line)")
+        }
+    }
+
     // MARK: - gnm.3 fix round
 
     func testRedactionIsLinearOnLongRuns() {
