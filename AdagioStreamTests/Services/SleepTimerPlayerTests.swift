@@ -296,20 +296,27 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// AC4, S9, S11.
     func testPauseAndCallsFreezeTheCountdown() async throws {
         try await playRadio()
+        // The sound heard is the timer's clock: two seconds of it each time, or
+        // a slow machine plays on through a hang to the fire (beads_mobilemusic-de4r).
+        // No limit while it should be silent, so the silence is real.
+        speaker.allowance = 2
         countDown(9.5)
         try await waitForSound()
         service.pause()
+        speaker.allowance = nil
         service.sleepTimer.tick()
         let left = remaining
         XCTAssertGreaterThan(left, 0)
         XCTAssertLessThan(left, 9.5)
         try await assertSilent(for: 1)
         XCTAssertEqual(remaining, left, accuracy: 0.001)
+        speaker.allowance = 2
         service.resume()
         try await waitForSound()
         XCTAssertEqual(gain, Float(remaining / 10), accuracy: 0.03, "goes on fading from there")
         XCTAssertLessThan(remaining, left)
         try await post(.began)
+        speaker.allowance = nil
         service.sleepTimer.tick()
         let atCall = remaining
         try await assertSilent(for: 1)
@@ -2015,19 +2022,21 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testACallDuringTheSleepTimerKeepsItsTime() async throws {
         try await playBook([], at: 2)
-        // Enough that a slow machine, playing on through a hang, doesn't use it
-        // all up before the call.
+        // The timer's clock is the sound heard. Held from the choice to the
+        // call, or a slow machine plays on through a hang and uses it all up
+        // before the call (beads_mobilemusic-de4r).
+        speaker.allowance = 0
         countDown(5)
-        try await waitForSound()
+        XCTAssertTrue(service.isPlaying, "the call comes during the book")
         try await post(.began)
+        speaker.allowance = nil
         service.sleepTimer.tick()
         let left = remaining
-        XCTAssertGreaterThan(left, 0)
+        XCTAssertEqual(left, 5, accuracy: 0.001, "nothing was heard before the call")
         try await assertSilent(for: 4)
         XCTAssertEqual(remaining, left, accuracy: 0.001, "the call is not slept through")
-        // Not waitForSound: with less than its 0.3 s left, the timer rightly
-        // fires first. The fire, and what was heard on the way to it, show that
-        // the book played on after the call.
+        // The fire, and what was heard on the way to it, show that the book
+        // played on after the call.
         speaker.clear()
         try await post(.ended, shouldResume: true)
         try await waitForFire(left + 8)
@@ -2036,17 +2045,27 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     /// The call lasts longer than what is left of the chapter.
     func testACallOverTheEndOfAChapter() async throws {
-        try await playBook([5, length], at: 1)
-        service.sleepTimer.choose(.endOfChapter(end: 5))
+        // The menu's own option: the end of the chapter the place is in. Play after
+        // the call reopens the file and aims the timer at that chapter again, so a
+        // later one would become this one (beads_mobilemusic-okv7). The chapter is
+        // long: libVLC plays on through a hang on a slow machine, before the timer
+        // is chosen or before the call's pause gets its turn (beads_mobilemusic-de4r).
+        try await playBook([11, length])
+        let option = try XCTUnwrap(service.endOfItemSleepOption?.timer)
+        guard case .endOfChapter(let end) = option else { return XCTFail("\(option)") }
+        XCTAssertEqual(end, 11)
+        XCTAssertLessThan(service.audiobookCurrentGlobalTime + 5, end, "a hang of more than 6 s before the choice")
+        service.sleepTimer.choose(option)
         try await post(.began)
         let place = service.audiobookGlobalTime
-        XCTAssertLessThan(place, 5)
-        try await assertSilent(for: 4.5)
-        XCTAssertEqual(timer, .endOfChapter(end: 5), "the chapter isn't over")
+        XCTAssertLessThan(place, end)
+        // A second longer than the rest of the chapter.
+        try await assertSilent(for: end - place + 1)
+        XCTAssertEqual(timer, .endOfChapter(end: end), "the chapter isn't over")
         XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01)
         try await post(.ended, shouldResume: true)
-        try await waitForFire()
-        XCTAssertEqual(service.audiobookGlobalTime, 5)
+        try await waitForFire(end - place + 8)
+        XCTAssertEqual(service.audiobookGlobalTime, end)
     }
 
     // MARK: beads_mobilemusic-sn6g: a song is moved to its place a second after it starts
