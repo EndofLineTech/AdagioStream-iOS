@@ -967,6 +967,24 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await assertSilent(for: 1.5, "music")
     }
 
+    /// The headphones go during a call: its end resumes nothing, music or book (beads_mobilemusic-oe4u).
+    func testUnpluggingDuringACallResumesNothingAfterIt() async throws {
+        service.onSpeakerOverride = true  // the phone
+        defer { service.onSpeakerOverride = nil }
+        for kind in ["track", "book"] {
+            service.stopFromUser()
+            if kind == "track" { try await playTracks() } else { try await playBook([], at: 2) }
+            try await post(.began)
+            XCTAssertNotNil(service.interruptedSource, kind)
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+                AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+            try await wait(2, "for the unplug, \(kind)") { service.interruptedSource == nil }
+            try await post(.ended, shouldResume: true)
+            try await assertSilent(for: 1.5, kind)
+            XCTAssertFalse(service.isActiveSession, kind)
+        }
+    }
+
     /// A Bluetooth handoff, or a call's profile swap, doesn't end on the speaker: it plays on (beads_mobilemusic-oe4u).
     func testAHandoffToAnotherDeviceDoesNotPause() async throws {
         service.onSpeakerOverride = false
@@ -2172,8 +2190,11 @@ final class SleepTimerPlayerTests: XCTestCase {
             try play(at: 12)
             try await waitForSound()
             // An episode's start is the server's saved place: 2 s from the end, it starts over (beads_mobilemusic-oe4u).
-            if id != "replay" { XCTAssertLessThan(service.audiobookGlobalTime, 3) }
-            try await wait(id == "replay" ? 12 : 18, "for the end") { service.audiobookSession == nil }
+            if id != "replay" {
+                XCTAssertLessThan(service.audiobookGlobalTime, 3)
+                service.seekAudiobook(toGlobal: 12)
+            }
+            try await wait(12, "for the end") { service.audiobookSession == nil }
             try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id, accountID: "pid"))??.currentTime ?? 0 > 13 }
             try play(at: nil)
             try await waitForSound()
