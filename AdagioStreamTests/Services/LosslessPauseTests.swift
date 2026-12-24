@@ -74,26 +74,49 @@ final class LosslessPauseTests: XCTestCase {
         }
     }
 
-    /// What the pauses really added up to; a sleep can take longer than asked.
-    private var paused = 0.0
+    /// What the pauses added up to, from each hold to the resume() that ends
+    /// it; a sleep can take longer than asked. The app reads its clock
+    /// somewhere inside resume(), hence a least and a most. Time a starved
+    /// runner spends in pause() before the hold, or in resume() after that
+    /// clock (audio-session calls), isn't paused time.
+    private var paused = (least: 0.0, most: 0.0)
 
     private func pause(for seconds: Double) async throws {
-        let start = Date()
-        defer { paused += Date().timeIntervalSince(start) }
+        let asked = Date()
         service.pause()
+        let since = try XCTUnwrap(service.radioHold?.since)
+        XCTAssertTrue((asked...Date()).contains(since), "the hold starts when asked")
         let heard = speaker.seconds
         try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
         XCTAssertEqual(speaker.seconds, heard, accuracy: 0.15, "silent while paused")
+        let resuming = Date()
         service.resume()
+        paused.least += resuming.timeIntervalSince(since)
+        paused.most += Date().timeIntervalSince(since)
         XCTAssertNil(service.radioHold)
+    }
+
+    /// The delay is the pauses added up, as `pause(for:)` bounds them.
+    private func assertDelayMatchesPauses(slack: Double = 0, line: UInt = #line) {
+        XCTAssertGreaterThanOrEqual(service.radioDelay, TimeShift.delay(pauses: paused.least) - slack, "\(paused)", line: line)
+        XCTAssertLessThanOrEqual(service.radioDelay, TimeShift.delay(pauses: paused.most) + slack, "\(paused)", line: line)
+    }
+
+    private static func offset(of probe: [Float], in samples: [Float], below limit: Int = .max) -> Int? {
+        (0..<max(min(samples.count - probe.count, limit), 0)).first { offset in
+            samples[offset] == probe[0] && probe.indices.allSatisfy { samples[offset + $0] == probe[$0] }
+        }
     }
 
     /// Fails unless `heard` is one unbroken piece of `reference`.
     private func assertUnbroken(_ heard: [Float], _ reference: [Float], _ what: String, line: UInt = #line) {
         let probe = Array(heard.prefix(2048))
-        guard heard.count > 2048, let start = (0..<min(reference.count - 2048, 96_000)).first(where: { offset in
-            reference[offset] == probe[0] && probe.indices.allSatisfy { reference[offset + $0] == probe[$0] }
-        }) else { return XCTFail("\(what): start not found in the reference", line: line) }
+        guard heard.count > 2048, let start = Self.offset(of: probe, in: reference, below: 96_000) else {
+            // Says which side is off: heard joined later, or began with other audio.
+            let later = Self.offset(of: probe, in: reference)
+            let lead = heard.count > 2048 ? Self.offset(of: Array(reference.prefix(2048)), in: heard) : nil
+            return XCTFail("\(what): start not found in the reference; heard starts at reference sample \(later.map(String.init) ?? "none"), the reference starts at heard sample \(lead.map(String.init) ?? "none")", line: line)
+        }
         let count = min(heard.count, reference.count - start)
         let firstDifference = (0..<count).first { heard[$0] != reference[start + $0] }
         print("ISSUE-FREE? \(what): compared \(count) samples (\(Double(count) / 48_000) s) from reference offset \(start), first difference: \(firstDifference.map(String.init) ?? "none")")
@@ -125,7 +148,7 @@ final class LosslessPauseTests: XCTestCase {
         XCTAssertFalse(service.isTimeShifted, "a quick pause doesn't flash the LIVE button (E18)")
         try await waitForSound(3)
         try await pause(for: 2.5)
-        XCTAssertEqual(service.radioDelay, paused, accuracy: 0.3)
+        assertDelayMatchesPauses()
         XCTAssertTrue(service.isTimeShifted)
         try await waitForSound(7)
         assertUnbroken(speaker.heard, reference, "0.3 s + 2.5 s pause")
@@ -169,7 +192,7 @@ final class LosslessPauseTests: XCTestCase {
         }
         try await waitForSound(Double(pauses.count + 1) * 6)
         assertUnbroken(speaker.heard, reference, "\(name) pauses \(pauses)")
-        XCTAssertEqual(service.radioDelay, TimeShift.delay(pauses: paused), accuracy: 0.5)
+        assertDelayMatchesPauses(slack: 0.5)
         XCTAssertEqual(server.requests.count, 1)
     }
 
