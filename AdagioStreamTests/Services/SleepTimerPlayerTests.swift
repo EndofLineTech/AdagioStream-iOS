@@ -687,9 +687,14 @@ final class SleepTimerPlayerTests: XCTestCase {
 
         try await playBook([], kind: .podcast(episodeId: "b", context: context), files: 1)
         service.sleepTimer.choose(.endOfEpisode)
+        // Every toast shown, as each hides itself after 3 s: the radio may take
+        // longer than that to be heard.
+        var toasts: [String] = []
+        let shown = service.$toast.compactMap { $0 }.sink { toasts.append($0) }
+        defer { shown.cancel() }
         try await playRadio()
         XCTAssertEqual(timer, .off)
-        XCTAssertEqual(service.toast, "Sleep timer turned off")
+        XCTAssertEqual(toasts, ["Playback will pause at the end of this episode", "Sleep timer turned off"])
     }
 
     /// libVLC is "ended" for a moment only, then "stopped". A busy main thread
