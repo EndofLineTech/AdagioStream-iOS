@@ -2010,19 +2010,21 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     func testACallDuringTheSleepTimerKeepsItsTime() async throws {
         try await playBook([], at: 2)
-        // Enough that a slow machine, playing on through a hang, doesn't use it
-        // all up before the call.
+        // The timer's clock is the sound heard. Held from the choice to the
+        // call, or a slow machine plays on through a hang and uses it all up
+        // before the call (beads_mobilemusic-de4r).
+        speaker.isHeld = true
         countDown(5)
-        try await waitForSound()
+        XCTAssertTrue(service.isPlaying, "the call comes during the book")
         try await post(.began)
+        speaker.isHeld = false
         service.sleepTimer.tick()
         let left = remaining
-        XCTAssertGreaterThan(left, 0)
+        XCTAssertEqual(left, 5, accuracy: 0.001, "nothing was heard before the call")
         try await assertSilent(for: 4)
         XCTAssertEqual(remaining, left, accuracy: 0.001, "the call is not slept through")
-        // Not waitForSound: with less than its 0.3 s left, the timer rightly
-        // fires first. The fire, and what was heard on the way to it, show that
-        // the book played on after the call.
+        // The fire, and what was heard on the way to it, show that the book
+        // played on after the call.
         speaker.clear()
         try await post(.ended, shouldResume: true)
         try await waitForFire(left + 8)
