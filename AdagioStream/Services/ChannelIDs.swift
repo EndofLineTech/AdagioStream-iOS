@@ -131,6 +131,9 @@ struct ChannelIDRecord: Codable, Equatable {
     /// The user picked `id` in this version, so it is its login's for good.
     mutating func picked(_ id: String) { olderIDs.remove(id) }
 
+    /// Older IDs moved to the login-free M3U scheme stay older ones (beads_mobilemusic-gyx9).
+    mutating func moveOlderIDs(_ moved: [String: String]) { olderIDs = Set(olderIDs.map { moved[$0] ?? $0 }) }
+
     private func hash(_ parts: [String]) -> String {
         SHA256.hash(data: Data(([salt] + parts).joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
     }
