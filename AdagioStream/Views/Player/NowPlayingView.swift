@@ -423,11 +423,11 @@ struct NowPlayingView: View {
                 Button {
                     audioPlayer.togglePlayPause()
                 } label: {
-                    Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: playButtonSize))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
                 Button {
                     audioPlayer.playNextInQueue()
@@ -558,11 +558,11 @@ struct NowPlayingView: View {
             .accessibilityLabel("Previous chapter")
 
             Button { audioPlayer.togglePlayPause() } label: {
-                Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button { audioPlayer.skipToNextChapter() } label: {
                 Image(systemName: "forward.end.fill").font(.title)
@@ -630,11 +630,11 @@ struct NowPlayingView: View {
             .accessibilityLabel("Previous channel")
 
             Button { audioPlayer.togglePlayPause() } label: {
-                Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button { audioPlayer.playNext() } label: {
                 Image(systemName: "forward.fill")

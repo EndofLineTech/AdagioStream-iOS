@@ -335,6 +335,40 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
         XCTAssertEqual(row.place(by: users), 42)
     }
 
+    // MARK: A new download keeps the user's server place (beads_mobilemusic-w3qj)
+
+    private func download(_ id: String, as api: AudiobookshelfAPI, sessionAt time: Double) async {
+        made.append((id, "account-a"))
+        manager.downloadBook(itemID: id, title: "Book", author: nil, coverPath: nil, duration: 36_000,
+                             files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 36_000)],
+                             chapters: [], place: (time, await api.auth.users()), via: api)
+    }
+
+    private func offlineResume(_ id: String, as api: AudiobookshelfAPI) async throws -> Double {
+        let row = try XCTUnwrap(store.audiobookDownload(forBook: id, accountID: "account-a"))
+        return AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: row, users: await api.auth.users(), total: 36_000)
+    }
+
+    func testADownloadFromASessionAt5hResumesOfflineAt5h() async throws {
+        await download("li_5h", as: ann, sessionAt: 18_000)
+        let resume = try await offlineResume("li_5h", as: ann)
+        XCTAssertEqual(resume, 18_000, accuracy: 0.001)
+        let bobsResume = try await offlineResume("li_5h", as: bob)
+        XCTAssertEqual(bobsResume, 0, accuracy: 0.001, "still never another user's place")
+    }
+
+    func testADownloadKeepsALaterOwnPlace() async throws {
+        let id = "li_later"
+        made.append((id, "account-a"))
+        var failed = AudiobookDownloadRecord(id: id, title: "Book", status: .failed, files: [], chapters: [],
+                                             createdAt: 0, updatedAt: 0, currentTime: 20_000, accountID: "account-a")
+        failed.placeUser = AudiobookDownloadRecord.placeUser(for: await ann.auth.users())
+        try store.upsert(audiobookDownload: failed)
+        await download(id, as: ann, sessionAt: 18_000)
+        let resume = try await offlineResume(id, as: ann)
+        XCTAssertEqual(resume, 20_000, accuracy: 0.001)
+    }
+
     // MARK: Task descriptions (r1kr)
 
     func testTaskDescriptionCarriesTheAccount() {

@@ -490,15 +490,8 @@ extension AudioPlayerService {
         log.log("startLibraryTrack: index=\(index)/\(queue.count) trackID=\(track.id) title=\"\(track.title)\" local=\(isLocal) url=\(streamURL.redactedForLog)", category: .player)
 
         playbackGeneration += 1
-        // Cancel any pending radio work.
-        deferredReconnectWorkItem?.cancel()
-        deferredReconnectWorkItem = nil
-        pendingPlayWorkItem?.cancel()
-        pendingPlayWorkItem = nil
-        streamProbeTask?.cancel()
-        streamProbeTask = nil
-        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
-        probeStartTime = nil
+        // Cancel any pending radio work, and release the guard it held (n1y3).
+        cancelPendingStarts()
         clearInterruptionState()
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
