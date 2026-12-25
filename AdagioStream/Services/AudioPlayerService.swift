@@ -300,6 +300,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var callWatch: Timer?
     /// The station the call interrupted, with its saved audio, while something else is chosen: until that starts.
     internal var setAside: (channel: Channel, hold: RadioHold, stream: LiveStream, id: UUID)?
+    /// When a call was last known to be on. A choice noticed long after it waits no more.
+    internal var callLastSeenAt: Date?
+    /// Test seam: the clock for `callLastSeenAt`.
+    internal var callClock: () -> Date = Date.init
     #if os(iOS)
     internal let callObserver = CXCallObserver()
     #endif
@@ -631,6 +635,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
         // Playing the paused station picks up from its buffer. LIVE and the
         // automatic paths clear the hold or pass userInitiated: false.
+        // via1: the call is over, not yet noticed: the interrupted station goes on from its saved audio.
+        if userInitiated, !startsAfterCall, setAside?.channel.id == channel.id {
+            currentChannel = channel
+            currentTrack = nil
+            playbackSource = .radio(channel)
+            restoreSetAside()
+        }
         if userInitiated, radioHold != nil, channel.id == currentChannel?.id {
             if startsAfterCall { return updateNowPlayingInfo() }  // from its saved audio, after the call
             if resumeFromBuffer() { return }
@@ -744,7 +755,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         UserDefaults.standard.set(channel.id, forKey: "lastPlayedChannelID")
         LastPlayedItem.channel(id: channel.id, providerName: channel.providerName).save()
         isActiveSession = false
-        isBuffering = true
+        isBuffering = !startsAfterCall  // a held choice shows Play
         isPlaying = false
         error = nil
         streamBitrateKbps = 0
@@ -1146,6 +1157,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         playbackGeneration += 1
         startsAfterCall = false
         playsThroughCall = false
+        if setAside == nil {  // which still goes at the call's end
+            callWatch?.invalidate()
+            callWatch = nil
+        }
         log.log("pause() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         movingOnSince = nil
         holdAtEndOfItem()

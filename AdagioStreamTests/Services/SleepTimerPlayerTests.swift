@@ -2065,6 +2065,23 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertNil(service.currentChannel)
     }
 
+    /// Next and previous during a call are choices too: the track starts after the call.
+    func testASkipDuringACallStartsAfterIt() async throws {
+        try await playTracks()
+        for (skip, track) in [("next", "b"), ("previous", "a")] {
+            service.sessionAvailableOverride = false
+            try await post(.began)
+            if skip == "next" { service.playNextInQueue() } else { service.playPreviousInQueue() }
+            XCTAssertEqual(service.currentTrack?.id, track, skip)
+            XCTAssertTrue(service.startsAfterCall, skip)
+            try await assertSilent(for: 1, skip)
+            service.sessionAvailableOverride = nil
+            try await post(.ended, shouldResume: true)
+            try await waitForSound()
+            XCTAssertEqual(service.currentTrack?.id, track, skip)
+        }
+    }
+
     /// A book chosen during a VoIP call, which would leave us the session: it waits, keeping its place.
     func testABookChosenDuringACallOpensAtItsPlaceAfterIt() async throws {
         service.callActiveOverride = true

@@ -142,7 +142,7 @@ extension AudioPlayerService {
 
         // .off: existing behaviour — next; stop at end of queue.
         guard repeatMode != .off else {
-            playNextInQueue()
+            goToNextInQueue()
             return
         }
 
@@ -178,6 +178,12 @@ extension AudioPlayerService {
     ///   track exactly as `.off` would (one step forward, stop at end unless
     ///   shuffle provides a wrap).
     public func playNextInQueue() {
+        markChoice()  // via1: a skip during a call starts after it
+        goToNextInQueue()
+    }
+
+    /// `playNextInQueue` without making it a choice, for what follows by itself.
+    internal func goToNextInQueue() {
         guard case .library(let queue, let index) = playbackSource,
               let api = queueAPI else {
             log.log("playNextInQueue: not in library mode — no-op", category: .player)
@@ -216,6 +222,7 @@ extension AudioPlayerService {
     /// - Shuffle off, repeat=.off (or .one): at index 0, restart current track
     ///   (standard iOS Music behaviour).
     public func playPreviousInQueue() {
+        markChoice()  // via1: a skip during a call starts after it
         guard case .library(let queue, let index) = playbackSource,
               let api = queueAPI else {
             log.log("playPreviousInQueue: not in library mode — no-op", category: .player)
