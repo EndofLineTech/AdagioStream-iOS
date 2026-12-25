@@ -50,6 +50,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.sessionAvailableOverride = nil
         service.callActiveOverride = nil
         service.callClock = Date.init
+        service.onSpeakerOverride = nil
         service.directStations = []
         service.updateBufferDuration(previousBuffer)
         speaker?.close()
@@ -671,8 +672,8 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(audioRequests, 1)
     }
 
-    /// Suspended through the call, the app wakes at its end (`.ended`) or when opened. Noticed more
-    /// than 5 minutes after the call was last seen, the choice is forgotten: selected, paused, no label.
+    /// Suspended through the call, the app wakes when opened, or with a late `.ended` (not trusted, PO).
+    /// Noticed more than 5 minutes after the call was last seen, the choice is forgotten: selected, paused, no label.
     func testAChoiceStartsWhenTheAppWakesAfterTheCallButNotLongAfter() async throws {
         for way in ["ended after a long call", "opened soon", "opened late"] {
             service.stopFromUser()
@@ -697,7 +698,7 @@ final class TimeShiftPlayerTests: XCTestCase {
                 clock += 301
                 NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             }
-            if way == "opened late" {
+            if way != "opened soon" {
                 try await pass(2)
                 XCTAssertEqual(speaker.seconds, 0, way)
                 XCTAssertFalse(service.startsAfterCall, way)
@@ -708,6 +709,24 @@ final class TimeShiftPlayerTests: XCTestCase {
                 XCTAssertEqual(service.currentChannel?.id, "other", way)
             }
         }
+    }
+
+    /// Unplugged to the phone during a call: the held choice is cancelled, as by a pause (#93).
+    func testUnpluggingDuringACallCancelsTheHeldChoice() async throws {
+        try await playLive()
+        try await callBegins()
+        service.play(channel: other)
+        XCTAssertTrue(service.startsAfterCall)
+        service.onSpeakerOverride = true
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try await pass(0.3)
+        XCTAssertFalse(service.startsAfterCall)
+        try await callEnds()
+        speaker.clear()
+        try await pass(2.5)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertEqual(service.currentChannel?.id, "other", "still selected")
     }
 
     /// The call is over but not yet noticed: choosing the interrupted station goes on from its saved audio.

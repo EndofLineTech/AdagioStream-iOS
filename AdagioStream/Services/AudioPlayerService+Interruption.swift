@@ -233,7 +233,7 @@ extension AudioPlayerService {
             if reason == .oldDeviceUnavailable {
                 self.movingOnSince = nil
                 if self.isOnSpeaker, self.interruptedSource != nil || self.isActiveSession || self.isBuffering
-                    || self.audiobookSession?.isLoading == true { self.pause() }
+                    || self.audiobookSession?.isLoading == true || self.startsAfterCall { self.pause() }
             }
             self.syncState()
         }
@@ -366,11 +366,8 @@ extension AudioPlayerService {
                 self.interruptionEndedCount += 1
                 // 46u: clear interruption gate so the engine can restart.
                 AudioOutput.shared.noteInterruptionEnded()
-                // via1: iOS wakes the app for this, at the call's end: it was on until now.
-                if self.callWatch != nil {
-                    self.callLastSeenAt = self.callClock()
-                    self.checkCallOver()
-                }
+                // via1: it may come late, so the call counts as last seen when the app last saw it (PO).
+                if self.callWatch != nil { self.checkCallOver() }
                 let options = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
                 // beganCount > endedCount means a prior .began has not yet been
@@ -774,7 +771,7 @@ extension AudioPlayerService {
 
     internal func checkCallOver() {
         if isInCall { return callLastSeenAt = callClock() }
-        guard !(startsAfterCall && isSessionRefused) else { return }
+        if startsAfterCall, isSessionRefused { return callLastSeenAt = callClock() }  // a call CallKit doesn't list
         // PO: noticed long after the call (the app was suspended), it doesn't start hours later.
         let late = callLastSeenAt.map { callClock().timeIntervalSince($0) > 5 * 60 } ?? false
         let starts = startsAfterCall && !late
