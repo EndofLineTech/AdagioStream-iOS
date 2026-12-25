@@ -23,6 +23,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.lastTeardownTime = .distantPast  // no debounce
         service.lastPathReconnectTime = .distantPast
         service.otherAudioPlayingOverride = false
+        service.toast = nil  // one shows for 3 s: not into the next test
         previousBuffer = service.bufferDuration
         service.updateBufferDuration(1)
         speaker = TestSpeaker()
