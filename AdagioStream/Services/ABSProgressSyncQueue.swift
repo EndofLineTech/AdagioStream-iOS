@@ -64,6 +64,7 @@ public actor ABSProgressSyncQueue {
     private var itemsMissing: [String: Date] = [:]
     /// Since when the file can't be read while unlocked, see `setAsideIfStuck`.
     private var unreadableSince: Date?
+    private var setAsideFailed = false
 
     /// A place that can't be sent goes once it is this old (Android's `EXPIRES_AFTER`).
     static let expiresAfter: TimeInterval = 90 * 24 * 60 * 60
@@ -215,6 +216,7 @@ public actor ABSProgressSyncQueue {
     /// could only be theirs, it must not set them back.
     private func settle(_ accounts: [ABSAccount]) {
         loadIfNeeded()
+        rekey(for: accounts.compactMap(\.owner), accounts)
         let before = pending
         pending = pending.compactMap { update in
             guard !isOutdated(update, accounts) else { return nil }
@@ -317,9 +319,11 @@ public actor ABSProgressSyncQueue {
         // Without the salt the account's places would not be told from those of the user it had before.
         guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
-        rekey(for: owner, accounts)
+        rekey(for: [owner], accounts)
+        // Nothing goes without the salt: whose a place is can't be told then.
+        let salted = ABSPlaceSalt.value() != nil
         // Old ones no account here may take go. Not before the accounts are read: then none would seem to.
-        let kept = accounts.isEmpty ? pending : pending.filter { !isExpired($0) || Self.isTaken($0, by: accounts) }
+        let kept = accounts.isEmpty || !salted ? pending : pending.filter { !isExpired($0) || Self.isTaken($0, by: accounts) }
         if kept != pending {
             pending = kept
             persist()
@@ -354,7 +358,7 @@ public actor ABSProgressSyncQueue {
             missing = []
         }
         // An old place for an item its server no longer has can never be sent, unless another account may take it.
-        let gone = mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
+        let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
             && !Self.isTaken($0, by: accounts, but: owner.account) }
         if !gone.isEmpty {
             pending.removeAll(where: gone.contains)
@@ -400,12 +404,13 @@ public actor ABSProgressSyncQueue {
         }
     }
 
-    /// A place stored with the plain hash of builds before 332 gets `owner`'s salted one when it is
-    /// theirs (Android's `rekey`): then the file holds no hash a list of names could be tested against.
+    /// A place stored with the plain hash of builds before 332 gets the salted one of whichever of `owners`
+    /// it is (Android's `rekey`): then the file holds no hash a list of names could be tested against.
     /// One no account here takes keeps its hash, held for no one, until it expires.
-    private func rekey(for owner: ABSPlaceOwner, _ accounts: [ABSAccount]) {
+    private func rekey(for owners: [ABSPlaceOwner], _ accounts: [ABSAccount]) {
         let rekeyed = pending.map { place in
-            guard let key = place.owner, owner.plainKeys(for: place.libraryItemId).contains(key), Self.isFor(place, owner, accounts: accounts),
+            guard let key = place.owner,
+                  let owner = owners.first(where: { $0.plainKeys(for: place.libraryItemId).contains(key) && Self.isFor(place, $0, accounts: accounts) }),
                   let salted = owner.key(for: place.libraryItemId) else { return place }
             var place = place
             place.owner = salted
@@ -432,6 +437,11 @@ public actor ABSProgressSyncQueue {
         do {
             try PersistenceService.shared.setAsideFile(at: fileURL)
         } catch {
+            if !setAsideFailed {  // once: it is tried at every flush
+                let code = (error as NSError).code
+                DebugLogger.shared.log("Audiobook places: the unreadable queue file could not be set aside (\(code))", category: .player)
+            }
+            setAsideFailed = true
             return false
         }
         DebugLogger.shared.log("Audiobook places: the unreadable queue file was set aside; \(pending.count) places queued since are kept",

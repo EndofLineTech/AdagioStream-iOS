@@ -849,7 +849,11 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     override func tearDown() {
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
+        ABSPlaceSalt.load = ABSPlaceSalt.loadFromKeychain
+        ABSPlaceSalt.forgetCached()
     }
+
+    private struct Locked: Error {}
 
     private nonisolated static func data(of request: URLRequest) -> Data {
         var data = request.httpBody ?? Data()
@@ -1064,5 +1068,100 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await queue.flush(via: ann)
         XCTAssertEqual(sent.value.last?.sorted(), ["b", "c"])
         XCTAssertEqual(try stored(), [])
+    }
+
+    // MARK: Review round 2
+
+    /// While the salt can't be read, an account's salted places are still its own, and nothing is
+    /// dropped or re-keyed: whose a place is can't be told then.
+    func testNothingIsDroppedOrRekeyedWithoutTheSalt() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let noKey = AudiobookshelfAPI.queueTest(host: "http:abs", name: "carl", userID: "user-carl")  // no server key
+        await have([ann, bob, noKey])
+        let queue = queue()
+        await queue.enqueue(place("a", at: 30, daysOld: 91), via: ann)
+        var plain = place("p", at: 40, daysOld: 1)
+        plain.account = ann.auth.providerID
+        plain.owner = Self.unsalted("p abs.example id user-ann")
+        await queue.enqueue(place("q", daysOld: 1), via: bob)
+        var places = await queue.snapshot()
+        places.append(plain)
+        try JSONEncoder().encode(places).write(to: file)
+        let before = try stored()
+
+        ABSPlaceSalt.load = { throw Locked() }
+        ABSPlaceSalt.forgetCached()
+        let reloaded = ABSProgressSyncQueue(fileURL: file, accounts: { [accounts] in accounts.value }, now: { [clock] in clock.value })
+        let annsOwn = await reloaded.pendingPosition(forBook: "a", via: ann)
+        XCTAssertEqual(annsOwn, 30, "still ann's")
+        await reloaded.flush(via: noKey)
+        await reloaded.flush(via: ann)
+        XCTAssertEqual(try stored(), before, "nothing dropped or re-keyed")
+
+        ABSPlaceSalt.load = ABSPlaceSalt.loadFromKeychain
+        ABSPlaceSalt.forgetCached()
+        let afterwards = await reloaded.pendingPosition(forBook: "a", via: ann)
+        XCTAssertEqual(afterwards, 30)
+    }
+
+    /// An old place with no owner whose item this server answers 404 for stays while another account,
+    /// whose user can't be told, may take it. On another host: on the same one it would not be ann's.
+    func testAnOldMissingItemStaysWhileAnotherAccountMayTakeIt() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let other = AudiobookshelfAPI.queueTest(host: "https://other.example", name: "ann", userID: "user-ann")
+        await have([ann])
+        accounts.update { $0.append(ABSAccount(id: other.auth.providerID, host: other.host)) }
+        try storeOwnerless([place("gone", daysOld: 91), place("b", daysOld: 1)])
+        items.update { $0 = ["gone": .init(json: "{}", statusCode: 404)] }
+
+        await queue().flush(via: ann)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(try stored().map(\.libraryItemId), ["gone"])
+    }
+
+    /// Each stored account's old plain owners are salted, not only the flushing account's (Android's `rekey`).
+    func testEveryAccountsPlainOwnersAreSalted() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        await have([ann, bob])
+        var annsPlace = place("a", daysOld: 1)
+        annsPlace.account = ann.auth.providerID
+        annsPlace.owner = Self.unsalted("a abs.example id user-ann")
+        var bobsPlace = place("b", daysOld: 1)
+        bobsPlace.account = bob.auth.providerID
+        bobsPlace.owner = Self.unsalted("b abs.example id user-bob")
+        try JSONEncoder().encode([annsPlace, bobsPlace]).write(to: file)
+
+        _ = await queue().pendingPosition(forBook: "a", via: ann)
+        let owners = try stored().compactMap(\.owner)
+        XCTAssertEqual(owners.count, 2)
+        XCTAssertFalse(owners.contains(annsPlace.owner!))
+        XCTAssertFalse(owners.contains(bobsPlace.owner!), "bob's too")
+        let bobs = await queue().pendingPosition(forBook: "b", via: bob)
+        XCTAssertEqual(bobs, 10)
+    }
+
+    /// Delete All My Data forgets the salt, in memory and in the Keychain.
+    func testDeleteAllForgetsTheSalt() async throws {
+        let before = try XCTUnwrap(ABSPlaceSalt.value())
+        await queue().deleteAll()
+        XCTAssertNil(try KeychainService.read(for: ABSPlaceSalt.keychainKey))
+        XCTAssertNotEqual(ABSPlaceSalt.value(), before)
+    }
+
+    /// No answer says nothing of the item: the flush stops and nothing goes.
+    func testNoNetworkStopsTheFlush() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        try storeOwnerless([place("gone", daysOld: 91)])
+        items.update { $0 = ["gone": .init(json: "{}", statusCode: -1)] }
+        let queue = queue()
+        await queue.enqueue(place("mine", daysOld: 1), via: ann)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertFalse(wasSent)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId).sorted(), ["gone", "mine"])
     }
 }
