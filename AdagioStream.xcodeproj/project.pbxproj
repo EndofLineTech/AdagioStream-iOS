@@ -249,6 +249,7 @@
 		9F831368D8598DB26C48DD1B /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBEDEBD30F3138B52EF04EE8 /* CarPlaySceneDelegate.swift */; };
 		9FFB4202AD0D0777D1F2278F /* M3UParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CB97A4EB0205E8425BC244C /* M3UParserTests.swift */; };
 		A07C9BB4C9DABB092A915764 /* RetryableAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4455F7037718720E1C277C69 /* RetryableAsyncImage.swift */; };
+		A089704F2088FA0827190413 /* CarPlayCallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E568E1B587C3A6D388BA6E5 /* CarPlayCallTests.swift */; };
 		A0909B69676AA1A75CD921BD /* DataDeletionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BA6BA55D8B2218DA3C7CE2D /* DataDeletionService.swift */; };
 		A0CAF00D2B2DC85D959B4B9C /* SXMPollIntervalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 244C43F770203AFD860BD380 /* SXMPollIntervalTests.swift */; };
 		A0CE5E379EAEA711C3F45A9C /* TimeShiftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8554BAE98D355132C30F563 /* TimeShiftStore.swift */; };
@@ -517,6 +518,7 @@
 		4B04F3504B6EB6AAE7863CE0 /* SubsonicAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubsonicAuth.swift; sourceTree = "<group>"; };
 		4CD0AB33DF196CE170D8ACC1 /* PodcastLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodcastLibraryView.swift; sourceTree = "<group>"; };
 		4CD580FC83CC64AAAFBBDEBF /* AdagioStream-tvOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "AdagioStream-tvOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		4E568E1B587C3A6D388BA6E5 /* CarPlayCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayCallTests.swift; sourceTree = "<group>"; };
 		5007C81620324434051842F8 /* AdagioStartupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdagioStartupView.swift; sourceTree = "<group>"; };
 		50B9071883F9E42202D03D07 /* CarPlayTemplateManager+Podcasts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CarPlayTemplateManager+Podcasts.swift"; sourceTree = "<group>"; };
 		51808220BB911CE9EE64DA27 /* LiveStreamFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStreamFormatTests.swift; sourceTree = "<group>"; };
@@ -1067,6 +1069,7 @@
 		9E85522650FFA4CE86645183 /* Utilities */ = {
 			isa = PBXGroup;
 			children = (
+				4E568E1B587C3A6D388BA6E5 /* CarPlayCallTests.swift */,
 				7B9F3A657655CE2B8BEAB089 /* CarPlayChannelSearchTests.swift */,
 				625B0047A466E4C6BA6ACCFA /* CarPlayMusicBrowseTests.swift */,
 				D745754F18FA2018BD379BFC /* CarPlayPlaybackErrorAlertTests.swift */,
@@ -1555,6 +1558,7 @@
 				357CC4FD067139929EF98B2D /* AudiobookshelfRecentEpisodesConcurrencyTests.swift in Sources */,
 				4E665C3982C0C86EFB6D5512 /* AudiobookshelfSaveTests.swift in Sources */,
 				B87CF90DEAD314B5F366FFB2 /* BrowsePaginationTests.swift in Sources */,
+				A089704F2088FA0827190413 /* CarPlayCallTests.swift in Sources */,
 				F6E1FFFDBB22ED264CD2C15C /* CarPlayChannelSearchTests.swift in Sources */,
 				8432DCB7AEC1149AD0CE3B16 /* CarPlayMusicBrowseTests.swift in Sources */,
 				637CE1E01C7571BEC28DD80F /* CarPlayPlaybackErrorAlertTests.swift in Sources */,
