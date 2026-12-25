@@ -196,12 +196,12 @@ struct MiniPlayerView: View {
             Button {
                 audioPlayer.togglePlayPause(fromApp: true)
             } label: {
-                Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: audioPlayer.buttonPauses ? "pause.fill" : "play.fill")
                     .font(.title3)
                     .frame(width: buttonSize, height: buttonSize)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             // Stop button
             Button {

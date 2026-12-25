@@ -700,7 +700,7 @@ class CarPlayTemplateManager: NSObject {
                 guard let book, let self, self.mayStartCarPlayResume() else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing audiobook \"\(book.title)\"", category: .carplay)
                 // playAudiobook owns resume-position math (server currentTime /
-                // offline pending / book record) — not reimplemented here.
+                // offline pending / own download place) — not reimplemented here.
                 self.audioPlayer.playAudiobook(book, via: api)
             }
 
