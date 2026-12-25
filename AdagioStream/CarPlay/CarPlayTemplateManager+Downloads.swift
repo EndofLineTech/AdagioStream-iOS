@@ -40,32 +40,31 @@ extension CarPlayTemplateManager {
     /// An account's name, or "Audiobookshelf" when it is empty or could show its address or login:
     /// as Android's `exportedAccountName`, it holds `://`, `@`, the user name, or a 3+ character piece
     /// of the address (split at `/?&=#:@;`, also percent-decoded), or is shaped like a host (`example.tv`,
-    /// `10.0.0.5:8000`). Also (iOS only, a gap on Android) a 3+ character name inside such a piece: `Example`.
+    /// `10.0.0.5:8000`). Also a 3+ character name inside the host: `Example` (Android bead ss6w).
     // ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side, as Android.
     nonisolated static func downloadAccountLabel(_ provider: Provider) -> String {
         let name = provider.name.trimmingCharacters(in: .whitespaces)
         var tokens: [String] = []
+        var hostName = ""
         if case .audiobookshelf(let host, let username, _) = provider.type {
+            hostName = host.host ?? ""
             tokens = host.absoluteString.split(whereSeparator: { "/?&=#:@;".contains($0) }).map(String.init).filter { $0.count >= 3 }
             tokens += tokens.compactMap { $0.removingPercentEncoding }
             if !username.isEmpty { tokens.append(username) }
         }
         let holdsLogin = (["://", "@"] + tokens).contains { name.localizedCaseInsensitiveContains($0) }
-        let partOfAddress = name.count >= 3 && tokens.contains { $0.localizedCaseInsensitiveContains(name) }
+        let partOfHost = name.count >= 3 && hostName.localizedCaseInsensitiveContains(name)
         let hostShaped = name.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$"#, options: [.regularExpression, .caseInsensitive]) != nil
-        return name.isEmpty || holdsLogin || partOfAddress || hostShaped ? "Audiobookshelf" : name
+        return name.isEmpty || holdsLogin || partOfHost || hostShaped ? "Audiobookshelf" : name
     }
 
     /// Root shows Downloads only when something is listed, as Podcasts needs a library.
     nonisolated static func rootShowsDownloads(_ rows: [CarPlayDownloadRow]) -> Bool { !rows.isEmpty }
 
-    enum DownloadTapAction: Equatable { case play, refuse(String) }
-
-    /// A tap never does nothing (Android's `tellCarAccountGone` and coordinator): no account →
-    /// removed; files gone → play streams it, or offline says the download is incomplete.
-    nonisolated static func downloadTapAction(hasAccount: Bool, hasCompleteFiles: Bool, offlineMode: Bool) -> DownloadTapAction {
-        guard hasAccount else { return .refuse("This account was removed.") }
-        return hasCompleteFiles || !offlineMode ? .play : .refuse("This download is incomplete.")
+    /// A tap with no account (removed, or not read yet) says so, never nothing (Android's
+    /// `tellCarAccountGone`). With one, the play funnel decides, its offline copy included.
+    nonisolated static func downloadTapRefusal(hasAccount: Bool) -> String? {
+        hasAccount ? nil : "This account was removed."
     }
 
     /// Rows, refreshed only when what they show changes.
@@ -108,18 +107,13 @@ extension CarPlayTemplateManager {
 
     private func playDownload(_ row: CarPlayDownloadRow) {
         let api = providerManager.audiobookshelfAPI(accountID: row.accountID)
-        // The published row, files present or not: a finished copy whose files went missing still streams.
-        let record = DownloadManager.shared.downloadRecord(id: row.recordID, accountID: row.accountID)
-        let action = Self.downloadTapAction(
-            hasAccount: api != nil,
-            hasCompleteFiles: record?.allFilesPresent == true,
-            offlineMode: audioPlayer.settingsViewModel?.settings.offlineMode ?? false
-        )
-        guard case .play = action, let api, let record else {
-            // A row deleted since the list was built has nothing left to play either.
-            if case .refuse(let message) = action { presentPlaybackErrorAlert(message) } else { presentPlaybackErrorAlert("This download is incomplete.") }
+        if let refusal = Self.downloadTapRefusal(hasAccount: api != nil) {
+            presentPlaybackErrorAlert(refusal)
             return
         }
+        // Gone since the list was built: the list refreshes without it. Files missing: the funnel
+        // streams it, or offline says "This audiobook/episode isn't downloaded…", as Android.
+        guard let api, let record = DownloadManager.shared.downloadRecord(id: row.recordID, accountID: row.accountID) else { return }
         log.log("Downloads: play \"\(record.title)\"", category: .carplay)
         if let (episode, context) = record.reconstructedEpisode() {
             audioPlayer.playPodcastEpisode(episode, via: api, context: context)

@@ -79,21 +79,27 @@ final class CarPlayDownloadsTests: XCTestCase {
     }
 
     /// No account (removed, or not read yet): the tap says so, never nothing (Android's `tellCarAccountGone`).
+    /// With one, the play funnel decides, offline copy included ("This audiobook isn't downloaded…").
     func testATapWithNoAccountSaysItWasRemoved() {
-        for files in [true, false] {
-            for offline in [true, false] {
-                XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: false, hasCompleteFiles: files, offlineMode: offline),
-                               .refuse("This account was removed."))
-            }
-        }
+        XCTAssertEqual(CarPlayTemplateManager.downloadTapRefusal(hasAccount: false), "This account was removed.")
+        XCTAssertNil(CarPlayTemplateManager.downloadTapRefusal(hasAccount: true))
     }
 
-    /// A finished row whose files went missing streams online; offline it says so (Android's coordinator).
-    func testATapOnAMissingDownloadStreamsOrSaysItIsIncomplete() {
-        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: true, offlineMode: true), .play)
-        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: false, offlineMode: false), .play)
-        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: false, offlineMode: true),
-                       .refuse("This download is incomplete."))
+    private func label(_ name: String, _ host: String, user: String = "bob") -> String {
+        CarPlayTemplateManager.downloadAccountLabel(
+            Provider(name: name, type: .audiobookshelf(host: URL(string: host)!, username: user, password: "pw")))
+    }
+
+    func testANameHoldingTheLoginOrAnAddressShapeShowsTheDefault() {
+        XCTAssertEqual(label("bob's shelf", "https://abs.example.com"), "Audiobookshelf")
+        XCTAssertEqual(label("my://shelf", "https://abs.example.com"), "Audiobookshelf")
+        XCTAssertEqual(label("me@home", "https://abs.example.com"), "Audiobookshelf")
+    }
+
+    /// Only the host is checked for holding the name (bead ss6w on Android): a path or query word is no host.
+    func testAnOrdinaryNameShowsBesideAPath() {
+        XCTAssertEqual(label("Car", "https://abs.example.com/library"), "Car")
+        XCTAssertEqual(label("Books", "https://x.com/audiobookshelf"), "Books")
     }
 
     /// The place of a playing download is saved every ~20 s: that must not reload the car's list.
