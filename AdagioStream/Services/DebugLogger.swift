@@ -327,9 +327,10 @@ extension DebugLogger {
 
     private static let headerPattern = pattern(#"((?:Authorization\W{1,10}Basic|Bearer)\s+)\S+"#)
 
-    /// JSON's `\/`, escaped any number of times, and `\u0026` and the like for `# % & / : = ? @`.
+    /// JSON's `\/`, escaped any number of times, and `\u0026` and the like for `# % & / : = ? @`, and Gson's `' < >`
+    /// (as Android i950).
     private static let escapedSlashPattern = pattern(#"(?<!\\)\\++/"#)
-    private static let escapedDelimiterPattern = pattern(#"(?<!\\)\\++u00(2[356f]|3[adf]|40)"#)
+    private static let escapedDelimiterPattern = pattern(#"(?<!\\)\\++u00(2[3567f]|3[acdef]|40)"#)
     private static let tokenPattern = pattern(#"\S+"#)
 
     /// A percent-encoded address matches none of the patterns, so each token with a `%` is decoded and looked at

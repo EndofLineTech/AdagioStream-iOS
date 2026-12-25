@@ -277,5 +277,15 @@ final class CarPlayReconnectResumeTests: XCTestCase {
         XCTAssertFalse(mayStart(connected: false), "the car disconnected during the fetch")
         XCTAssertFalse(mayStart(waited: Decision.carPlayResumeLimit))
     }
+
+    // MARK: - The startup station (parity-ejz, as Android #148)
+
+    func testTheStartupStationDoesNotStartDuringACallOrRingtone() {
+        XCTAssertFalse(Decision.startupStationMayStart(interrupted: true))
+    }
+
+    func testTheStartupStationStartsWhenNoCallIsOn() {
+        XCTAssertTrue(Decision.startupStationMayStart(interrupted: false))
+    }
 }
 #endif

@@ -486,6 +486,10 @@ class CarPlayTemplateManager: NSObject {
               let streamID = startupStreamID,
               !providerManager.visibleChannels.isEmpty else { return }
         hasAttemptedStartupStream = true
+        guard Self.startupStationMayStart(interrupted: AudioOutput.shared.isInterrupted) else {
+            log.log("Startup channel: not starting during a call", category: .carplay)
+            return
+        }
         // Play in background without navigating to Now Playing —
         // keeps the user on the channel list so they can quickly switch
         if let channel = providerManager.channel(savedAs: streamID),
@@ -499,6 +503,12 @@ class CarPlayTemplateManager: NSObject {
                 self?.audioPlayer.refreshNowPlayingInfo()
             }
         }
+    }
+
+    /// Not during a call or ringtone, as the reconnect resume and Android (parity-ejz). One try per connection:
+    /// skipped, it doesn't start when the call ends, as Android #148.
+    nonisolated static func startupStationMayStart(interrupted: Bool) -> Bool {
+        !interrupted
     }
 
     // MARK: - CarPlay-reconnect resume (beads_mobilemusic-cpr)
