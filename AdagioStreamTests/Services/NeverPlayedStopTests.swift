@@ -243,6 +243,36 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertFalse(service.isBuffering, "Must not leave a spinner up forever")
     }
 
+    /// parity-fu3: a library error before anything played says so, and halts.
+    func testLibraryErrorBeforePlayingShowsCouldNotBePlayed() {
+        activateLibrary(decodedSoFar: 0)
+        vlc(.error, readBytes: 120_000, playedBuffers: 0, timeMs: 0)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertEqual(service.error, neverPlayedMessage)
+        XCTAssertEqual(service.currentQueueIndex, 0, "An error must not auto-advance")
+        XCTAssertFalse(service.isActiveSession)
+        XCTAssertFalse(service.isBuffering)
+    }
+
+    /// parity-fu3: a library error mid-track shows "Playback error" and halts.
+    func testLibraryErrorMidTrackShowsPlaybackError() {
+        activateLibrary(decodedSoFar: 800)
+        vlc(.error, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
+
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertEqual(service.error, "Playback error")
+        XCTAssertEqual(service.currentQueueIndex, 0, "An error must not auto-advance")
+        XCTAssertFalse(service.isPlaying)
+        XCTAssertFalse(service.isBuffering)
+    }
+
     func testLibraryRealEndStillAdvances() {
         activateLibrary(decodedSoFar: 800)
         vlc(.ended, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
