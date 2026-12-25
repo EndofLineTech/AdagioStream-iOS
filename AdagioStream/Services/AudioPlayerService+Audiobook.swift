@@ -166,12 +166,20 @@ extension AudioPlayerService {
     // MARK: - Pure helpers (unit-tested)
 
     /// Resume-position precedence (yu8.3): an explicit override wins, then the
-    /// server's `/play` currentTime (seeded from user progress), then the last
-    /// cached book record. `nil` server value falls through. A finished item
+    /// server's `/play` currentTime (seeded from user progress), then the caller's
+    /// fallback (an episode's own progress; 0 for a book, gsvg). `nil` falls through. A finished item
     /// (of `total` seconds) starts over: its very end can't be opened.
     static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double, total: Double = .infinity) -> Double {
         let position = override ?? sessionCurrentTime ?? bookCurrentTime
         return position >= total - SleepTimer.endTolerance ? 0 : position
+    }
+
+    /// Offline resume for a downloaded book (beads_mobilemusic-gsvg): an explicit override, else
+    /// the later of the queued offline place and this user's own download place, else 0. Never the
+    /// library cache's `book.currentTime`: that table is keyed by book id alone, so its place may
+    /// be another user's or another account's.
+    static func downloadedBookResume(override: Double?, pending: Double?, download: AudiobookDownloadRecord, users: [String], total: Double) -> Double {
+        resumePosition(override: override, sessionCurrentTime: maxIgnoringNil(pending, download.place(by: users)), bookCurrentTime: 0, total: total)
     }
 
     /// `timeListened` for a sync: seconds advanced since the last sync, clamped
@@ -255,13 +263,14 @@ extension AudioPlayerService {
                     return
                 }
                 // Resume point: explicit override → offline-max (unflushed) →
-                // server currentTime → book record. Never rewind past a position
-                // the user reached offline (ymf.6).
+                // server currentTime → 0. Never rewind past a position the user
+                // reached offline (ymf.6). Not `book.currentTime`: the library
+                // cache has no owner (beads_mobilemusic-gsvg).
                 let resume = AudioPlayerService.resumePosition(
                     override: startGlobalTime ?? here,
                     sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime),
-                    bookCurrentTime: book.currentTime,
-                total: timeline.totalDuration
+                    bookCurrentTime: 0,
+                    total: timeline.totalDuration
                 )
                 guard let located = timeline.locate(global: resume) else { return }
 
@@ -313,7 +322,7 @@ extension AudioPlayerService {
     /// (uxi: the local resume cache, updated on EVERY sync — online or
     /// offline) closes the gap where the last play was online and the queue
     /// has nothing: `max(queue, record)` so neither source can rewind the
-    /// other. `book.currentTime` (server/library cache) is the final fallback.
+    /// other. Else 0: never `book.currentTime`, the library cache has no owner (gsvg).
     public func playDownloadedAudiobook(_ book: Audiobook, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil) {
         let timeline = download.timeline()
         guard !timeline.files.isEmpty else {
@@ -327,13 +336,9 @@ extension AudioPlayerService {
             let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
             // Only this user's saved place: an edit to another user keeps the account (beads_mobilemusic-fj7w).
             let users = await api.auth.users()
-            let saved = download.place(by: users)
             guard self.playbackGeneration == generation else { return }
-            let resume = AudioPlayerService.resumePosition(
-                override: startGlobalTime,
-                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, saved),
-                bookCurrentTime: book.currentTime,
-                total: timeline.totalDuration
+            let resume = AudioPlayerService.downloadedBookResume(
+                override: startGlobalTime, pending: offlinePending, download: download, users: users, total: timeline.totalDuration
             )
             guard let located = timeline.locate(global: resume) else { return }
 
