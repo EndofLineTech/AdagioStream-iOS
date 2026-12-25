@@ -27,7 +27,7 @@
 //
 // As on Android since beads_adagio-nvm4 (beads_mobilemusic-wt8l): a place goes when its server takes
 // it, or when it is older than `expiresAfter` and can't be sent: no account here may take it, or its
-// server answered 404 for its item. The owner hash is salted (`ABSPlaceSalt`), and a file that stays
+// server answered 403, 404 or 410 for its item. The owner hash is salted (`ABSPlaceSalt`), and a file that stays
 // unreadable is set aside, see `setAsideIfStuck`.
 
 import Foundation
@@ -334,10 +334,13 @@ public actor ABSProgressSyncQueue {
                 there.insert(item)
             } else if itemsMissing[asked(item)].map({ now().timeIntervalSince($0) < Self.askAgainAfter }) != true {
                 do {
-                    switch try await api.hasItem(id: item) {
-                    case true?: there.insert(item); itemsThere.insert(asked(item)); itemsMissing[asked(item)] = nil
-                    case false?: missing.insert(item); itemsMissing[asked(item)] = now()
-                    case nil: break  // neither: not sent now, not missing
+                    if try await api.hasItem(id: item) {
+                        there.insert(item)
+                        itemsThere.insert(asked(item))
+                        itemsMissing[asked(item)] = nil
+                    } else {
+                        missing.insert(item)
+                        itemsMissing[asked(item)] = now()
                     }
                 } catch {
                     for item in missing { itemsMissing[asked(item)] = nil }  // may be the same trouble

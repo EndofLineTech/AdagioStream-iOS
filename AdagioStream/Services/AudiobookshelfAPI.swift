@@ -93,9 +93,9 @@ public struct AudiobookshelfAPI {
 
     /// Whether this user's server has the item, for the progress queue (Android's `hasItem`, beads_adagio-nvm4):
     /// `GET /api/items/{id}`, not expanded, and only its `id` read, so an item of any shape counts. False on a
-    /// 404 only; nil on another 4xx, which says neither. Throws on a 5xx, no answer, or an answer that isn't
-    /// this item (a Wi-Fi's sign-in page): it says nothing of the item, and the flush stops.
-    func hasItem(id: String) async throws -> Bool? {
+    /// 403, 404 or 410: not there, or not this user's. Throws on any other answer, such as a 5xx, no answer or
+    /// one that isn't this item (a Wi-Fi's sign-in page): it says nothing of the item, and the flush stops.
+    func hasItem(id: String) async throws -> Bool {
         guard let url = buildURL("/api/items/\(id)", query: [:]) else { throw APIError.invalidURL }
         let (data, http): (Data, HTTPURLResponse)
         do {
@@ -109,8 +109,7 @@ public struct AudiobookshelfAPI {
             do { found = try JSONDecoder().decode(ABSIdentified.self, from: data) } catch { throw APIError.decodingError(error) }
             guard found.id == id else { throw APIError.serverError(statusCode: http.statusCode) }
             return true
-        case 404: return false
-        case 400...499: return nil
+        case 403, 404, 410: return false
         default: throw APIError.serverError(statusCode: http.statusCode)
         }
     }

@@ -924,20 +924,37 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         XCTAssertEqual(left, ["old"])
     }
 
-    /// An old place for an item its server answers 404 for can never be sent: it goes. A young one,
-    /// or one whose server answered something else, stays.
+    /// An old place for an item its server answers 403, 404 or 410 for (not there, or not this user's)
+    /// can never be sent: it goes, as on Android. A young one stays.
     func testAnOldPlaceForAMissingItemGoes() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         await have([ann])
-        try storeOwnerless([place("gone", daysOld: 91), place("young", daysOld: 10), place("forbidden", daysOld: 91), place("b", daysOld: 1)])
+        try storeOwnerless([place("gone", daysOld: 91), place("young", daysOld: 10), place("forbidden", daysOld: 91),
+                            place("removed", daysOld: 91), place("youngForbidden", daysOld: 10), place("b", daysOld: 1)])
         items.update { $0 = ["gone": .init(json: "{}", statusCode: 404), "young": .init(json: "{}", statusCode: 404),
-                             "forbidden": .init(json: "{}", statusCode: 403)] }
+                             "forbidden": .init(json: "{}", statusCode: 403), "removed": .init(json: "{}", statusCode: 410),
+                             "youngForbidden": .init(json: "{}", statusCode: 403)] }
         let queue = queue()
 
         await queue.flush(via: ann)
         XCTAssertEqual(sent.value, [["b"]])
         let left = try stored().map(\.libraryItemId).sorted()
-        XCTAssertEqual(left, ["forbidden", "young"])
+        XCTAssertEqual(left, ["young", "youngForbidden"])
+    }
+
+    /// Another 4xx says nothing of the item: the flush stops and nothing goes, as on Android.
+    func testAnother4xxStopsTheFlush() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        try storeOwnerless([place("odd", daysOld: 91)])
+        items.update { $0 = ["odd": .init(json: "{}", statusCode: 400)] }
+        let queue = queue()
+        await queue.enqueue(place("mine", daysOld: 1), via: ann)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertFalse(wasSent)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId).sorted(), ["mine", "odd"])
     }
 
     /// A wrong address or a proxy answers 404 for everything: when no item is there and the server
