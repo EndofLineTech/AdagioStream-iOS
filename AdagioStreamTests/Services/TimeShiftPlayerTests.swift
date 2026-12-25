@@ -659,6 +659,19 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.callActiveOverride = false
     }
 
+    /// Set aside for a choice during a call, the held station's queued audio is dropped before its
+    /// hold ends: nothing of it may come out while the choice waits (CI #96 heard 12 ms of it).
+    func testSettingTheSavedAudioAsideLetsNoneOfItOut() async throws {
+        try await playLive()
+        try await callBegins()
+        XCTAssertGreaterThan(VLCAudioCallbackBridge.bufferedFrames, 0, "held audio waits in the ring")
+        service.startsAfterCall = true
+        service.setAsideSavedAudio()
+        XCTAssertNil(service.radioHold)
+        XCTAssertEqual(VLCAudioCallbackBridge.bufferedFrames, 0, "nothing queued behind the open output")
+        service.stop()
+    }
+
     /// LIVE during a VoIP call that leaves us the session keeps the saved audio, as during any call.
     func testLiveDuringAVoIPCallKeepsTheSavedAudio() async throws {
         try await playLive()

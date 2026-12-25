@@ -959,13 +959,20 @@ final class SleepTimerPlayerTests: XCTestCase {
             if item == "slow" {
                 try await wait { server.requests.contains { $0.path.contains("/play") } }
             }
+            XCTAssertTrue(service.isPlaying || service.isBuffering, "plays or opens: \(item)")
+            speaker.clear()
             unplug()
+            // The pause is a main-actor hop away: until then the episode's last second, still
+            // queued, goes on as it was. Only "slow" has nothing playing, so all of it counts there.
+            try await wait { !service.isPlaying && !service.isBuffering }
+            if item == "slow" { XCTAssertEqual(speaker.seconds, 0, "nothing starts before the pause") }
             try await assertSilent(for: 1.5, item)
             XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
         }
         service.stopFromUser()
         try await playTracks()
         unplug()
+        try await wait { !service.isPlaying }
         try await assertSilent(for: 1.5, "music")
     }
 

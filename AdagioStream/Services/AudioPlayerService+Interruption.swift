@@ -755,6 +755,7 @@ extension AudioPlayerService {
         guard startsAfterCall, setAside == nil, let channel = currentChannel, let hold = radioHold, let stream = liveStream else { return }
         setAside = (channel, hold, stream, liveStreamID)
         liveStream = nil  // its capture goes on; its events wait, see handleCapture
+        VLCAudioCallbackBridge.detachPlayer()  // before the hold ends: none of its queued audio may come out
         radioHold = nil
         holdTimer?.invalidate()
         holdTimer = nil
