@@ -31,6 +31,6 @@ At `startup` tier, the baseline expectations that are currently **unmet** (track
 | Credential storage | `KeychainService.swift` + iOS Keychain | startup | Stores provider credentials (Xtream user/pass, planned Navidrome). Security-critical. |
 | Local persistence | `PersistenceService.swift` + App Support JSON | startup | Non-secret app data (settings, favorites, groups, loved songs, custom playlists). |
 | Navidrome / Subsonic (planned) | new `NavidromeAPI` + new local music store | startup | On-demand music library + queue + offline downloads. Epics `a6f, 0xy, d6q, 1x1, msl, 65x, l31, 8rg`. |
-| CI/CD | `.github/workflows/{tests,lint,codeql}.yml`, `ci_scripts/` | startup | GitHub Actions: XCTest suite + SwiftLint on push/PR to `main`/`dev`; `main` requires both checks to merge (branch protection), CodeQL (SAST); Xcode Cloud TestFlight delivery. |
+| CI/CD | `.github/workflows/{tests,lint,codeql}.yml`, `ci_scripts/` | startup | GitHub Actions: XCTest suite + SwiftLint on PRs to `main`/`dev` and pushes to `main` (not pushes to `dev`; the PR run covers it); `main` requires both checks to merge (branch protection), CodeQL (SAST); Xcode Cloud TestFlight delivery. |
 | xmplaylist.com integration | `SXMMetadataService.swift` | external (best-effort) | Unowned 3rd-party SiriusXM metadata. Degrades gracefully; cannot impose our rigor on it. |
 | ESPN scores integration | `ESPNScoreService.swift` | external (best-effort) | Unowned 3rd-party scores. Degrades gracefully. |

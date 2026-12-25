@@ -14,6 +14,12 @@ public enum Constants {
     /// Old default kept only so the one-time migration in SettingsViewModel
     /// can recognize unmodified-from-old-default values and bump them up.
     public static let legacyDefaultBufferDuration: TimeInterval = 2.0
+    /// The buffer setting's range in seconds (parity-t68.62). tvOS keeps its 1 s choice.
+    #if os(tvOS)
+    public static let bufferDurationRange: ClosedRange<TimeInterval> = 1...15
+    #else
+    public static let bufferDurationRange: ClosedRange<TimeInterval> = 2...15
+    #endif
 
     /// Filenames in app-support storage and account keys in the Keychain.
     /// Do NOT rename these — they identify persisted user data.

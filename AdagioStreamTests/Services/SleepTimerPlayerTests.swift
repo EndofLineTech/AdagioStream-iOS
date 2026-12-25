@@ -1254,6 +1254,22 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01)
     }
 
+    /// Paused, the player's time is never the place, even once the target is let go: the place
+    /// saved, the place sent and the place Play goes on from are one (beads_mobilemusic-izn9).
+    func testThePausedPlaceIsNotThePlayersLateTime() async throws {
+        try await playBook([], at: 5)
+        service.pause()
+        let place = service.audiobookGlobalTime
+        XCTAssertGreaterThan(place, 4.5)
+        // A player whose time is another than the place (0), and the target let go, as a late time does.
+        service.retirePlayer()
+        service.audiobookTarget = nil
+        service.syncAudiobookProgress(force: true)
+        XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, place, accuracy: 0.01, "sent")
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, place, accuracy: 0.01, "saved")
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01, "where Play goes on")
+    }
+
     func testAPauseDuringTheLookupKeepsTheDownload() async throws {
         let settings = SettingsViewModel(audioPlayer: service, providerManager: .shared, settingsFilename: "unused.json", automaticallyLoad: false)
         settings.settings.autoDeleteEpisodeAfterPlayed = true

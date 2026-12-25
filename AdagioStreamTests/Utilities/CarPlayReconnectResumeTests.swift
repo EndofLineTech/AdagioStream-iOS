@@ -236,5 +236,46 @@ final class CarPlayReconnectResumeTests: XCTestCase {
         XCTAssertTrue(Decision.isInCarPlayResumeTime(waited: justInTime))
         XCTAssertFalse(Decision.isInCarPlayResumeTime(waited: Decision.carPlayResumeLimit), "a late book or track lookup starts nothing")
     }
+
+    // MARK: - At the decision and after the fetch (beads_mobilemusic-nr54)
+
+    func testAChoicePauseOrStopDuringTheFetchStartsNothing() {
+        // The listener's own book is still opening (nothing playing yet), or they
+        // paused or stopped: the generation moved, so the resume starts nothing.
+        XCTAssertFalse(Decision.carPlayResumeMayStart(
+            generationBefore: 7, generationNow: 8,
+            somethingPlaying: false, interrupted: false, connected: true, waited: .zero
+        ))
+    }
+
+    func testAChoicePauseOrStopWhileWaitingForTheAccountsStartsNothing() {
+        // generationBefore is the one at connect: a book picked during the wait
+        // (still opening, so nothing plays yet) or a pause or stop then changed it.
+        // Checked at the decision, so a channel, which needs no fetch, can't play over it.
+        let atConnect = 3
+        XCTAssertFalse(Decision.carPlayResumeMayStart(
+            generationBefore: atConnect, generationNow: atConnect + 1,
+            somethingPlaying: false, interrupted: false, connected: true, waited: .seconds(12)
+        ))
+        XCTAssertTrue(Decision.carPlayResumeMayStart(
+            generationBefore: atConnect, generationNow: atConnect,
+            somethingPlaying: false, interrupted: false, connected: true, waited: .seconds(12)
+        ), "nobody did anything: the normal resume still starts")
+    }
+
+    func testTheResumeStartsOnlyIfNothingChangedDuringTheFetch() {
+        func mayStart(playing: Bool = false, interrupted: Bool = false, connected: Bool = true,
+                      waited: Duration = .zero) -> Bool {
+            Decision.carPlayResumeMayStart(
+                generationBefore: 7, generationNow: 7, somethingPlaying: playing,
+                interrupted: interrupted, connected: connected, waited: waited
+            )
+        }
+        XCTAssertTrue(mayStart())
+        XCTAssertFalse(mayStart(playing: true))
+        XCTAssertFalse(mayStart(interrupted: true), "a call that started during the fetch")
+        XCTAssertFalse(mayStart(connected: false), "the car disconnected during the fetch")
+        XCTAssertFalse(mayStart(waited: Decision.carPlayResumeLimit))
+    }
 }
 #endif

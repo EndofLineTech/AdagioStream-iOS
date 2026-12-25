@@ -2,7 +2,7 @@ name: Lint
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     # Board/docs-only pushes don't need a macOS runner. Not on pull_request:
     # main's branch protection requires "SwiftLint", so a skipped PR run would block merge.
     paths-ignore: ['.beads/**', '**/*.md', 'docs/**']

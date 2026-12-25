@@ -174,6 +174,37 @@ final class AudiobookSyncTests: XCTestCase {
         let r = AudioPlayerService.resumePosition(override: nil, sessionCurrentTime: seeded, bookCurrentTime: 0)
         XCTAssertEqual(r, 640, accuracy: 0.001)
     }
+
+    // MARK: - gsvg: the library cache's book.currentTime has no owner
+
+    private func download(place: TimeInterval?, by users: [String]) -> AudiobookDownloadRecord {
+        var d = AudiobookDownloadRecord(id: "book-1", title: "T", status: .completed, files: [], chapters: [],
+                                        createdAt: 0, updatedAt: 0, currentTime: place, accountID: "account-a")
+        d.placeUser = place == nil ? nil : AudiobookDownloadRecord.placeUser(for: users)
+        return d
+    }
+
+    func testDownloadedBookNeverResumesAtCachedBookPlace() throws {
+        // The cache row (keyed by book id only) holds Ann's 500; Bob has no place of his own.
+        let cached = Audiobook(id: "book-1", libraryItemId: "book-1", libraryId: "lib", title: "T", duration: 1000, currentTime: 500, updatedAt: 0)
+        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: download(place: nil, by: []), users: ["id bob"], total: try XCTUnwrap(cached.duration))
+        XCTAssertEqual(r, 0, accuracy: 0.001, "no per-user place and no queue: start at 0, never the cache's 500")
+    }
+
+    func testDownloadedBookIgnoresAnotherUsersDownloadPlace() {
+        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: download(place: 500, by: ["id ann"]), users: ["id bob"], total: 1000)
+        XCTAssertEqual(r, 0, accuracy: 0.001)
+    }
+
+    func testDownloadedBookResumesAtQueuedPlaceWithoutPerUserPlace() {
+        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: 320, download: download(place: nil, by: []), users: ["id bob"], total: 1000)
+        XCTAssertEqual(r, 320, accuracy: 0.001)
+    }
+
+    func testDownloadedBookResumesAtOwnPlace() {
+        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: download(place: 640, by: ["id bob"]), users: ["id bob"], total: 1000)
+        XCTAssertEqual(r, 640, accuracy: 0.001)
+    }
 }
 
 // MARK: - beads_mobilemusic-jl5g: a place goes only to its own account on its own server

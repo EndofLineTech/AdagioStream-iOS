@@ -305,7 +305,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             }
         }
     }
-    private var lastToggleTime: Date = .distantPast
+    internal var lastToggleTime: Date = .distantPast
     internal var lastLoggedVLCState: VLCMediaPlayerState?
     internal var channelChangeRetryCount = 0
     internal var vlcZeroByteRetryCount = 0
@@ -464,7 +464,20 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// completion, failure, or timeout. `reconnectGuardStaleAfter` is a
     /// staleness escape so a bug that forgets to clear the flag can't wedge
     /// recovery forever.
-    internal var reconnectInFlightSince: Date?
+    internal var reconnectInFlightSince: Date? {
+        // n1y3: buttonPauses reads it, and the guard can change on its own (a
+        // deferred reconnect giving up, a reclaim), so the controls redraw on
+        // every change, and once more when this claim goes stale.
+        didSet {
+            objectWillChange.send()
+            guard let claimed = reconnectInFlightSince else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + reconnectGuardStaleAfter + 1) { [weak self] in
+                guard let self, self.reconnectInFlightSince == claimed else { return }
+                self.objectWillChange.send()
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
     /// Longest bound of any single retry path (deferred reconnect polls for
     /// up to `deferredReconnectMaxAttempts` seconds) plus margin. A guard
     /// older than this is treated as stale/abandoned and ignored.
@@ -1129,6 +1142,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             holdRadio(.paused, buffering: bufferingRadio)
             return
         }
+        cancelPendingStarts()
         discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
@@ -1198,6 +1212,28 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         play(channel: channel)
     }
 
+    /// beads_mobilemusic-n1y3 (parity-t68.64): whether the play/pause control
+    /// pauses. Its icon, its VoiceOver label, the lock screen / CarPlay state
+    /// and togglePlayPause() all come from here, so a station that is still
+    /// connecting, or has a retry pending, shows Pause, as a tap cancels the
+    /// start. An error with nothing pending shows Play, and a tap reopens.
+    /// Android: PlaybackContract.buttonPauses (sb7a).
+    nonisolated static func buttonPauses(isPlaying: Bool, isBuffering: Bool, isActiveSession: Bool,
+                                         isLoadingBook: Bool, hasError: Bool, reconnectPending: Bool) -> Bool {
+        isPlaying || isBuffering || isLoadingBook || reconnectPending || (isActiveSession && !hasError)
+    }
+
+    public var buttonPauses: Bool {
+        Self.buttonPauses(isPlaying: isPlaying, isBuffering: isBuffering, isActiveSession: isActiveSession,
+                          isLoadingBook: audiobookSession?.isLoading == true, hasError: error != nil,
+                          // The reconnect guard: held from a path change through play()'s
+                          // 1.5 s debounce, a probe chain or a deferred reconnect.
+                          // Only a retry of the loaded station counts.
+                          reconnectPending: currentChannel != nil
+                              && !Self.canClaimReconnectGuard(claimedAt: reconnectInFlightSince, now: Date(),
+                                                              staleAfter: reconnectGuardStaleAfter))
+    }
+
     public func togglePlayPause() {
         let now = Date()
         guard now.timeIntervalSince(lastToggleTime) > 0.5 else {
@@ -1207,7 +1243,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         lastToggleTime = now
         log.log("togglePlayPause() isActive=\(isActiveSession)", category: .player)
 
-        if isActiveSession || audiobookSession?.isLoading == true {
+        if buttonPauses {
             pause()
         } else {
             resume()
@@ -1256,18 +1292,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
         // A stop cancels any pending automatic reconnect so it can't resurrect
-        // playback after the user (or the system) has stopped.
-        deferredReconnectWorkItem?.cancel()
-        deferredReconnectWorkItem = nil
+        // playback after the user (or the system) has stopped, and releases
+        // the guard it held.
+        cancelPendingStarts()
         discardTimeShift()
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
         endBufferingBackgroundTask()
-        streamProbeTask?.cancel()
-        streamProbeTask = nil
-        if probeStartTime != nil { releaseReconnectGuard() }  // the probe chain held it
-        probeStartTime = nil
         vlcZeroByteRetryCount = 0
         listeningStartDate = nil
         accumulatedListeningTime = 0
@@ -1343,6 +1375,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     // MARK: - State Sync
 
     static let neverPlayedMessage = "This stream couldn't be played."
+    /// A library track that failed after audio played (parity-fu3).
+    static let playbackErrorMessage = "Playback error"
 
     /// j41: halt a source that stopped/ended without ever playing audio and
     /// tell the user, instead of silence or a silent auto-advance.
@@ -1607,8 +1641,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .error:
                 isPlaying = false
                 isBuffering = false
-                error = "Stream playback error"
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+                if case .library = playbackSource, currentChannel == nil, audiobookSession == nil {
+                    // parity-fu3: halt, no skip; copy as on Android.
+                    if neverPlayedAudio { failNeverPlayed() } else { error = Self.playbackErrorMessage }
+                    break
+                }
+                error = "Stream playback error"
                 if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
@@ -1663,6 +1702,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     }
                     log.log("Library track ended naturally — auto-advancing queue (d6q.3)", category: .player)
                     advance()
+                } else if currentChannel != nil {
+                    // n1y3: radio that played and then ended. Nothing reconnects,
+                    // so the session ends as for .stopped after data: Play reopens.
+                    log.log("Radio ended after playing, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+                    isActiveSession = false
+                    stateTimer?.invalidate()
+                    stateTimer = nil
                 }
             default:
                 break
