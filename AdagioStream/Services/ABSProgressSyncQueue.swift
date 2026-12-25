@@ -444,6 +444,7 @@ public actor ABSProgressSyncQueue {
             setAsideFailed = true
             return false
         }
+        setAsideFailed = false
         DebugLogger.shared.log("Audiobook places: the unreadable queue file was set aside; \(pending.count) places queued since are kept",
                                category: .player)
         return true

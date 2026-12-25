@@ -1,4 +1,5 @@
 import CryptoKit
+import UIKit
 import XCTest
 @testable import AdagioStream
 
@@ -1085,6 +1086,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         plain.account = ann.auth.providerID
         plain.owner = Self.unsalted("p abs.example id user-ann")
         await queue.enqueue(place("q", daysOld: 1), via: bob)
+        // From ann's account that was removed and added again: hers by her user ID, which needs the salt.
+        let removed = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann", account: "removed ann")
+        await queue.enqueue(place("r", at: 50, daysOld: 91), via: removed)
         var places = await queue.snapshot()
         places.append(plain)
         try JSONEncoder().encode(places).write(to: file)
@@ -1103,6 +1107,24 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         ABSPlaceSalt.forgetCached()
         let afterwards = await reloaded.pendingPosition(forBook: "a", via: ann)
         XCTAssertEqual(afterwards, 30)
+        let readded = await reloaded.pendingPosition(forBook: "r", via: ann)
+        XCTAssertEqual(readded, 50, "the removed account's place is ann's again")
+    }
+
+    /// A salt read that failed before the first unlock is tried again at the unlock, not a minute later.
+    func testTheUnlockReadsTheSaltAgain() {
+        let loads = NSLockedBox(0)
+        ABSPlaceSalt.load = {
+            loads.update { $0 += 1 }
+            throw Locked()
+        }
+        ABSPlaceSalt.forgetCached()
+        XCTAssertNil(ABSPlaceSalt.value())
+        XCTAssertNil(ABSPlaceSalt.value())
+        XCTAssertEqual(loads.value, 1, "a failure stands")
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        _ = ABSPlaceSalt.value()
+        XCTAssertEqual(loads.value, 2, "read again at the unlock")
     }
 
     /// An old place with no owner whose item this server answers 404 for stays while another account,

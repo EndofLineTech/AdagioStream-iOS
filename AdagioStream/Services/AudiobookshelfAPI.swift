@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Audiobookshelf REST client. Mirrors `NavidromeAPI`'s value-type shape, but
 /// auth is JWT via `AudiobookshelfAuth` (Bearer header, 401 → refresh → retry)
@@ -385,8 +386,17 @@ enum ABSPlaceSalt {
     private static let lock = NSLock()
     private static var cached: Data?
     private static var failedAt: Date?
+    /// A read that failed before the first unlock is tried again at the unlock, not a minute later.
+    private static let unlocked = NotificationCenter.default.addObserver(
+        forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: nil
+    ) { _ in
+        lock.lock()
+        defer { lock.unlock() }
+        failedAt = nil
+    }
 
     static func value() -> Data? {
+        _ = unlocked
         lock.lock()
         defer { lock.unlock() }
         if let cached { return cached }
