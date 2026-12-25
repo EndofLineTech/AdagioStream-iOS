@@ -367,5 +367,126 @@ final class NeverPlayedStopTests: XCTestCase {
 
         XCTAssertNil(service.error, "Pressing stop must never surface an error")
     }
+
+    // MARK: - n1y3: the play/pause button (parity-t68.64)
+
+    /// A station that played and then failed: VLC .error, nothing retries.
+    private func failAfterPlaying() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.error, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+        service.syncState()
+        XCTAssertEqual(service.error, "Stream playback error")
+        XCTAssertTrue(service.isActiveSession, "precondition: the generic .error branch keeps the session")
+    }
+
+    func testPauseDuringTheDebounceShowsPlayAndStartsNoStream() {
+        service.currentChannel = radioChannel
+        service.lastTeardownTime = Date()  // a recent teardown: play() waits 1.5 s
+        service.play(channel: radioChannel)
+        let start = service.pendingPlayWorkItem
+        XCTAssertNotNil(start)
+        XCTAssertTrue(service.buttonPauses, "connecting shows Pause")
+
+        service.pause()
+
+        XCTAssertFalse(service.buttonPauses)
+        XCTAssertEqual(start?.isCancelled, true, "the pending start is cancelled")
+        let waited = expectation(description: "debounce window passes")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) { waited.fulfill() }
+        wait(for: [waited], timeout: 3)
+        XCTAssertFalse(service.isActiveSession, "no stream started")
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testAnErrorWithNothingPendingShowsPlayAndATapReopens() {
+        failAfterPlaying()
+        XCTAssertFalse(service.buttonPauses)
+
+        service.lastToggleTime = .distantPast
+        service.togglePlayPause()
+
+        XCTAssertNotNil(service.pendingPlayWorkItem, "Play reopens the station")
+        XCTAssertNil(service.error)
+        XCTAssertTrue(service.buttonPauses, "and it is connecting again")
+    }
+
+    func testAPendingReconnectShowsPause() {
+        failAfterPlaying()
+        XCTAssertTrue(service.claimReconnectGuard(path: "test"))
+        XCTAssertTrue(service.buttonPauses, "a retry is on its way")
+        service.releaseReconnectGuard()
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testRadioThatEndsAfterPlayingShowsPlay() {
+        activateRadio(decodedSoFar: 500)
+        vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+        service.syncState()
+
+        XCTAssertFalse(service.isPlaying)
+        XCTAssertFalse(service.isActiveSession)
+        XCTAssertFalse(service.buttonPauses, "silent and nothing reconnects: Play, as idle")
+    }
+
+    // A reconnect cancelled without releasing its guard showed Pause on what
+    // came next, and Play couldn't resume for up to 120 s.
+
+    func testALibraryTrackReleasesTheGuardOfAStationsRetries() {
+        activateRadio(decodedSoFar: 500)
+        service.scheduleDeferredReconnect(for: radioChannel)  // claims the guard
+        XCTAssertNotNil(service.reconnectInFlightSince)
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertNil(service.deferredReconnectWorkItem)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testALibraryTrackReleasesTheGuardOfADebouncedReconnect() {
+        activateRadio(decodedSoFar: 500)
+        XCTAssertTrue(service.claimReconnectGuard(path: "path-monitor"))
+        service.isActiveSession = false
+        service.lastTeardownTime = Date()
+        service.play(channel: radioChannel, userInitiated: false)  // owns the guard through its debounce
+        XCTAssertTrue(service.pendingPlayOwnsReconnectGuard)
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertFalse(service.pendingPlayOwnsReconnectGuard)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testPausingALibraryTrackReleasesAGuard() {
+        let api = NavidromeAPI(host: URL(string: "http://127.0.0.1:1")!, username: "u", password: "p")
+        let track = makeTrack(id: "n1y3", title: "T")
+        service.startLibraryTrack(track, inQueue: [track], at: 0, via: api)
+        XCTAssertTrue(service.claimReconnectGuard(path: "test"))
+
+        service.pause()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertFalse(service.buttonPauses)
+    }
+
+    func testStopDuringADeferredReconnectShowsPlay() {
+        activateRadio(decodedSoFar: 500)
+        service.scheduleDeferredReconnect(for: radioChannel)
+        XCTAssertTrue(service.buttonPauses, "a retry of the loaded station is pending")
+
+        service.stop()
+
+        XCTAssertNil(service.reconnectInFlightSince)
+        XCTAssertNil(service.deferredReconnectWorkItem)
+        XCTAssertFalse(service.buttonPauses)
+    }
 }
 #endif

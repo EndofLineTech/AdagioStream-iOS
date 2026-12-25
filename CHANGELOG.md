@@ -60,6 +60,8 @@ large jumps that delay ASC processing.
 
 ### Changed
 
+- While a station is connecting, the play/pause button shows and says Pause, as a tap
+  cancels the start (player, mini player, Apple TV, VoiceOver).
 - CarPlay now-playing controls extended with shuffle/repeat buttons for
   music playback (IPTV radio controls unchanged).
 - `PinnedURLSession` renamed to `APISession` — the class does not pin
