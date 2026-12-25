@@ -167,11 +167,16 @@ extension AudioPlayerService {
 
     /// Resume-position precedence (yu8.3): an explicit override wins, then the
     /// server's `/play` currentTime (seeded from user progress), then the caller's
-    /// fallback (an episode's own progress; 0 for a book, gsvg). `nil` falls through. A finished item
-    /// (of `total` seconds) starts over: its very end can't be opened.
+    /// fallback (an episode's own progress; 0 for a book, gsvg). `nil` falls through.
+    /// A finished item (of `total` seconds) starts over, as on Android: a saved place
+    /// within `itemEndTolerance` of the end, a chosen one only at its very end, which
+    /// can't be opened.
     static func resumePosition(override: Double?, sessionCurrentTime: Double?, bookCurrentTime: Double, total: Double = .infinity) -> Double {
-        let position = override ?? sessionCurrentTime ?? bookCurrentTime
-        return position >= total - SleepTimer.endTolerance ? 0 : position
+        // An unknown (0) length can't say a place is at the end, as on Android.
+        guard total > 0 else { return override ?? sessionCurrentTime ?? bookCurrentTime }
+        if let override { return override >= total - SleepTimer.endTolerance ? 0 : override }
+        let position = sessionCurrentTime ?? bookCurrentTime
+        return position >= total - itemEndTolerance ? 0 : position
     }
 
     /// Offline resume for a downloaded book (beads_mobilemusic-gsvg): an explicit override, else
@@ -425,8 +430,9 @@ extension AudioPlayerService {
                     return
                 }
                 let resume = AudioPlayerService.resumePosition(
-                    override: here ?? startGlobalTime,
-                    sessionCurrentTime: session.currentTime,
+                    // A podcast's start is the server's saved place, as on Android: only `here` is chosen.
+                    override: here,
+                    sessionCurrentTime: startGlobalTime ?? session.currentTime,
                     bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
                     total: timeline.totalDuration
                 )
@@ -520,8 +526,8 @@ extension AudioPlayerService {
             let saved = download.place(by: users)
             guard self.playbackGeneration == generation else { return }
             let resume = AudioPlayerService.resumePosition(
-                override: startGlobalTime,
-                sessionCurrentTime: AudioPlayerService.maxIgnoringNil(offlinePending, saved),
+                override: nil,  // a podcast's start is the server's saved place, as on Android
+                sessionCurrentTime: startGlobalTime ?? AudioPlayerService.maxIgnoringNil(offlinePending, saved),
                 bookCurrentTime: episode.userMediaProgress?.currentTime ?? 0,
                 total: timeline.totalDuration
             )

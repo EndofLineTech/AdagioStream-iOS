@@ -941,6 +941,65 @@ final class SleepTimerPlayerTests: XCTestCase {
         }
     }
 
+    /// The headphones go while the next episode is looked up or opened: it doesn't start on the speaker,
+    /// and nothing that plays goes on there either (beads_mobilemusic-oe4u).
+    func testUnpluggingPausesWhatWouldStart() async throws {
+        service.onSpeakerOverride = true
+        defer { service.onSpeakerOverride = nil }
+        func unplug() {
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+                AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        }
+        for item in ["item", "slow"] {
+            let next = ABSEpisodeDTO(id: "next-\(item)", title: "Next", duration: length, pubDate: "Tue, 02 Jan 2024 00:00:00 +0000")
+            let this = ABSEpisodeDTO(id: "b", title: "This", duration: length, pubDate: "Mon, 01 Jan 2024 00:00:00 +0000")
+            let context = PodcastPlaybackContext(libraryItemId: item, showTitle: "Show", episodes: [this, next])
+            try await playPodcast(context)
+            service.audiobookFileEnded()
+            if item == "slow" {
+                try await wait { server.requests.contains { $0.path.contains("/play") } }
+            }
+            unplug()
+            try await assertSilent(for: 1.5, item)
+            XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
+        }
+        service.stopFromUser()
+        try await playTracks()
+        unplug()
+        try await assertSilent(for: 1.5, "music")
+    }
+
+    /// The headphones go during a call: its end resumes nothing, music or book (beads_mobilemusic-oe4u).
+    func testUnpluggingDuringACallResumesNothingAfterIt() async throws {
+        service.onSpeakerOverride = true  // the phone
+        defer { service.onSpeakerOverride = nil }
+        for kind in ["track", "book"] {
+            service.stopFromUser()
+            if kind == "track" { try await playTracks() } else { try await playBook([], at: 2) }
+            try await post(.began)
+            XCTAssertNotNil(service.interruptedSource, kind)
+            NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+                AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+            try await wait(2, "for the unplug, \(kind)") { service.interruptedSource == nil }
+            try await post(.ended, shouldResume: true)
+            try await assertSilent(for: 1.5, kind)
+            XCTAssertFalse(service.isActiveSession, kind)
+        }
+    }
+
+    /// A Bluetooth handoff, or a call's profile swap, doesn't end on the speaker: it plays on (beads_mobilemusic-oe4u).
+    func testAHandoffToAnotherDeviceDoesNotPause() async throws {
+        service.onSpeakerOverride = false
+        defer { service.onSpeakerOverride = nil }
+        try await playTracks()
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        speaker.clear()
+        try await wait(3, "for more sound") { speaker.seconds > 0.3 }
+        XCTAssertTrue(service.isActiveSession)
+    }
+
     /// "b" at 11.5 of 14 s, with one episode after it.
     private func playLastSeconds(ofEpisodeIn item: String) async throws {
         let next = ABSEpisodeDTO(id: "next", title: "Next", duration: length, pubDate: "Tue, 02 Jan 2024 00:00:00 +0000")
@@ -1763,6 +1822,9 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertFalse(hasEnded(1790, 1850, 1850, again: true))
         XCTAssertFalse(hasEnded(1790, 1850, nil))
         XCTAssertTrue(hasEnded(1790, 1850, nil, again: true))
+        // Far past the player's own length isn't its end, a little past is (beads_mobilemusic-oe4u).
+        XCTAssertFalse(hasEnded(1790, 1850, 1775))
+        XCTAssertTrue(hasEnded(1790, 1850, 1781))
         // The server doesn't know.
         XCTAssertTrue(hasEnded(50, nil, 51))
         XCTAssertFalse(hasEnded(50, nil, 100, again: true))
@@ -2200,6 +2262,11 @@ final class SleepTimerPlayerTests: XCTestCase {
             }
             try play(at: 12)
             try await waitForSound()
+            // An episode's start is the server's saved place: 2 s from the end, it starts over (beads_mobilemusic-oe4u).
+            if id != "replay" {
+                XCTAssertLessThan(service.audiobookGlobalTime, 3)
+                service.seekAudiobook(toGlobal: 12)
+            }
             try await wait(12, "for the end") { service.audiobookSession == nil }
             try await wait(3, "for the saved place") { (try? store.audiobookDownload(forBook: id, accountID: "pid"))??.currentTime ?? 0 > 13 }
             try play(at: nil)

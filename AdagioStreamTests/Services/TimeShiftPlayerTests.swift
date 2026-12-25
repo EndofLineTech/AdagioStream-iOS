@@ -24,6 +24,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.lastTeardownTime = .distantPast  // no debounce
         service.lastPathReconnectTime = .distantPast
         service.otherAudioPlayingOverride = false
+        service.toast = nil  // one shows for 3 s: not into the next test
         previousBuffer = service.bufferDuration
         service.updateBufferDuration(1)
         speaker = TestSpeaker()
@@ -1161,6 +1162,24 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.networkPathMonitor.onTransition?("test")
         try await wait(8, "for Back to live") { service.toast == "Back to live" }
         XCTAssertNil(service.error)
+        XCTAssertFalse(service.rejoiningLive)
+    }
+
+    /// A rejoin that gave up for lack of data still says Back to live when the network returns,
+    /// as on Android (beads_mobilemusic-oe4u).
+    func testBackToLiveIsSaidAfterARejoinGaveUpForLackOfData() async throws {
+        try await playLive()
+        service.rejoiningLive = true
+        service.hasReceivedData = false
+        service.isReducedBufferRetry = true
+        service.streamStartTime = Date().addingTimeInterval(-60)
+        service.retryAfterBufferingTimeout()
+        XCTAssertNotNil(service.error)
+        XCTAssertTrue(service.rejoiningLive)
+        service.lastTeardownTime = .distantPast
+        service.lastPathReconnectTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(8, "for Back to live") { service.toast == "Back to live" }
         XCTAssertFalse(service.rejoiningLive)
     }
 
