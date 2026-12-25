@@ -287,7 +287,7 @@ class CarPlayTemplateManager: NSObject {
         .receive(on: DispatchQueue.main)
         .sink { [weak self] rows in
             guard let self else { return }
-            let flipped = rows.isEmpty != self.carDownloadRows.isEmpty
+            let flipped = Self.rootShowsDownloads(rows) != Self.rootShowsDownloads(self.carDownloadRows)
             self.carDownloadRows = rows
             if flipped { self.updateRootSections() }
             self.downloadsTemplate?.updateSections([self.downloadSection()])
@@ -1093,7 +1093,7 @@ class CarPlayTemplateManager: NSObject {
         let podcastItems = providerManager.audiobookshelfAPI != nil ? [makePodcastsCategoryItem()] : []
 
         // pat9: Downloads — shown only when something is downloaded, with or without an account.
-        let downloadItems = carDownloadRows.isEmpty ? [] : [makeDownloadsCategoryItem()]
+        let downloadItems = Self.rootShowsDownloads(carDownloadRows) ? [makeDownloadsCategoryItem()] : []
 
         // Navidrome music categories (Artists/Albums/Songs/Playlists) — only
         // when a Subsonic provider is configured. Hoisted to the root (fnv.12)

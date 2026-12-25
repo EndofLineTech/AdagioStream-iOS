@@ -18,7 +18,6 @@ struct CarPlayDownloadRow: Equatable {
     let title: String
     /// "Account · Author" (an episode's author is its show); "Removed account" in place of a gone account.
     let detail: String?
-    let accountRemoved: Bool
 }
 
 extension CarPlayTemplateManager {
@@ -34,21 +33,39 @@ extension CarPlayTemplateManager {
             let author = record.author?.isEmpty == false ? record.author : nil
             let detail = [account, author].compactMap { $0 }.joined(separator: " · ")
             return CarPlayDownloadRow(recordID: record.id, accountID: accountID, title: record.title,
-                                      detail: detail.isEmpty ? nil : detail, accountRemoved: removed)
+                                      detail: detail.isEmpty ? nil : detail)
         }
     }
 
-    /// An account's name, or "Audiobookshelf" when the name holds its address or login,
-    /// so no login shows on the car screen (Android's `exportedAccountName`).
-    // ponytail: substring checks only; Android also catches bare host-shaped names. Share with 5md7's storage labels.
+    /// An account's name, or "Audiobookshelf" when it is empty or could show its address or login:
+    /// as Android's `exportedAccountName`, it holds `://`, `@`, the user name, or a 3+ character piece
+    /// of the address (split at `/?&=#:@;`, also percent-decoded), or is shaped like a host (`example.tv`,
+    /// `10.0.0.5:8000`). Also (iOS only, a gap on Android) a 3+ character name inside such a piece: `Example`.
+    // ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side, as Android.
     nonisolated static func downloadAccountLabel(_ provider: Provider) -> String {
         let name = provider.name.trimmingCharacters(in: .whitespaces)
-        var pieces = ["://", "@"]
+        var tokens: [String] = []
         if case .audiobookshelf(let host, let username, _) = provider.type {
-            pieces += [host.host, username].compactMap { $0 }.filter { !$0.isEmpty }
+            tokens = host.absoluteString.split(whereSeparator: { "/?&=#:@;".contains($0) }).map(String.init).filter { $0.count >= 3 }
+            tokens += tokens.compactMap { $0.removingPercentEncoding }
+            if !username.isEmpty { tokens.append(username) }
         }
-        let holdsLogin = pieces.contains { name.localizedCaseInsensitiveContains($0) }
-        return name.isEmpty || holdsLogin ? "Audiobookshelf" : name
+        let holdsLogin = (["://", "@"] + tokens).contains { name.localizedCaseInsensitiveContains($0) }
+        let partOfAddress = name.count >= 3 && tokens.contains { $0.localizedCaseInsensitiveContains(name) }
+        let hostShaped = name.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return name.isEmpty || holdsLogin || partOfAddress || hostShaped ? "Audiobookshelf" : name
+    }
+
+    /// Root shows Downloads only when something is listed, as Podcasts needs a library.
+    nonisolated static func rootShowsDownloads(_ rows: [CarPlayDownloadRow]) -> Bool { !rows.isEmpty }
+
+    enum DownloadTapAction: Equatable { case play, refuse(String) }
+
+    /// A tap never does nothing (Android's `tellCarAccountGone` and coordinator): no account →
+    /// removed; files gone → play streams it, or offline says the download is incomplete.
+    nonisolated static func downloadTapAction(hasAccount: Bool, hasCompleteFiles: Bool, offlineMode: Bool) -> DownloadTapAction {
+        guard hasAccount else { return .refuse("This account was removed.") }
+        return hasCompleteFiles || !offlineMode ? .play : .refuse("This download is incomplete.")
     }
 
     /// Rows, refreshed only when what they show changes.
@@ -60,7 +77,7 @@ extension CarPlayTemplateManager {
 
     /// Root "Downloads" entry; only built while `carDownloadRows` is non-empty.
     func makeDownloadsCategoryItem() -> CPListItem {
-        let item = CPListItem(text: "Downloads", detailText: "Play offline")
+        let item = CPListItem(text: "Downloads", detailText: nil)
         item.accessoryType = .disclosureIndicator
         item.setImage(downloadSymbol("arrow.down.circle"))
         item.handler = { [weak self] _, completion in
@@ -86,16 +103,23 @@ extension CarPlayTemplateManager {
             }
             return item
         }
-        return CPListSection(items: items.isEmpty ? [Self.emptyMusicItem("No downloads")] : items)
+        return CPListSection(items: items)
     }
 
     private func playDownload(_ row: CarPlayDownloadRow) {
-        if row.accountRemoved {
-            presentPlaybackErrorAlert("This account was removed.", short: "Account removed")
+        let api = providerManager.audiobookshelfAPI(accountID: row.accountID)
+        // The published row, files present or not: a finished copy whose files went missing still streams.
+        let record = DownloadManager.shared.downloadRecord(id: row.recordID, accountID: row.accountID)
+        let action = Self.downloadTapAction(
+            hasAccount: api != nil,
+            hasCompleteFiles: record?.allFilesPresent == true,
+            offlineMode: audioPlayer.settingsViewModel?.settings.offlineMode ?? false
+        )
+        guard case .play = action, let api, let record else {
+            // A row deleted since the list was built has nothing left to play either.
+            if case .refuse(let message) = action { presentPlaybackErrorAlert(message) } else { presentPlaybackErrorAlert("This download is incomplete.") }
             return
         }
-        guard let api = providerManager.audiobookshelfAPI(accountID: row.accountID),
-              let record = DownloadManager.shared.downloadedBook(itemID: row.recordID, accountID: row.accountID) else { return }
         log.log("Downloads: play \"\(record.title)\"", category: .carplay)
         if let (episode, context) = record.reconstructedEpisode() {
             audioPlayer.playPodcastEpisode(episode, via: api, context: context)

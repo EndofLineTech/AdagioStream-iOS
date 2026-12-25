@@ -27,7 +27,6 @@ final class CarPlayDownloadsTests: XCTestCase {
         )
         XCTAssertEqual(rows.map(\.recordID), ["b1", episode])
         XCTAssertEqual(rows.map(\.detail), ["Home · Author", "Home · The Show"])
-        XCTAssertEqual(rows.map(\.accountRemoved), [false, false])
     }
 
     func testOnlyFinishedDownloadsWithAnAccountAreListed() {
@@ -47,14 +46,54 @@ final class CarPlayDownloadsTests: XCTestCase {
             accounts: [named]
         )
         XCTAssertEqual(rows.map(\.detail), ["Audiobookshelf · Author", "Removed account"])
-        XCTAssertEqual(rows.map(\.accountRemoved), [false, true])
     }
 
     /// Before the accounts are read, nobody is called removed.
     func testUnknownAccountsLabelNoOne() {
         let rows = CarPlayTemplateManager.carDownloadRows([record("b1", account: "gone", author: nil)], accounts: nil)
         XCTAssertEqual(rows.map(\.detail), [nil])
-        XCTAssertEqual(rows.map(\.accountRemoved), [false])
+    }
+
+    /// As Android's storage label: the author still follows a removed account.
+    func testARemovedAccountKeepsTheAuthor() {
+        let rows = CarPlayTemplateManager.carDownloadRows([record("b1", account: "gone")], accounts: [home])
+        XCTAssertEqual(rows.map(\.detail), ["Removed account · Author"])
+    }
+
+    /// Android's `exportedAccountName`: a name that is, holds or is part of the address never shows.
+    func testANameFromTheAddressShowsTheDefault() {
+        let host = URL(string: "https://abs.example.com/shelf?lib=books")!
+        for name in ["example.com", "Example", "10.0.0.5", "abs.example.com:443", "shelf", "My books", "  "] {
+            let provider = Provider(name: name, type: .audiobookshelf(host: host, username: "bob", password: "pw"))
+            XCTAssertEqual(CarPlayTemplateManager.downloadAccountLabel(provider), "Audiobookshelf", name)
+        }
+        let decoded = Provider(name: "café", type: .audiobookshelf(host: URL(string: "https://abs.example.com/caf%C3%A9")!, username: "", password: ""))
+        XCTAssertEqual(CarPlayTemplateManager.downloadAccountLabel(decoded), "Audiobookshelf")
+        XCTAssertEqual(CarPlayTemplateManager.downloadAccountLabel(home), "Home")
+    }
+
+    func testTheRootShowsDownloadsOnlyWhenSomethingIsListed() {
+        XCTAssertFalse(CarPlayTemplateManager.rootShowsDownloads([]))
+        let rows = CarPlayTemplateManager.carDownloadRows([record("b1", account: home.id.uuidString)], accounts: [home])
+        XCTAssertTrue(CarPlayTemplateManager.rootShowsDownloads(rows))
+    }
+
+    /// No account (removed, or not read yet): the tap says so, never nothing (Android's `tellCarAccountGone`).
+    func testATapWithNoAccountSaysItWasRemoved() {
+        for files in [true, false] {
+            for offline in [true, false] {
+                XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: false, hasCompleteFiles: files, offlineMode: offline),
+                               .refuse("This account was removed."))
+            }
+        }
+    }
+
+    /// A finished row whose files went missing streams online; offline it says so (Android's coordinator).
+    func testATapOnAMissingDownloadStreamsOrSaysItIsIncomplete() {
+        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: true, offlineMode: true), .play)
+        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: false, offlineMode: false), .play)
+        XCTAssertEqual(CarPlayTemplateManager.downloadTapAction(hasAccount: true, hasCompleteFiles: false, offlineMode: true),
+                       .refuse("This download is incomplete."))
     }
 
     /// The place of a playing download is saved every ~20 s: that must not reload the car's list.
