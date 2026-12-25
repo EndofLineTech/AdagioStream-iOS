@@ -11,7 +11,9 @@ struct CustomPlaylistListView: View {
     @State private var m3uToEdit: Provider?
     @State private var m3uToDelete: Provider?
     @State private var changeError: String?
-    @State private var refused: String?
+    /// Why the last New Playlist/Rename save failed; its alert shows again with the name (nnbj).
+    @State private var createFailure: String?
+    @State private var renameFailure: String?
     @State private var playlistToDelete: CustomPlaylist?
 
     private var m3uProviders: [Provider] {
@@ -73,6 +75,7 @@ struct CustomPlaylistListView: View {
                                     .contextMenu {
                                         Button {
                                             renameText = playlist.name
+                                            renameFailure = nil
                                             renamingPlaylist = playlist
                                         } label: {
                                             Label("Rename", systemImage: "pencil")
@@ -108,6 +111,7 @@ struct CustomPlaylistListView: View {
                     Menu {
                         Button {
                             newPlaylistName = ""
+                            createFailure = nil
                             showingCreateAlert = true
                         } label: {
                             Label("New Playlist", systemImage: "music.note.list")
@@ -154,7 +158,6 @@ struct CustomPlaylistListView: View {
                 }
             }
             .messageAlert("Account Not Changed", $changeError)
-            .messageAlert("Playlist Not Created", $refused)
             // uxc.6: playlist deletion (context menu + swipe) had no
             // confirmation, unlike the M3U delete above — same pattern.
             .confirmationDialog(
@@ -177,15 +180,20 @@ struct CustomPlaylistListView: View {
                     Text("Are you sure you want to delete \"\(playlist.name)\"? This can't be undone.")
                 }
             }
+            // An alert closes when tapped: a failed save opens it again with the name and why (nnbj, Android p624).
             .alert("New Playlist", isPresented: $showingCreateAlert) {
                 TextField("Playlist name", text: $newPlaylistName)
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty, playlistManager.createPlaylist(name: name) == nil {
-                        refused = playlistManager.refusedMessage
+                    guard !name.isEmpty else { return }
+                    Task {
+                        createFailure = await playlistManager.saveNewPlaylist(CustomPlaylist(name: name))
+                        if createFailure != nil { showingCreateAlert = true }
                     }
                 }
+            } message: {
+                if let createFailure { Text(createFailure) }
             }
             .alert("Rename Playlist", isPresented: Binding(
                 get: { renamingPlaylist != nil },
@@ -195,11 +203,14 @@ struct CustomPlaylistListView: View {
                 Button("Cancel", role: .cancel) { renamingPlaylist = nil }
                 Button("Rename") {
                     let name = renameText.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty, let playlist = renamingPlaylist {
-                        playlistManager.renamePlaylist(playlist.id, to: name)
+                    guard !name.isEmpty, let playlist = renamingPlaylist else { return }
+                    Task {
+                        renameFailure = await playlistManager.saveRename(of: playlist.id, to: name)
+                        if renameFailure != nil { renamingPlaylist = playlist }
                     }
-                    renamingPlaylist = nil
                 }
+            } message: {
+                if let renameFailure { Text(renameFailure) }
             }
         }
     }

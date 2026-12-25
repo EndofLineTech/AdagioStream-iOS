@@ -703,6 +703,9 @@ extension AudioPlayerService {
         guard let session = audiobookSession else { return 0 }
         if let sleepHoldPosition { return sleepHoldPosition }
         if let audiobookTarget { return audiobookTarget.position }
+        // Paused or stopped: the player's time comes late, and the place is where Play goes on
+        // (beads_mobilemusic-izn9). Pause syncs before it stops being active.
+        guard isActiveSession else { return audiobookGlobalTime }
         return playerGlobalTime(in: session)
     }
 
