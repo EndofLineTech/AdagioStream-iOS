@@ -432,6 +432,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var sessionAvailableOverride: Bool?
     /// Test seam: the delay of the output itself, long over AirPlay.
     internal var outputLatencyOverride: TimeInterval?
+    /// Test seam: what `isOnSpeaker` answers.
+    internal var onSpeakerOverride: Bool?
+    /// Whether the phone itself, its speaker or its receiver (in a call), is an output now.
+    internal var isOnSpeaker: Bool {
+        onSpeakerOverride ?? AVAudioSession.sharedInstance().currentRoute.outputs.contains { [.builtInSpeaker, .builtInReceiver].contains($0.portType) }
+    }
     /// Whether another app, or a call, owns the audio session.
     internal var isOtherAudioPlaying: Bool {
         otherAudioPlayingOverride ?? AVAudioSession.sharedInstance().isOtherAudioPlaying
@@ -1427,7 +1433,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             stateTimer?.invalidate()
             stateTimer = nil
             endBufferingBackgroundTask()
+            let wasRejoiningLive = rejoiningLive
             discardTimeShift()
+            // The network may come back: then it is Back to live, as on Android (beads_mobilemusic-oe4u).
+            rejoiningLive = wasRejoiningLive
             timed("giveup: mediaPlayer.stop()") { mediaPlayer.stop() }
             timed("giveup: mediaPlayer.media=nil") { mediaPlayer.media = nil }
             isPlaying = false
