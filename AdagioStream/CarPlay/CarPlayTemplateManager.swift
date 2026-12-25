@@ -115,6 +115,7 @@ class CarPlayTemplateManager: NSObject {
 
     func configure() {
         log.log("configure() starting", category: .carplay)
+        _ = Self.callObserver  // made now, so its call list has synced by the startup check (parity-ejz)
         // j7d.3: register musicBrowser as the CPNowPlayingTemplateObserver so the
         // up-next button tap is delivered via its
         // nowPlayingTemplateUpNextButtonTapped(_:) (beads_mobilemusic-zgi: moved
