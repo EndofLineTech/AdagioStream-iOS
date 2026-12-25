@@ -14,8 +14,15 @@ final class UnreadableFilesTests: XCTestCase {
         [Keys.customPlaylists, Keys.savedSongs, Keys.favorites, Keys.favoriteGroups, Keys.enabledGroups, Keys.channelIDs, settingsFile]
     }
 
-    override func setUp() async throws { await clear() }
-    override func tearDown() async throws { await clear() }
+    override func setUp() async throws {
+        ABSPlaceSalt.useFixedForTests()
+        await clear()
+    }
+
+    override func tearDown() async throws {
+        await clear()
+        ABSPlaceSalt.restoreForTests()
+    }
 
     private func clear() async {
         for file in files { await persistence.delete(file) }

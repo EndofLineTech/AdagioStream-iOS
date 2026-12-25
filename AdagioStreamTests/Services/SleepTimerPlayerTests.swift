@@ -33,6 +33,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let defaultsName = "sleep-timer-tests"
 
     override func setUp() async throws {
+        ABSPlaceSalt.useFixedForTests()
         LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         service.stopFromUser()
         service.audiobookSession = nil
@@ -102,6 +103,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        defer { ABSPlaceSalt.restoreForTests() }
         service.stopFromUser()
         service.releaseReconnectGuard()
         service.error = nil

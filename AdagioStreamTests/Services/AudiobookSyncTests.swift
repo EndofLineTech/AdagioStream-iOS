@@ -220,6 +220,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
 
     override func setUp() {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-owner-\(UUID().uuidString).json")
+        ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { [sent] request in
             if request.httpMethod == "GET" {  // whether the server has the item: only abs.example has them
@@ -236,6 +237,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
     override func tearDown() {
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
+        ABSPlaceSalt.restoreForTests()
     }
 
     private func queue(_ apis: [AudiobookshelfAPI]) -> ABSProgressSyncQueue {
@@ -755,6 +757,19 @@ final class LoadedPlaceAccountTests: XCTestCase {
     }
 }
 
+extension ABSPlaceSalt {
+    /// A fixed salt, through the `load` seam: the Keychain may not work on CI's simulator.
+    static func useFixedForTests() {
+        load = { Data(repeating: 7, count: 32) }
+        forgetCached()
+    }
+
+    static func restoreForTests() {
+        load = loadFromKeychain
+        forgetCached()
+    }
+}
+
 /// A value several threads change.
 final class NSLockedBox<Value>: @unchecked Sendable {
     private let lock = NSLock()
@@ -879,6 +894,7 @@ final class ProgressQueueLeftoversTests: XCTestCase {
 
     override func setUp() {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-nvm4-\(UUID().uuidString).json")
+        ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { [sent, asked, items, me, batch] request in
             let url = request.url!
@@ -897,8 +913,7 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     override func tearDown() {
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
-        ABSPlaceSalt.load = ABSPlaceSalt.loadFromKeychain
-        ABSPlaceSalt.forgetCached()
+        ABSPlaceSalt.restoreForTests()
     }
 
     private struct Locked: Error {}
@@ -1150,8 +1165,7 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await reloaded.flush(via: ann)
         XCTAssertEqual(try stored(), before, "nothing dropped or re-keyed")
 
-        ABSPlaceSalt.load = ABSPlaceSalt.loadFromKeychain
-        ABSPlaceSalt.forgetCached()
+        ABSPlaceSalt.useFixedForTests()  // readable again
         let afterwards = await reloaded.pendingPosition(forBook: "a", via: ann)
         XCTAssertEqual(afterwards, 30)
         let readded = await reloaded.pendingPosition(forBook: "r", via: ann)
@@ -1212,11 +1226,15 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     }
 
     /// Delete All My Data forgets the salt, in memory and in the Keychain.
+    /// The Keychain part is checked only where the Keychain works: CI's simulator may have none.
     func testDeleteAllForgetsTheSalt() async throws {
+        ABSPlaceSalt.load = { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }  // a new one at each read
+        ABSPlaceSalt.forgetCached()
         let before = try XCTUnwrap(ABSPlaceSalt.value())
+        try? KeychainService.save(before, for: ABSPlaceSalt.keychainKey, deviceOnly: true)
         await queue().deleteAll()
-        XCTAssertNil(try KeychainService.read(for: ABSPlaceSalt.keychainKey))
-        XCTAssertNotEqual(ABSPlaceSalt.value(), before)
+        XCTAssertNil(try? KeychainService.read(for: ABSPlaceSalt.keychainKey))
+        XCTAssertNotEqual(ABSPlaceSalt.value(), before, "forgotten in memory too")
     }
 
     /// No answer says nothing of the item: the flush stops and nothing goes.
