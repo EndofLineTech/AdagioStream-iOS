@@ -518,6 +518,44 @@ final class UnreadableFilesTests: XCTestCase {
         }
     }
 
+    /// A queue file that stays unreadable while the phone is unlocked is set aside after 10 minutes,
+    /// or it would stop every flush for good (Android's nvm4). While the phone is locked it waits.
+    func testAQueueThatStaysUnreadableIsSetAsideAfterTenMinutes() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        await ABSProgressSyncQueue(fileURL: file).enqueue(progress("old"), via: .queueTest(name: "u"))
+        try setReadable(false, at: file)
+        let start = Date()
+        let clock = NSLockedBox(start)
+        let unlocked = NSLockedBox(false)
+        let queue = ABSProgressSyncQueue(fileURL: file, now: { clock.value }, isUnlocked: { unlocked.value })
+        await queue.enqueue(progress("new"), via: .queueTest(name: "u"))
+        var sent: [String] = []
+        MockURLProtocolHandler.reset()
+        addTeardownBlock { MockURLProtocolHandler.reset() }
+        MockURLProtocolHandler.responder = { request in
+            sent += Self.body(of: request).map(\.libraryItemId)
+            return .init(json: "{}")
+        }
+
+        for (minutes, isUnlocked) in [(0.0, false), (30, false), (30, true), (39, true)] {
+            clock.update { $0 = start.addingTimeInterval(minutes * 60) }
+            unlocked.update { $0 = isUnlocked }
+            let wasSent = await queue.flush(via: .queueTest(name: "u"))
+            XCTAssertFalse(wasSent, "\(minutes) min, unlocked: \(isUnlocked)")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "locked time doesn't count")
+
+        clock.update { $0 = start.addingTimeInterval(40 * 60) }
+        let wasSent = await queue.flush(via: .queueTest(name: "u"))
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent, ["new"])
+        let folder = await persistence.baseDirectoryURL()
+        let aside = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "unreadable" }
+        XCTAssertEqual(aside.count, 1, "its places are kept")
+    }
+
     private nonisolated static func body(of request: URLRequest) -> [ABSProgressUpdate] {
         var data = request.httpBody ?? Data()
         if let stream = request.httpBodyStream {

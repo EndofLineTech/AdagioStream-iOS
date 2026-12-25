@@ -647,6 +647,16 @@ public final class ProviderManager: ObservableObject {
         await placeOwner(of: providers.first { $0.id.uuidString == accountID }, auth: nil)?.users.first
     }
 
+    /// The Audiobookshelf accounts, each with whose book places it takes, for `ABSProgressSyncQueue`.
+    func bookAccounts() async -> [ABSAccount] {
+        var accounts: [ABSAccount] = []
+        for provider in providers {
+            guard case .audiobookshelf(let host, _, _) = provider.type else { continue }
+            accounts.append(ABSAccount(id: provider.id.uuidString, host: host, owner: await placeOwner(of: provider, auth: nil)))
+        }
+        return accounts
+    }
+
     /// Whose book places `provider` takes, with `auth`, else with its stored sign-in. Nil when it
     /// is no Audiobookshelf account.
     private func placeOwner(of provider: Provider?, auth: AudiobookshelfAuth?) async -> ABSPlaceOwner? {
