@@ -4,6 +4,7 @@ import MediaPlayer
 import SwiftUI
 @preconcurrency import VLCKitSPM
 #if os(iOS)
+import CallKit
 import UIKit
 #endif
 
@@ -54,6 +55,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         guard !hasActivePlayback, currentChannel == nil, interruptedSource == nil else { return false }
         self.channels = channels
         play(channel: channel)
+        // Nobody chose it: in a call it waits, paused, and doesn't start after it (via1).
+        if startsAfterCall { startsAfterCall = false; updateNowPlayingInfo() }
         return true
     }
 
@@ -62,6 +65,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     @Published public var error: String?
     @Published public var streamBitrateKbps: Double = 0
     @Published public var statusText: String = ""
+    /// beads_mobilemusic-via1: what was chosen during a call waits for its end. Shown as `startsAfterCallText`.
+    @Published public internal(set) var startsAfterCall = false
     @Published public var streamTitle: String?
     @Published public var streamArtist: String?
     /// Use `listeningStartDate` and `accumulatedListeningTime` to compute duration in views.
@@ -288,6 +293,16 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// shuffle order/cursor), carried so a long-interruption resume can
     /// restore next/previous navigation. Library only.
     internal var interruptedQueueContext: InterruptionSnapshot.LibraryQueueContext?
+    // beads_mobilemusic-via1: a choice during a call, see AudioPlayerService+Interruption.
+    /// The app's Play during this call, which iOS let play: it plays until the call ends.
+    internal var playsThroughCall = false
+    /// Looks for the call's end while something waits for it.
+    internal var callWatch: Timer?
+    /// The station the call interrupted, with its saved audio, while something else is chosen: until that starts.
+    internal var setAside: (channel: Channel, hold: RadioHold, stream: LiveStream, id: UUID)?
+    #if os(iOS)
+    internal let callObserver = CXCallObserver()
+    #endif
 
     // Gates the wedge watchdog (see startWedgeWatchdog/stopWedgeWatchdog): the
     // watchdog only matters while we intend to be playing, which is exactly
@@ -430,6 +445,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var otherAudioPlayingOverride: Bool?
     /// Test seam: what iOS answers when asked for the audio session.
     internal var sessionAvailableOverride: Bool?
+    /// Test seam: whether CallKit lists a call.
+    internal var callActiveOverride: Bool?
     /// Test seam: the delay of the output itself, long over AirPlay.
     internal var outputLatencyOverride: TimeInterval?
     /// Whether another app, or a call, owns the audio session.
@@ -574,7 +591,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     ///   once it releases.  See beads_mobilemusic-lfn.
     public func play(channel: Channel, userInitiated: Bool = true) {
         if userInitiated {
-            if isPlayRefusedDuringCall { return }
+            markChoice()
             playbackGeneration += 1
         }
         // A fresh play() supersedes any deferred automatic reconnect. That
@@ -601,7 +618,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
         // Playing the paused station picks up from its buffer. LIVE and the
         // automatic paths clear the hold or pass userInitiated: false.
-        if userInitiated, radioHold != nil, channel.id == currentChannel?.id, resumeFromBuffer() { return }
+        if userInitiated, radioHold != nil, channel.id == currentChannel?.id {
+            if startsAfterCall { return updateNowPlayingInfo() }  // from its saved audio, after the call
+            if resumeFromBuffer() { return }
+        }
         // Don't tear down an active stream to restart the same channel.
         // During CarPlay reconnect, multiple PLAY commands and channel
         // selections can fire within seconds — each would needlessly
@@ -652,6 +672,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
         let wasRejoiningLive = rejoiningLive
+        setAsideSavedAudio()
         discardTimeShift()
         // An automatic retry is still on its way back to live.
         rejoiningLive = wasRejoiningLive && !userInitiated && channel.id == currentChannel?.id
@@ -696,7 +717,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // incoming call's cellular-path flap can fire a reconnect, and seizing
         // the session would deactivate the call's audio.  Defer the takeover to
         // startStream's guard, which re-checks after the debounce.
-        if userInitiated || !isOtherAudioPlaying {
+        if !startsAfterCall, userInitiated || !isOtherAudioPlaying {
             assertSessionOwnership(context: "play(): takeover")
         } else {
             log.log("play(): takeover skipped — automatic play while other audio active", category: .audioSession)
@@ -788,6 +809,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal func startStream(for channel: Channel, userInitiated: Bool) {
         // A retry that outlived a pause must not restart the station.
         guard radioHold == nil else { return }
+        if userInitiated, heldByCall() { return updateNowPlayingInfo() }
         streamStartTime = Date()
         wasAwaitingInitialBuffer = false
         hasReceivedData = false
@@ -1109,6 +1131,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // beads_mobilemusic-crr: pause = playback intent withdrawn — cancels
         // any scheduled post-interruption restart (same as stop()).
         playbackGeneration += 1
+        startsAfterCall = false
+        playsThroughCall = false
         log.log("pause() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         movingOnSince = nil
         holdAtEndOfItem()
@@ -1157,7 +1181,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     public func resume() {
-        if isPlayRefusedDuringCall || resumeAfterEndOfItem() { return }
+        // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
+        if callHolds { return log.log("resume() held back — in a call", category: .player) }
+        if resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
         if let session = audiobookSession,
@@ -1192,7 +1218,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         play(channel: channel)
     }
 
-    public func togglePlayPause() {
+    /// A headset, the car, the lock screen.
+    public func togglePlayPause() { togglePlayPause(fromApp: false) }
+
+    /// - Parameter fromApp: the app's own button, which alone plays during a call.
+    public func togglePlayPause(fromApp: Bool) {
         let now = Date()
         guard now.timeIntervalSince(lastToggleTime) > 0.5 else {
             log.log("togglePlayPause() debounced", category: .player)
@@ -1204,6 +1234,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isActiveSession || audiobookSession?.isLoading == true {
             pause()
         } else {
+            // Only once iOS lets it play: a phone call keeps the session, and then nothing changes.
+            if fromApp, isInCall, !isSessionRefused {
+                log.log("The app's Play during a call: playing anyway", category: .player)
+                playsThroughCall = true
+                watchCall()  // which ends it with the call
+            }
             resume()
         }
     }
@@ -1236,6 +1272,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // resume blocks scheduled before this stop — they compare against
         // the generation they captured at scheduling time.
         playbackGeneration += 1
+        endCallWait()
         log.log("stop() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         // Audiobookshelf E2: close the server session (releases transcode
         // resources) and clear audiobook state. stopAudiobook is a no-op when

@@ -388,7 +388,7 @@ extension AudioPlayerService {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                         guard self.playbackGeneration == generation, !self.isActiveSession else { return }
                         // Siri ended, but the call it started has the session: the call's end goes on.
-                        if self.isSessionRefused {
+                        if self.callHolds {
                             self.log.log("Interruption ended — session still refused, book waits", category: .interruption)
                             self.interruptedSource = .audiobook(book)
                             return
@@ -693,6 +693,100 @@ extension AudioPlayerService {
             log.log("Activating the audio session for Play failed: \(error.localizedDescription)", category: .audioSession)
             return Self.refusesPlay(error)
         }
+    }
+
+    // MARK: - A choice during a call (beads_mobilemusic-via1)
+
+    nonisolated static let startsAfterCallText = "Starts after your call"
+
+    /// Ringing, a phone call or a VoIP one, as CallKit lists them.
+    internal var isInCall: Bool {
+        if let callActiveOverride { return callActiveOverride }
+        #if os(iOS)
+        return callObserver.calls.contains { !$0.hasEnded }
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether a call holds back what would start now: nothing plays over a call, nor unheard. CallKit is
+    /// asked first: asking for the session during a VoIP call that leaves it to us would take it from the call.
+    internal var callHolds: Bool { !playsThroughCall && (isInCall || isSessionRefused) }
+
+    /// The listener chose what is being loaded: in a call it starts once the call is over, instead of what
+    /// the call interrupted. Only the last choice does.
+    internal func markChoice() {
+        startsAfterCall = callHolds
+        guard startsAfterCall else { return }
+        clearInterruptionState()
+        isRidingOutInterruption = false
+        interruptionFallbackWorkItem?.cancel()
+        interruptionFallbackWorkItem = nil
+        watchCall()
+    }
+
+    /// Whether a call holds back this start: it stays loaded and paused, see `markChoice`.
+    internal func heldByCall() -> Bool {
+        guard callHolds else {
+            startsAfterCall = false
+            return false
+        }
+        log.log("In a call: held back\(startsAfterCall ? ", starts after it" : "")", category: .interruption)
+        isActiveSession = false
+        isBuffering = false
+        isPlaying = false
+        return true
+    }
+
+    /// In a call, the interrupted station's saved audio isn't given up for a choice that can't start yet.
+    internal func setAsideSavedAudio() {
+        guard startsAfterCall, setAside == nil, let channel = currentChannel, let hold = radioHold, let stream = liveStream else { return }
+        setAside = (channel, hold, stream, liveStreamID)
+        liveStream = nil  // its capture goes on; its events wait, see handleCapture
+        radioHold = nil
+        holdTimer?.invalidate()
+        holdTimer = nil
+        refreshTimeShiftStatus()  // its status is hidden meanwhile
+    }
+
+    internal func watchCall() {
+        guard callWatch == nil else { return }
+        // ponytail: polls. CXCallObserverDelegate tells the call's end, but not when iOS gives the session back.
+        callWatch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkCallOver() }
+        }
+    }
+
+    internal func checkCallOver() {
+        guard !isInCall, !(startsAfterCall && isSessionRefused) else { return }
+        let starts = startsAfterCall
+        let aside = setAside
+        setAside = nil
+        endCallWait()
+        if let aside {
+            if case .radio(let loaded) = playbackSource, loaded.id == aside.channel.id, liveStream == nil {
+                // Chosen again: it goes on from its saved audio.
+                liveStream = aside.stream
+                liveStreamID = aside.id
+                radioHold = aside.hold
+                holdRadio(.paused, buffering: true)
+            } else {
+                aside.stream.close()
+            }
+        }
+        guard starts else { return }
+        log.log("Call over: starting what was chosen during it", category: .interruption)
+        resume()
+    }
+
+    /// Nothing waits for the call's end any more.
+    internal func endCallWait() {
+        startsAfterCall = false
+        playsThroughCall = false
+        setAside?.stream.close()
+        setAside = nil
+        callWatch?.invalidate()
+        callWatch = nil
     }
 
     /// Any other error isn't a call, and may never go away by itself.

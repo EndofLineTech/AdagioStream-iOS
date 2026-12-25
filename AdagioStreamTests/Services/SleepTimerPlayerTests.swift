@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import Combine
+import MediaPlayer
 import os
 import SwiftUI
 import XCTest
@@ -108,6 +109,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.otherAudioPlayingOverride = nil
         service.outputLatencyOverride = nil
         service.sessionAvailableOverride = nil
+        service.callActiveOverride = nil
         service.applyQueuePreferences(repeatMode: .off, shuffleEnabled: false)
         service.updateBufferDuration(previousBuffer)
         speaker?.close()
@@ -2040,6 +2042,44 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await post(.ended, shouldResume: true)  // the call
         try await waitForSound()
         try await waitForPlace(from: place, accuracy: 1.5)
+    }
+
+    /// beads_mobilemusic-via1: a song chosen while a call keeps the session from us is selected at once, never
+    /// played unheard, and starts after the call instead of the station the call interrupted.
+    func testASongChosenDuringACallStartsAfterIt() async throws {
+        try await playRadio()
+        service.sessionAvailableOverride = false
+        try await post(.began)
+        server.forgetRequests()
+        let api = NavidromeAPI(host: host, username: "u", password: "p")
+        service.setQueue([makeTrack(id: "a", title: "A"), makeTrack(id: "b", title: "B")], startIndex: 0, via: api)
+        XCTAssertEqual(service.currentTrack?.id, "a", "selected at once")
+        XCTAssertTrue(service.startsAfterCall)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtist] as? String, "Starts after your call")
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(trackRequests, 0, "not opened during the call")
+        service.sessionAvailableOverride = nil
+        try await post(.ended, shouldResume: true)
+        try await waitForSound()
+        XCTAssertEqual(service.currentTrack?.id, "a")
+        XCTAssertNil(service.currentChannel)
+    }
+
+    /// A book chosen during a VoIP call, which would leave us the session: it waits, keeping its place.
+    func testABookChosenDuringACallOpensAtItsPlaceAfterIt() async throws {
+        service.callActiveOverride = true
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        service.playAudiobook(Audiobook(id: "x", libraryItemId: "x", libraryId: "L", title: "X", updatedAt: 0),
+                              via: AudiobookshelfAPI(host: host, auth: auth), startGlobalTime: 20)
+        try await wait { service.audiobookSession?.book.id == "x" }
+        XCTAssertTrue(service.startsAfterCall)
+        try await assertSilent(for: 1.5)
+        XCTAssertFalse(server.requests.contains { $0.path.hasPrefix("/file") }, "not opened during the call")
+        XCTAssertEqual(service.audiobookCurrentGlobalTime, 20, accuracy: 0.01)
+        service.callActiveOverride = false
+        try await waitForSound()
+        try await waitForPlace(from: 20, accuracy: 1.5)
     }
 
     func testACallDuringTheSleepTimerKeepsItsTime() async throws {

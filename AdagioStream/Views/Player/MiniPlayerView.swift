@@ -12,6 +12,14 @@ struct MiniPlayerView: View {
     private var logoRadius: CGFloat { sizeClass == .regular ? 8 : 6 }
     private var buttonSize: CGFloat { sizeClass == .regular ? 48 : 44 }
 
+    /// beads_mobilemusic-via1: chosen during a call.
+    private var startsAfterCallLine: some View {
+        Text(AudioPlayerService.startsAfterCallText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             // Item artwork + info — tapping opens full player
@@ -66,6 +74,8 @@ struct MiniPlayerView: View {
                                     .font(.caption)
                                     .foregroundStyle(.red)
                                     .lineLimit(1)
+                            } else if audioPlayer.startsAfterCall {
+                                startsAfterCallLine
                             } else {
                                 Text(book.title)
                                     .font(.caption)
@@ -87,12 +97,16 @@ struct MiniPlayerView: View {
                                     .font(.caption)
                                     .foregroundStyle(.red)
                                     .lineLimit(1)
+                            } else if audioPlayer.startsAfterCall {
+                                startsAfterCallLine
                             } else if let subtitle = audioPlayer.nowPlayingSubtitle, !subtitle.isEmpty {
                                 Text(subtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
+                        } else if audioPlayer.startsAfterCall {
+                            startsAfterCallLine
                         } else if audioPlayer.timeShiftStatus != nil {
                             // Paused, interrupted or behind live: outranks song and
                             // score lines. The LIVE button is a sibling control in
@@ -180,7 +194,7 @@ struct MiniPlayerView: View {
 
             // Play/Pause button
             Button {
-                audioPlayer.togglePlayPause()
+                audioPlayer.togglePlayPause(fromApp: true)
             } label: {
                 Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
                     .font(.title3)

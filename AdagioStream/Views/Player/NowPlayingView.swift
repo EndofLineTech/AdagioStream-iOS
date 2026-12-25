@@ -183,7 +183,12 @@ struct NowPlayingView: View {
                         }
 
                         // Status info
-                        if audioPlayer.isTimeShifted {
+                        if audioPlayer.startsAfterCall {
+                            Text(AudioPlayerService.startsAfterCallText)  // beads_mobilemusic-via1
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 8)
+                        } else if audioPlayer.isTimeShifted {
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(.orange)
@@ -421,7 +426,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Previous track")
 
                 Button {
-                    audioPlayer.togglePlayPause()
+                    audioPlayer.togglePlayPause(fromApp: true)
                 } label: {
                     Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: playButtonSize))
@@ -557,7 +562,7 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Previous chapter")
 
-            Button { audioPlayer.togglePlayPause() } label: {
+            Button { audioPlayer.togglePlayPause(fromApp: true) } label: {
                 Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }
@@ -629,7 +634,7 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Previous channel")
 
-            Button { audioPlayer.togglePlayPause() } label: {
+            Button { audioPlayer.togglePlayPause(fromApp: true) } label: {
                 Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }

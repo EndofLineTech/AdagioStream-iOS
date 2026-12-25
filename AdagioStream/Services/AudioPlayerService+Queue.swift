@@ -77,6 +77,7 @@ extension AudioPlayerService {
         applyLibraryQueueState(queueCount: tracks.count, index: clampedIndex, displayArtistName: displayArtistName, api: api)
 
         let track = tracks[clampedIndex]
+        markChoice()
         startLibraryTrack(track, inQueue: tracks, at: clampedIndex, via: api)
     }
 
@@ -364,6 +365,7 @@ extension AudioPlayerService {
             log.log("playQueueItem(at:): index=\(index) not in shuffle order — rebuilt order", category: .player)
         }
 
+        markChoice()
         startLibraryTrack(queue[index], inQueue: queue, at: index, via: api)
     }
 
@@ -503,6 +505,7 @@ extension AudioPlayerService {
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
+        setAsideSavedAudio()
         discardTimeShift()
         stopAudiobook()
         interruptionTime = nil
@@ -519,7 +522,9 @@ extension AudioPlayerService {
             lastTeardownTime = Date()
         }
 
-        assertSessionOwnership(context: "startLibraryTrack")
+        // beads_mobilemusic-via1: selected, but never played unheard or over a call.
+        let held = heldByCall()
+        if !held { assertSessionOwnership(context: "startLibraryTrack") }
 
         // Transition state: track mode sets currentChannel to nil.
         currentChannel = nil
@@ -547,7 +552,7 @@ extension AudioPlayerService {
         remoteCommands.update(for: playbackSource)
 
         isActiveSession = false
-        isBuffering = true
+        isBuffering = !held
         isPlaying = false
         error = nil
         streamBitrateKbps = 0
@@ -570,7 +575,7 @@ extension AudioPlayerService {
             fetchTrackArtwork(coverArtID: coverArtID, size: 300, via: api, trackID: track.id)
         }
 
-        startTrackStream(url: streamURL)
+        if !held { startTrackStream(url: streamURL) }
     }
 
     /// Low-level VLC bootstrap for on-demand track URLs.
