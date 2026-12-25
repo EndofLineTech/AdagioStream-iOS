@@ -174,12 +174,101 @@ final class ChannelIDSchemeTests: XCTestCase {
     }
 
     /// A copy read before the move (CarPlay reads the settings once) still finds its channel.
+    /// Also after a later load, and only for IDs that were stored: a big playlist costs no memory.
     func testAnOldIDHeldInMemoryStillResolves() async throws {
         let account = Self.m3u("Mine")
-        servers = [account.id: Self.playlist(password: "s3cret")]
-        let manager = await load([account])
+        servers = [account.id: Self.playlist(password: "s3cret") + "\n#EXTINF:-1,Other\nhttp://example.com:8080/live/alice/s3cret/7.ts"]
+        try await persistence.save(settings(Self.old1), to: settingsFile)
+        let (manager, _) = await loadWithSettings([account])
+        await manager.loadChannels()
         XCTAssertEqual(manager.channel(savedAs: Self.old1)?.id, Self.new1)
         XCTAssertEqual(manager.channel(savedAs: Self.old1, account: "Mine")?.id, Self.new1)
+        XCTAssertEqual(manager.movedIDs, [Self.old1: Self.new1])
+    }
+
+    /// The ID record is stored first; when it can't be, no other store changes.
+    func testAnIDRecordThatCannotBeStoredLeavesEveryStoreAlone() async throws {
+        let account = Self.m3u("Mine")
+        servers = [account.id: Self.playlist(password: "s3cret")]
+        try await persistence.save([Self.old1], to: Keys.favorites) // an older ID: the move changes the record
+        try await persistence.save(settings(Self.old1), to: settingsFile)
+        LastPlayedItem.channel(id: Self.old1, providerName: "Mine").save()
+        UserDefaults.standard.set(Self.old1, forKey: "lastPlayedChannelID")
+        let entry = CustomPlaylistEntry(name: "BBC", streamURL: URL(string: "http://example.com/x")!, sourceChannelID: Self.old1)
+        playlists = [CustomPlaylist(name: "P", groups: [CustomPlaylistGroup(name: "G", entries: [entry])])]
+        // Read and stored at the start of the load; a folder in its place then makes the next save fail.
+        duringLoad = { [persistence] in
+            let record = await persistence.baseDirectoryURL().appendingPathComponent(Keys.channelIDs)
+            try? FileManager.default.removeItem(at: record)
+            try? FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+            try? Data().write(to: record.appendingPathComponent("x"))
+        }
+
+        let (manager, model) = await loadWithSettings([account])
+        await assertFavorites([Self.old1])
+        XCTAssertEqual(settingsSaves, 0)
+        XCTAssertEqual(model.settings.startupStreamID, Self.old1)
+        XCTAssertEqual(LastPlayedItem.load(), .channel(id: Self.old1, providerName: "Mine"))
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "lastPlayedChannelID"), Self.old1)
+        XCTAssertTrue(playlistSaves.isEmpty)
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [Self.new1], "still shown, through memory")
+    }
+
+    /// PO ruling on Q1: an export before the first good load leaves out old IDs too; the store keeps them.
+    func testAnExportBeforeTheFirstGoodLoadLeavesOutOldIDs() async throws {
+        let account = Self.m3u("Mine")
+        servers = [account.id: nil]
+        try await persistence.save([Self.old1, "unknown"], to: Keys.favorites)
+        let manager = await load([account])
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        XCTAssertEqual(data.favorites, ["unknown"])
+        await assertFavorites([Self.old1, "unknown"])
+    }
+
+    /// Delete All My Data while a move is saving: the save it started must not bring the file back.
+    func testDeleteAllDuringAMoveBringsNothingBack() async throws {
+        let files = [Keys.settings, Keys.customPlaylists]
+        func clearFiles() async { for file in files { await persistence.delete(file, keepingCopy: false) } }
+        addTeardownBlock { await clearFiles() }
+        for gated in files {
+            await clear()
+            await clearFiles()
+            let account = Self.m3u("Mine")
+            servers = [account.id: Self.playlist(password: "s3cret")]
+            try await persistence.save(settings(Self.old1), to: Keys.settings)
+            let entry = CustomPlaylistEntry(name: "BBC", streamURL: URL(string: "http://example.com/x")!, sourceChannelID: Self.old1)
+            playlists = [CustomPlaylist(name: "P", groups: [CustomPlaylistGroup(name: "G", entries: [entry])])]
+            let gate = Gate()
+            let manager = manager([account], settingsFile: Keys.settings) { [persistence] in
+                if gated == Keys.customPlaylists { await gate.wait() }
+                try await persistence.save($0, to: Keys.customPlaylists)
+            }
+            let model = SettingsViewModel(
+                audioPlayer: .shared, providerManager: manager, settingsFilename: Keys.settings, automaticallyLoad: false,
+                settingsSaver: { [persistence] settings, file in
+                    if gated == Keys.settings { await gate.wait() }
+                    try await persistence.save(settings, to: file)
+                })
+            await model.loadSettings()
+
+            let load = Task { await manager.loadChannels() }
+            for _ in 0..<500 where !gate.isEntered { try await Task.sleep(for: .milliseconds(10)) }
+            guard gate.isEntered else {
+                XCTFail("no save held in \(gated)")
+                gate.open()
+                await load.value
+                continue
+            }
+            let delete = Task { await DataDeletionService.deleteAllData(settingsViewModel: model, providerManager: manager) }
+            try await Task.sleep(for: .seconds(1))
+            gate.open()
+            await delete.value
+            await load.value
+            for file in files {
+                let exists = await persistence.fileExists(file)
+                XCTAssertFalse(exists, "\(file) came back, save held in \(gated)")
+            }
+        }
     }
 
     /// AC4: a crash left some stores moved. The next load finishes the rest, without duplicates or loss.
@@ -245,6 +334,25 @@ final class ChannelIDSchemeTests: XCTestCase {
     private var playlists: [CustomPlaylist] = []
     private var playlistSaves: [[CustomPlaylist]] = []
     private var settingsSaves = 0
+    /// Runs once, while the next load waits for a server.
+    private var duringLoad: (() async -> Void)?
+
+    /// Holds a save until opened.
+    @MainActor private final class Gate {
+        private(set) var isEntered = false
+        private var isOpen = false
+        private var waiter: CheckedContinuation<Void, Never>?
+        func wait() async {
+            isEntered = true
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiter = $0 }
+        }
+        func open() {
+            isOpen = true
+            waiter?.resume()
+            waiter = nil
+        }
+    }
 
     override func setUp() async throws {
         await clear()
@@ -260,6 +368,10 @@ final class ChannelIDSchemeTests: XCTestCase {
     }
 
     private func clear() async {
+        // A test puts a folder in the record's place.
+        let record = await persistence.baseDirectoryURL().appendingPathComponent(Keys.channelIDs)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: record.path)
+        try? FileManager.default.removeItem(at: record)
         for file in [Keys.favorites, Keys.enabledGroups, Keys.favoriteGroups, Keys.channelIDs, settingsFile] {
             try? await setReadable(true, file)
             await persistence.delete(file, keepingCopy: false)
@@ -281,14 +393,20 @@ final class ChannelIDSchemeTests: XCTestCase {
         AppSettings(startupStreamID: id, carPlayReconnectSpecificChannel: CarPlayResumeChannel(channelID: id, providerName: "Mine"))
     }
 
-    private func manager(_ accounts: [Provider]) -> ProviderManager {
+    private func manager(
+        _ accounts: [Provider], settingsFile: String? = nil, playlistSaver: CustomPlaylistManager.PlaylistSaver? = nil
+    ) -> ProviderManager {
         let customPlaylists = CustomPlaylistManager(
             playlistLoader: { [unowned self] in playlists },
-            playlistSaver: { [unowned self] in playlistSaves.append($0) })
+            playlistSaver: playlistSaver ?? { [unowned self] in playlistSaves.append($0) })
         let manager = ProviderManager(
-            automaticallyLoad: false, settingsFilename: settingsFile, customPlaylistManager: customPlaylists, store: .inMemory())
+            automaticallyLoad: false, settingsFilename: settingsFile ?? self.settingsFile,
+            customPlaylistManager: customPlaylists, store: .inMemory())
         manager.sxmChannelMatcher = { _, _ in }
         manager.providerChannelLoader = { [unowned self] provider in
+            let action = duringLoad
+            duringLoad = nil
+            await action?()
             guard let sent = servers[provider.id] ?? nil else { throw Offline() }
             return M3UParser.parse(content: sent)
         }

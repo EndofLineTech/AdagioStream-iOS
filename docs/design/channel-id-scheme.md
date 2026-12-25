@@ -71,6 +71,7 @@ Two channels in one playlist collide only when they have the same name, the same
    `legacyID` lives in memory only.
 2. **Mapping.** For each account that loaded successfully with at least one channel, build `scoped(legacyID) → scoped(newID)`.
    - Also map a bare (unprefixed) legacy ID to the bare new ID, but only when every loaded channel with that legacy sent ID gives the same new sent ID. iOS uses bare keys for pre-scope `olderIDs`.
+   - iOS: the unprefixed account's own mapping is already bare, and it beats the agreement rule. When that account loaded the channel, its bare `legacyID → newID` is used even if other accounts disagree; the agreement rule only adds bare keys no account's own mapping covers. (A bare key resolves to the unprefixed account's channel first, so this keeps what it showed.)
    - Leave out accounts that failed, were skipped, or are off.
 3. **Rewrite** every stored channel-ID reference that *exactly* equals a mapped key. Order is kept. If the new key is already present, the rewritten duplicate collapses into the first occurrence; this is the only case where an entry is removed. Unmapped keys are left untouched and stay in place, never dropped (standing PO rule). Stores per platform:
 

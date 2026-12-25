@@ -361,6 +361,10 @@ public final class SettingsViewModel: ObservableObject {
         return true
     }
 
+    func waitUntilPersisted() async {
+        await settingsPersistenceTail?.value
+    }
+
     func resetAfterDeletingAllData() {
         settings = .default
         savedSettings = .default

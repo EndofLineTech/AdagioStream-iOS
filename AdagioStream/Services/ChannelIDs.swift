@@ -10,7 +10,8 @@ import Foundation
 //   another account still has the old login or the new login has a scope already.
 // - The first account's login when the record is made keeps the sent IDs without a scope, so
 //   what was saved before still matches. No other login ever gets them.
-// - Saved IDs are never rewritten. An ID saved by an older version (`olderIDs`) shows the
+// - Saved IDs are not rewritten for scopes; only M3U IDs without a tvg-id move to the login-free scheme
+//   (docs/design/channel-id-scheme.md, section 3). An ID saved by an older version (`olderIDs`) shows the
 //   unprefixed login's channel, or else that of the first account that was there when the
 //   record was made (`olderScopes`) and has it, as the old version showed it.
 // - The record is kept on this device only, out of backups. Without it (a restore, a new phone)

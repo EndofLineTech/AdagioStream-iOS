@@ -112,9 +112,9 @@ public final class ProviderManager: ObservableObject {
     private var savedIDRecord = ChannelIDRecord()
     /// The first record, in use but not stored until the IDs saved before it can be read.
     private var isIDRecordNew = false
-    /// Old saved ID → new one, from the last load (see `moveSavedIDs`). In memory only: copies read
-    /// before the move, as CarPlay's, still find their channel.
-    private var movedIDs: [String: String] = [:]
+    /// Old saved ID → new one (see `moveSavedIDs`), for the IDs that were stored when they moved. In
+    /// memory only: copies read before the move, as CarPlay's, still find their channel after later loads.
+    private(set) var movedIDs: [String: String] = [:]
     /// Moves the IDs in the settings; set by `SettingsViewModel`, which owns them. The number moved.
     var moveSettingsChannelIDs: (@MainActor ([String: String]) async -> Int)?
     private var cancellables = Set<AnyCancellable>()
@@ -272,6 +272,16 @@ public final class ProviderManager: ObservableObject {
         refusedChange = StoredDataProblem.locked.message(for: what)
         return false
     }
+
+    /// After `resetAfterDeletingAllData`, before the files go: the stopped load, and the saves it started,
+    /// are over, so none of them writes a file again (beads_mobilemusic-gyx9).
+    func waitForStoppedLoad() async {
+        guard !Self.isInChannelLoad else { return } // called from the load itself: it would wait for itself
+        await channelLoad?.value
+        await customPlaylistManager.waitUntilPersisted()
+    }
+
+    @TaskLocal private static var isInChannelLoad = false
 
     func resetAfterDeletingAllData() {
         channelLoad?.cancel()
@@ -919,11 +929,13 @@ public final class ProviderManager: ObservableObject {
         }
         isLoading = true
         let load = Task {
-            var enabled: [Provider]
-            repeat {
-                enabled = providers.filter(\.isEnabled)
-                await loadChannels(of: enabled)
-            } while !Task.isCancelled && enabled != providers.filter(\.isEnabled)
+            await Self.$isInChannelLoad.withValue(true) {
+                var enabled: [Provider]
+                repeat {
+                    enabled = providers.filter(\.isEnabled)
+                    await loadChannels(of: enabled)
+                } while !Task.isCancelled && enabled != providers.filter(\.isEnabled)
+            }
             channelLoad = nil
             isLoading = false
         }
@@ -1007,6 +1019,7 @@ public final class ProviderManager: ObservableObject {
         }
 
         await moveSavedIDs(moved)
+        guard !Task.isCancelled else { return }
 
         // Restore favorites on full channel set
         await loadFavoriteOrder()
@@ -1091,14 +1104,25 @@ public final class ProviderManager: ObservableObject {
     /// what is stored and what loaded, so it runs on every load and a second run writes nothing. A store
     /// that can't be read, or fails, keeps its old IDs for a later load; unknown IDs are never dropped.
     private func moveSavedIDs(_ moved: [String: String]) async {
-        movedIDs = moved
         guard !moved.isEmpty else { return }
+        await loadFavoriteOrder()
+        await customPlaylistManager.waitUntilHydrated()
+        let settings: AppSettings? = await read(settingsFilename)
+        var stored = Set(favoriteOrder)
+        stored.formUnion(customPlaylistManager.playlists.flatMap(\.groups).flatMap(\.entries).compactMap(\.sourceChannelID))
+        stored.formUnion([
+            settings?.startupStreamID, settings?.carPlayReconnectSpecificChannel?.channelID,
+            UserDefaults.standard.string(forKey: "lastPlayedChannelID"),
+        ].compactMap { $0 })
+        if case .channel(let id, _)? = LastPlayedItem.load() { stored.insert(id) }
+        // ponytail: grows only by IDs stored this session; Delete All empties it.
+        movedIDs.merge(moved.filter { stored.contains($0.key) }) { $1 }
+
         idRecord.moveOlderIDs(moved)
         // First: the stores below are read through it.
         guard await saveIDRecord() else { return }
         var count = 0
 
-        await loadFavoriteOrder()
         let file = Constants.StorageKeys.favorites
         let favorites = Self.moving(favoriteOrder, moved)
         if favorites != favoriteOrder, loaded.contains(file), unreadable[file] != .locked, !Task.isCancelled {
