@@ -297,6 +297,9 @@ public struct AppSettings: Codable, Equatable {
     /// Separates a completed selection, including an intentional empty one,
     /// from settings that still require the one-time legacy migration.
     public var hasCompletedSXMGroupSelectionMigration: Bool
+    /// False only for settings saved before the one-time 2 s -> 5 s buffer bump ran,
+    /// so a 2 s the user picks afterwards is kept (beads_mobilemusic-k2c8).
+    public var hasCompletedBufferDefaultMigration: Bool
 
     public init(
         bufferDuration: TimeInterval = Constants.defaultBufferDuration,
@@ -323,7 +326,8 @@ public struct AppSettings: Codable, Equatable {
         carPlayReconnectResume: CarPlayReconnectResume = .off,
         carPlayReconnectSpecificChannel: CarPlayResumeChannel? = nil,
         selectedSXMGroupNames: Set<String> = [],
-        hasCompletedSXMGroupSelectionMigration: Bool = true
+        hasCompletedSXMGroupSelectionMigration: Bool = true,
+        hasCompletedBufferDefaultMigration: Bool = true
     ) {
         self.bufferDuration = bufferDuration
         self.appearanceMode = appearanceMode
@@ -350,6 +354,7 @@ public struct AppSettings: Codable, Equatable {
         self.carPlayReconnectSpecificChannel = carPlayReconnectSpecificChannel
         self.selectedSXMGroupNames = selectedSXMGroupNames
         self.hasCompletedSXMGroupSelectionMigration = hasCompletedSXMGroupSelectionMigration
+        self.hasCompletedBufferDefaultMigration = hasCompletedBufferDefaultMigration
     }
 
     /// Default settings used on first launch and after data deletion.
@@ -382,6 +387,7 @@ public struct AppSettings: Codable, Equatable {
         carPlayReconnectSpecificChannel = try container.decodeIfPresent(CarPlayResumeChannel.self, forKey: .carPlayReconnectSpecificChannel)
         selectedSXMGroupNames = try container.decodeIfPresent(Set<String>.self, forKey: .selectedSXMGroupNames) ?? []
         hasCompletedSXMGroupSelectionMigration = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedSXMGroupSelectionMigration) ?? false
+        hasCompletedBufferDefaultMigration = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedBufferDefaultMigration) ?? false
     }
 }
 
