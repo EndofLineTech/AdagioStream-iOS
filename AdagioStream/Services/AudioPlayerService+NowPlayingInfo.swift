@@ -31,7 +31,7 @@ extension AudioPlayerService {
         // context (via play(track:displayArtistName:via:)).  When none was supplied
         // (e.g. playlist/search playback) we show an empty string rather than the
         // opaque artistId — Track has no denormalised artist name (bug hzl).
-        let artist = currentTrackArtistName ?? ""
+        let artist = startsAfterCall ? Self.startsAfterCallText : currentTrackArtistName ?? ""
         let artwork = currentTrackArtwork
         let isLive = false
         // Rate: 1.0 only while audio is actually playing (iOS interpolates);
@@ -156,6 +156,7 @@ extension AudioPlayerService {
         if !channelNameOverlayActive, let timeShiftStatus {
             artist = TimeShift.statusLine(TimeShift.coarse(timeShiftStatus))
         }
+        if startsAfterCall { artist = Self.startsAfterCallText }
 
         let isLive = radioDelay == 0
         // Live radio has no scrubber, so the rate can follow the button (n1y3):
