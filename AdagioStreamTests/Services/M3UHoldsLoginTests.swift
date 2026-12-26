@@ -43,6 +43,35 @@ final class M3UHoldsLoginTests: XCTestCase {
             playlist(stream: "https://radio.example/stream.mp3", logo: "https://cdn.example/logo.png"))))
     }
 
+    /// Ordinary radio and image addresses: Android's bare path skips the host and needs two folders before the number,
+    /// and its Xtream path needs `/<kind>/<a>/<b>`.
+    func testOrdinaryPaths_noLogin() {
+        for address in ["https://ice.example/stream/128", "http://host:8000/radio/1.mp3",
+                        "https://picsum.photos/200/300", "https://cdn.example/live/stream.mp3",
+                        "https://cdn.example/logo@2x.png"] {
+            XCTAssertFalse(M3UExporter.holdsLogin(M3UExporter.export(playlist(stream: address))), address)
+            XCTAssertFalse(M3UExporter.holdsLogin(M3UExporter.export(
+                playlist(stream: "https://radio.example/stream.mp3", logo: address))), address)
+        }
+    }
+
+    /// Where Android finds a login in a path, so does this.
+    func testLoginPaths() {
+        for address in ["http://iptv.example/bob/s3cret/123.ts", "http://iptv.example:8080/movie/bob/s3cret",
+                        "http://iptv.example/timeshift/bob/s3cret/60/2024-01-01:10-00/123.ts"] {
+            XCTAssertTrue(M3UExporter.holdsLogin(M3UExporter.export(playlist(stream: address))), address)
+        }
+    }
+
+    /// Android's short login names (mac, sid, session, hash, st) count after any symbol, not only after `?&;`.
+    func testShortLoginNameAfterSymbol() {
+        for query in ["x_sid=abc123", "my.session=abc123", "dev-mac=00:11:22", "a_hash=abc123", "x_st=abc123"] {
+            XCTAssertTrue(M3UExporter.holdsLogin(M3UExporter.export(
+                playlist(stream: "https://radio.example/stream.mp3?id=1&\(query)"))), query)
+        }
+        XCTAssertFalse(M3UExporter.holdsLogin(M3UExporter.export(playlist(stream: "https://radio.example/s.mp3?xsid=1&cast=2"))))
+    }
+
     /// Android's "once": one warning per tap on Share, with nothing remembered, so the next share of a file with a
     /// login warns again. The check stores nothing and gives the same answer every time.
     func testWarnsOnEveryShare_nothingRemembered() {
