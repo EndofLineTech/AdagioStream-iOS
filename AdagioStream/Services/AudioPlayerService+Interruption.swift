@@ -316,9 +316,7 @@ extension AudioPlayerService {
                     // cache, stop the player until .ended.
                     let interruptionStarted = Date()
                     let capturedSource = snapshot.source   // captured for fallback closure
-                    let capturedAPI = snapshot.queueAPI
                     let capturedElapsed = snapshot.elapsedSeconds
-                    let capturedContext = snapshot.queueContext
                     let fallback = DispatchWorkItem { [weak self] in
                         guard let self, self.isRidingOutInterruption else { return }
                         // Verify we are still in the same interruption context.
@@ -342,16 +340,11 @@ extension AudioPlayerService {
                             return
                         }
 
-                        // Stop the player; preserve the source snapshot
-                        // (stop() clears playbackSource/queueAPI — we already
-                        // captured what we need above).
-                        self.stop()
-                        // Restore the full snapshot so .ended can restart the track.
+                        // Another app may have the sound for good, and then no .ended comes:
+                        // paused in place. A call's .ended with shouldResume goes on with it.
+                        self.pauseSongInPlace(capturedSource, at: capturedElapsed)
                         self.interruptedSource = capturedSource
-                        self.interruptedQueueAPI = capturedAPI
-                        self.interruptedElapsedSeconds = capturedElapsed
-                        self.interruptedQueueContext = capturedContext
-                        self.log.log("Library interruption exceeded VLC cache — source captured, waiting for .ended", category: .interruption)
+                        self.log.log("Library interruption exceeded VLC cache — paused in place, waiting for .ended", category: .interruption)
                     }
                     self.interruptionFallbackWorkItem = fallback
                     DispatchQueue.main.asyncAfter(deadline: .now() + self.bufferDuration, execute: fallback)
@@ -390,13 +383,20 @@ extension AudioPlayerService {
                 self.interruptionFallbackWorkItem?.cancel()
                 self.interruptionFallbackWorkItem = nil
 
-                // ri7v: the book paused at `.began` goes on only when iOS says so, and only
-                // if it is still the one loaded. A pause or a choice meanwhile cleared it.
-                if case .audiobook(let book) = self.interruptedSource {
+                // ri7v: the book paused at `.began`, or the song paused after the ride-out (emso), goes on
+                // only when iOS says so, and only if it is still the one loaded. A pause or a choice meanwhile cleared it.
+                let pausedInPlace: PlaybackSource? = {
+                    switch self.interruptedSource {
+                    case .audiobook: return self.interruptedSource
+                    case .library: return self.isRidingOutInterruption ? nil : self.interruptedSource
+                    case .radio, nil: return nil
+                    }
+                }()
+                if let paused = pausedInPlace {
                     self.clearInterruptionState()
                     self.isRidingOutInterruption = false
-                    guard shouldResume, case .audiobook(let loaded) = self.playbackSource, loaded.id == book.id else {
-                        self.log.log("Interruption ended — book not resumed (shouldResume=\(shouldResume))", category: .interruption)
+                    guard shouldResume, let loaded = self.playbackSource, SleepTimer.itemKey(loaded) == SleepTimer.itemKey(paused) else {
+                        self.log.log("Interruption ended — \(SleepTimer.itemKey(paused)) not resumed (shouldResume=\(shouldResume))", category: .interruption)
                         return
                     }
                     // The delay and the generation: see the library branch below.
@@ -405,8 +405,8 @@ extension AudioPlayerService {
                         guard self.playbackGeneration == generation, !self.isActiveSession else { return }
                         // Siri ended, but the call it started has the session: the call's end goes on.
                         if self.callHolds {
-                            self.log.log("Interruption ended — session still refused, book waits", category: .interruption)
-                            self.interruptedSource = .audiobook(book)
+                            self.log.log("Interruption ended — session still refused, \(SleepTimer.itemKey(paused)) waits", category: .interruption)
+                            self.interruptedSource = paused
                             return
                         }
                         self.resume()
@@ -495,6 +495,12 @@ extension AudioPlayerService {
                         }
 
                     case .library(let queue, let index):
+                        // emso: iOS doesn't say to go on, so another app has the sound: paused in place, as a book is.
+                        guard shouldResume else {
+                            self.log.log("Short interruption ended without shouldResume — library track paused in place", category: .interruption)
+                            self.pauseSongInPlace(capturedSource, at: savedElapsed)
+                            return
+                        }
                         self.log.log("Short interruption ended — reactivating audio session for library track index=\(index)", category: .interruption)
                         // Reactivate the session after a delay that lets the audio route
                         // settle (CarPlay needs time to switch back to media output),
@@ -523,18 +529,13 @@ extension AudioPlayerService {
 
                             if vlcAlive {
                                 self.log.log("VLC survived library interruption — seamless resume at index=\(index)", category: .interruption)
-                            } else if AudioPlayerService.shouldColdRestartAfterInterruption(vlcAlive: vlcAlive, shouldResume: shouldResume) {
+                            } else {
                                 self.log.log("VLC died during library interruption — cold restarting track at index=\(index)", category: .interruption)
                                 guard let api = savedAPI, index < queue.count else {
                                     self.log.log("Library interruption resume: missing API or index out of bounds — safe no-op", category: .interruption)
                                     return
                                 }
                                 self.restartLibraryTrack(queue[index], inQueue: queue, at: index, via: api, seekTo: savedElapsed, queueContext: savedContext)
-                            } else {
-                                // beads_mobilemusic-crr: shouldResume=false means the
-                                // system withdrew the audio source — do not resurrect
-                                // on the phone speaker.
-                                self.log.log("VLC dead after interruption but shouldResume=false — not restarting", category: .interruption)
                             }
                         }
 
@@ -611,6 +612,17 @@ extension AudioPlayerService {
                 break
             }
         }
+    }
+
+    /// beads_mobilemusic-emso (parity-t68.59), as on Android: a song another app took the sound from pauses as the
+    /// listener's own pause. It stays loaded at the place it was taken, the timer keeps its time, and only the
+    /// listener's Play goes on, the car's neither (something is loaded).
+    private func pauseSongInPlace(_ source: PlaybackSource, at elapsed: Double?) {
+        if let elapsed {  // the player went on after the place that was heard; the hold is what's shown and resumed
+            sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: elapsed, atEnd: false)
+            trackElapsed = elapsed
+        }
+        pause()
     }
 
     /// Returns the captured library API/elapsed/queue context, then clears
