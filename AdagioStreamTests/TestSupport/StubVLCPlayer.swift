@@ -3,8 +3,7 @@ import Foundation
 @testable import AdagioStream
 @preconcurrency import VLCKitSPM
 
-/// A VLC player that never opens anything: tests set what it reports. Shared by NeverPlayedStopTests and
-/// CarPlayCallTests.
+/// A VLC player that never opens anything: tests set what it reports.
 final class StubMedia: VLCMedia {
     var readBytes: Int32 = 0
     var playedAudioBuffers: Int32 = 0

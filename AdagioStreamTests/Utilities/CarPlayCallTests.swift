@@ -2,74 +2,60 @@
 import CarPlay
 import XCTest
 @testable import AdagioStream
-@preconcurrency import VLCKitSPM
 
 /// parity-ejz: the startup station and the reconnect resume never start while the phone rings or is on a call, also
 /// when iOS sent no interruption (CarPlay launching the app cold, an idle app). One try per connection, as Android #148.
+/// Stops at the start decision (`carStartHook`): no player, audio session or CarPlay screen is touched, as the manager
+/// here has no car behind it.
 @MainActor
 final class CarPlayCallTests: XCTestCase {
     private let player = AudioPlayerService.shared
-    private let defaultsName = "carplay-call-tests"
     private let station = Channel(id: "a", name: "A", streamURL: URL(string: "http://127.0.0.1:9/a")!, providerName: "P")
-    private var originalPlayer: VLCMediaPlayer!
-    private var savedLastPlayedChannelID: Any?
+    private var started: [String] = []
 
-    /// As NeverPlayedStopTests: a stub player, and the debounced start cancelled, so nothing reaches VLC.
     override func setUp() async throws {
         player.stopFromUser()
         AudioOutput.shared.noteInterruptionEnded()  // the call has to come from CallKit alone
-        savedLastPlayedChannelID = UserDefaults.standard.object(forKey: "lastPlayedChannelID")
-        LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        originalPlayer = player.mediaPlayer
-        player.mediaPlayer = StubPlayer()
+        started = []
     }
 
     override func tearDown() async throws {
         player.callActiveOverride = nil
-        player.pendingPlayWorkItem?.cancel()
-        player.pendingPlayWorkItem = nil
-        player.stopFromUser()
-        player.releaseReconnectGuard()
-        player.mediaPlayer = originalPlayer
-        player.error = nil
         await PersistenceService.shared.delete(Constants.StorageKeys.settings)
-        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
-        LastPlayedItem.defaults = .standard
-        UserDefaults.standard.set(savedLastPlayedChannelID, forKey: "lastPlayedChannelID")
     }
 
     func testNoStartupStationDuringACallAndNotWhenItEnds() async throws {
         let manager = try await connect(startup: true, resume: false)
         player.callActiveOverride = true
         await manager.loadSettings()
-        XCTAssertNil(player.currentChannel, "during the call")
+        XCTAssertEqual(started, [], "during the call")
         player.callActiveOverride = false
         await manager.loadSettings()
-        XCTAssertNil(player.currentChannel, "the try is used up")
+        XCTAssertEqual(started, [], "the try is used up")
     }
 
     func testNoReconnectResumeDuringACallAndNotWhenItEnds() async throws {
         let manager = try await connect(startup: false, resume: true)
         player.callActiveOverride = true
         await manager.loadSettings()
-        XCTAssertNil(player.currentChannel, "during the call")
+        XCTAssertEqual(started, [], "during the call")
         player.callActiveOverride = false
         await manager.loadSettings()
-        XCTAssertNil(player.currentChannel, "the try is used up")
+        XCTAssertEqual(started, [], "the try is used up")
     }
 
     func testWithNoCallTheStartupStationStarts() async throws {
         let manager = try await connect(startup: true, resume: false)
         player.callActiveOverride = false
         await manager.loadSettings()
-        XCTAssertEqual(player.currentChannel?.id, "a")
+        XCTAssertEqual(started, ["a"])
     }
 
     func testWithNoCallTheReconnectResumeStarts() async throws {
         let manager = try await connect(startup: false, resume: true)
         player.callActiveOverride = false
         await manager.loadSettings()
-        XCTAssertEqual(player.currentChannel?.id, "a")
+        XCTAssertEqual(started, ["a"])
     }
 
     /// A manager as a car connects, with the accounts and channels loaded. The class has no public initializer.
@@ -88,7 +74,9 @@ final class CarPlayCallTests: XCTestCase {
         providers.channels = [station]
         let type: NSObject.Type = CPInterfaceController.self
         let controller: CPInterfaceController = try XCTUnwrap(type.init() as? CPInterfaceController)
-        return CarPlayTemplateManager(interfaceController: controller, audioPlayer: player, providerManager: providers)
+        let manager = CarPlayTemplateManager(interfaceController: controller, audioPlayer: player, providerManager: providers)
+        manager.carStartHook = { [weak self] in self?.started.append($0.id) }
+        return manager
     }
 }
 #endif

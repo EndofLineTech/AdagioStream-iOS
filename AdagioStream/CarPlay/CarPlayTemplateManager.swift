@@ -491,6 +491,7 @@ class CarPlayTemplateManager: NSObject {
             log.log("Startup channel: not starting — callActive=\(call.active), interrupted=\(call.interrupted)", category: .carplay)
             return
         }
+        if let carStartHook, let channel = providerManager.channel(savedAs: streamID) { return carStartHook(channel) }
         // Play in background without navigating to Now Playing —
         // keeps the user on the channel list so they can quickly switch
         if let channel = providerManager.channel(savedAs: streamID),
@@ -510,6 +511,10 @@ class CarPlayTemplateManager: NSObject {
     /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
     /// is off, so `isInterrupted` alone misses those calls: the app's one call check, `isInCall`, asks CallKit. One
     /// try per connection: skipped, nothing starts when the call ends.
+    /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
+    /// and the CarPlay screens.
+    var carStartHook: ((Channel) -> Void)?
+
     private var callState: (active: Bool, interrupted: Bool, isOn: Bool) {
         let active = audioPlayer.isInCall
         let interrupted = AudioOutput.shared.isInterrupted
@@ -672,6 +677,7 @@ class CarPlayTemplateManager: NSObject {
     private func playCarPlayResumeTarget(_ target: CarPlayResumeTarget) {
         switch target {
         case .channel(let channel):
+            if let carStartHook { return carStartHook(channel) }
             log.log("CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): auto-playing channel \"\(channel.name)\"", category: .carplay)
             // Route through play(channel:) — the same deliberate-play path a
             // user tap uses. It clears AudioOutput's interruption gate itself
