@@ -18,6 +18,9 @@ struct DataDeletionService {
         // Before the files: a load that is running must not write the channel ID record again.
         // Also forgets which account has the IDs without a scope.
         providerManager.resetAfterDeletingAllData()
+        // A save the stopped load started (moving channel IDs) would bring its file back.
+        await providerManager.waitForStoppedLoad()
+        await settingsViewModel.waitUntilPersisted()
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read

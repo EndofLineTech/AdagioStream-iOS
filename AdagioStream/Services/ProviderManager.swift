@@ -112,6 +112,11 @@ public final class ProviderManager: ObservableObject {
     private var savedIDRecord = ChannelIDRecord()
     /// The first record, in use but not stored until the IDs saved before it can be read.
     private var isIDRecordNew = false
+    /// Old saved ID → new one (see `moveSavedIDs`), for the IDs that were stored when they moved. In
+    /// memory only: copies read before the move, as CarPlay's, still find their channel after later loads.
+    private(set) var movedIDs: [String: String] = [:]
+    /// Moves the IDs in the settings; set by `SettingsViewModel`, which owns them. The number moved.
+    var moveSettingsChannelIDs: (@MainActor ([String: String]) async -> Int)?
     private var cancellables = Set<AnyCancellable>()
 
     private let persistence = PersistenceService.shared
@@ -268,6 +273,16 @@ public final class ProviderManager: ObservableObject {
         return false
     }
 
+    /// After `resetAfterDeletingAllData`, before the files go: the stopped load, and the saves it started,
+    /// are over, so none of them writes a file again (beads_mobilemusic-gyx9).
+    func waitForStoppedLoad() async {
+        guard !Self.isInChannelLoad else { return } // called from the load itself: it would wait for itself
+        await channelLoad?.value
+        await customPlaylistManager.waitUntilPersisted()
+    }
+
+    @TaskLocal private static var isInChannelLoad = false
+
     func resetAfterDeletingAllData() {
         channelLoad?.cancel()
         providers = []
@@ -283,6 +298,7 @@ public final class ProviderManager: ObservableObject {
         idRecord = ChannelIDRecord()
         savedIDRecord = idRecord
         isIDRecordNew = false
+        movedIDs = [:]
         ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
         unreadable = [:]
         refusedChange = nil
@@ -926,11 +942,13 @@ public final class ProviderManager: ObservableObject {
         }
         isLoading = true
         let load = Task {
-            var enabled: [Provider]
-            repeat {
-                enabled = providers.filter(\.isEnabled)
-                await loadChannels(of: enabled)
-            } while !Task.isCancelled && enabled != providers.filter(\.isEnabled)
+            await Self.$isInChannelLoad.withValue(true) {
+                var enabled: [Provider]
+                repeat {
+                    enabled = providers.filter(\.isEnabled)
+                    await loadChannels(of: enabled)
+                } while !Task.isCancelled && enabled != providers.filter(\.isEnabled)
+            }
             channelLoad = nil
             isLoading = false
         }
@@ -955,6 +973,7 @@ public final class ProviderManager: ObservableObject {
         )
 
         var allChannels: [Channel] = []
+        var loads: [(prefix: String, channels: [Channel])] = []
         var errors: [String] = []
         var counts: [UUID: Int] = [:]
 
@@ -978,6 +997,7 @@ public final class ProviderManager: ObservableObject {
                     continue
                 }
                 let sent = try await loadChannelsWithRetry(from: provider, attempts: 2)
+                loads.append((prefix, sent))
                 let loaded = await Task.detached(priority: .userInitiated) {
                     Self.channels(sent, of: provider, prefix: prefix)
                 }.value
@@ -995,7 +1015,9 @@ public final class ProviderManager: ObservableObject {
                 )
             }
         }
-        let index = await Task.detached(priority: .userInitiated) { [allChannels] in ChannelIndex(allChannels) }.value
+        let (index, moved) = await Task.detached(priority: .userInitiated) { [allChannels, loads] in
+            (ChannelIndex(allChannels), Self.movedIDs(loads))
+        }.value
         // Stopped: the accounts are gone, so publish nothing.
         guard !Task.isCancelled else { return }
         channelCountByProvider = counts
@@ -1008,6 +1030,9 @@ public final class ProviderManager: ObservableObject {
             self.error = errors.joined(separator: "\n")
             self.channelLoadError = self.error
         }
+
+        await moveSavedIDs(moved)
+        guard !Task.isCancelled else { return }
 
         // Restore favorites on full channel set
         await loadFavoriteOrder()
@@ -1055,12 +1080,100 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    // MARK: - Login-free M3U IDs (beads_mobilemusic-gyx9, docs/design/channel-id-scheme.md section 3)
+
+    /// Old saved ID → new saved ID, from the accounts that loaded channels: with each account's
+    /// prefix, and without one where every loaded channel with that old ID agrees on the new one.
+    nonisolated static func movedIDs(_ loads: [(prefix: String, channels: [Channel])]) -> [String: String] {
+        var moved: [String: String] = [:]
+        var bare: [String: String?] = [:] // nil: the accounts disagree
+        for (prefix, channels) in loads {
+            for channel in channels {
+                guard let old = channel.legacyID else { continue }
+                moved[prefix + old] = prefix + channel.id
+                if let seen = bare[old] {
+                    if seen != channel.id { bare[old] = .some(nil) }
+                } else {
+                    bare[old] = channel.id
+                }
+            }
+        }
+        for case let (old, new?) in bare where moved[old] == nil { moved[old] = new }
+        return moved
+    }
+
+    /// `ids` with the moved ones replaced, in order. A moved ID already there collapses into its first
+    /// occurrence; nothing else is removed.
+    nonisolated static func moving(_ ids: [String], _ moved: [String: String]) -> [String] {
+        let targets = Set(ids.compactMap { moved[$0] })
+        var kept = Set<String>()
+        return ids.compactMap { saved in
+            let id = moved[saved] ?? saved
+            return !targets.contains(id) || kept.insert(id).inserted ? id : nil
+        }
+    }
+
+    /// Moves every stored ID of an M3U channel without a tvg-id to the login-free one. A pure function of
+    /// what is stored and what loaded, so it runs on every load and a second run writes nothing. A store
+    /// that can't be read, or fails, keeps its old IDs for a later load; unknown IDs are never dropped.
+    private func moveSavedIDs(_ moved: [String: String]) async {
+        guard !moved.isEmpty else { return }
+        await loadFavoriteOrder()
+        await customPlaylistManager.waitUntilHydrated()
+        let settings: AppSettings? = await read(settingsFilename)
+        var stored = Set(favoriteOrder)
+        stored.formUnion(customPlaylistManager.playlists.flatMap(\.groups).flatMap(\.entries).compactMap(\.sourceChannelID))
+        stored.formUnion([
+            settings?.startupStreamID, settings?.carPlayReconnectSpecificChannel?.channelID,
+            UserDefaults.standard.string(forKey: "lastPlayedChannelID"),
+        ].compactMap { $0 })
+        if case .channel(let id, _)? = LastPlayedItem.load() { stored.insert(id) }
+        // ponytail: grows only by IDs stored this session; Delete All empties it.
+        movedIDs.merge(moved.filter { stored.contains($0.key) }) { $1 }
+
+        idRecord.moveOlderIDs(moved)
+        // First: the stores below are read through it.
+        guard await saveIDRecord() else { return }
+        var count = 0
+
+        let file = Constants.StorageKeys.favorites
+        let favorites = Self.moving(favoriteOrder, moved)
+        if favorites != favoriteOrder, loaded.contains(file), unreadable[file] != .locked, !Task.isCancelled {
+            count += favoriteOrder.filter { moved[$0] != nil }.count
+            favoriteOrder = favorites
+            do {
+                try await persistence.save(favorites, to: file)
+            } catch {
+                DebugLogger.shared.log("channel IDs: favourites not stored", category: .providers)
+            }
+        }
+
+        guard !Task.isCancelled else { return }
+        if case .channel(let id, let account)? = LastPlayedItem.load(), let new = moved[id] {
+            LastPlayedItem.channel(id: new, providerName: account).save()
+            count += 1
+        }
+        let lastPlayed = "lastPlayedChannelID"
+        if let new = UserDefaults.standard.string(forKey: lastPlayed).flatMap({ moved[$0] }) {
+            UserDefaults.standard.set(new, forKey: lastPlayed)
+            count += 1
+        }
+
+        guard !Task.isCancelled else { return }
+        count += await customPlaylistManager.moveSourceChannelIDs(moved)
+        guard !Task.isCancelled else { return }
+        count += await moveSettingsChannelIDs?(moved) ?? 0
+        if count > 0 { DebugLogger.shared.log("channel IDs updated: \(count)", category: .providers) }
+    }
+
+
     // MARK: - Saved Channel IDs (beads_mobilemusic-wejo), see ChannelIDs.swift
     //
     // Versions before this one saved every ID without its account, and older builds still do.
 
     /// The ID of the channel a saved ID stands for; `id` itself when there is none.
-    func channelID(savedAs id: String) -> String {
+    func channelID(savedAs saved: String) -> String {
+        let id = movedIDs[saved] ?? saved
         if channelIndex.contains(id) { return channelIndex.shownID(id) }
         guard idRecord.olderIDs.contains(id) else { return id }
         return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID).map(channelIndex.shownID) ?? id
@@ -1072,7 +1185,8 @@ public final class ProviderManager: ObservableObject {
     }
 
     /// For data saved with the name of its account. Only an older ID needs the name.
-    func channel(savedAs id: String, account name: String?) -> Channel? {
+    func channel(savedAs saved: String, account name: String?) -> Channel? {
+        let id = movedIDs[saved] ?? saved
         guard idRecord.olderIDs.contains(id) else { return channel(savedAs: id) }
         return visibleChannels.first { $0.sourceID == id && $0.providerName == name && idRecord.mayShowOlderID($0.id) }
     }

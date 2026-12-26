@@ -52,11 +52,29 @@ public struct DataExportService {
                 var entry = entry
                 entry.streamURL = exportableURL(entry.streamURL)
                 entry.logoURL = entry.logoURL.map(exportableURL)
+                if entry.sourceChannelID.map(isOldM3UID) == true { entry.sourceChannelID = nil }
                 return entry
             }
             return group
         }
         return playlist
+    }
+
+    /// Channel-ID spec, Q1 (beads_mobilemusic-gyx9): an M3U ID from before the login-free scheme, a UUID v3 of
+    /// name and address that hashes the login, is left out. One still stored could not be moved and matches nothing.
+    static func isOldM3UID(_ saved: String) -> Bool {
+        Channel.sourceID(ofSaved: saved).range(of: oldM3UID, options: .regularExpression) != nil
+    }
+
+    private static let oldM3UID = #"^[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(#[0-9]+)?$"#
+
+    private static func exportable(_ settings: AppSettings) -> AppSettings {
+        var settings = settings
+        if settings.startupStreamID.map(isOldM3UID) == true { settings.startupStreamID = nil }
+        if settings.carPlayReconnectSpecificChannel.map({ isOldM3UID($0.channelID) }) == true {
+            settings.carPlayReconnectSpecificChannel = nil
+        }
+        return settings
     }
 
     private static func exportable(_ song: SavedSong) -> SavedSong {
@@ -153,14 +171,14 @@ public struct DataExportService {
             exportDate: Date(),
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
             providers: providers,
-            favorites: favorites ?? [],
+            favorites: (favorites ?? []).filter { !isOldM3UID($0) },
             savedSongs: (savedSongs ?? []).map(exportable),
             // Read before (or despite) the rename on load: an old name can still hold its login (j43s).
             customPlaylists: CustomPlaylistManager.withoutLoginNames(customPlaylists ?? []).map(exportable),
             favoriteGroups: favoriteGroups ?? [],
             // Without ProviderManager's own entries, which are not group names.
             enabledGroups: enabledGroups.map { $0.filter { !$0.hasPrefix("\u{0}") } },
-            settings: settings ?? .default
+            settings: exportable(settings ?? .default)
         )
     }
 

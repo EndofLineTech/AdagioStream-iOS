@@ -496,7 +496,7 @@ class CarPlayTemplateManager: NSObject {
         startupStreamID = settings.startupStreamID
         carPlayReconnectResume = settings.carPlayReconnectResume
         carPlayReconnectSpecificChannel = settings.carPlayReconnectSpecificChannel
-        log.log("Settings loaded: startupStream=\(settings.startupStreamID ?? "none"), carPlayReconnectResume=\(settings.carPlayReconnectResume.rawValue)", category: .carplay)
+        log.log("Settings loaded: startupStream=\(settings.startupStreamID == nil ? "none" : "set (redacted)"), carPlayReconnectResume=\(settings.carPlayReconnectResume.rawValue)", category: .carplay)
         // The channels may have loaded first. Each of these runs once.
         attemptStartupStream()
         attemptCarPlayReconnectResume()

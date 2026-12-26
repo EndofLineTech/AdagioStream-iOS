@@ -17,6 +17,14 @@ public struct Channel: Codable, Identifiable, Hashable {
     /// Owning `Provider.id`; nil for custom-playlist channels and old stored data.
     /// Scopes EPG lookups (beads_mobilemusic-88vt).
     public var providerID: UUID?
+    /// The ID an M3U channel without a tvg-id had before the login-free scheme, as sent, for
+    /// moving saved IDs (docs/design/channel-id-scheme.md). Only on what the parser returns; never
+    /// stored, so it is not in `CodingKeys`.
+    var legacyID: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, streamURL, logoURL, group, epgChannelID, isFavorite, providerName, isCustomPlaylist, providerID
+    }
 
     /// Memberwise initializer. All defaults match pre-extraction iOS values
     /// to preserve existing Codable shape.
