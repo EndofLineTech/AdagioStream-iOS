@@ -237,6 +237,13 @@ extension AudiobookDownloadRecord {
         return (episode, context)
     }
 
+    /// The minimal `Audiobook` a downloaded book plays offline as: its own place
+    /// is in the download (`place(by:)`). Shared by CarPlay's resume fallback and
+    /// its Downloads list (beads_mobilemusic-pat9).
+    public func reconstructedBook() -> Audiobook {
+        Audiobook(id: id, libraryItemId: id, libraryId: "", title: title, author: author, duration: duration, updatedAt: updatedAt)
+    }
+
     /// Maps one podcast episode into a 1-file download manifest: index 0,
     /// startOffset 0, empty chapters — the whole episode is a single audio file
     /// with no internal chapter structure (E2 scope), so `timeline()` rebuilds
