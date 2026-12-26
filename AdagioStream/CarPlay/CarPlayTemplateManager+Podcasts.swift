@@ -138,11 +138,11 @@ extension CarPlayTemplateManager {
     private func podcastEpisodeRowItem(_ episode: ABSEpisodeDTO, show: PodcastShow, context: PodcastPlaybackContext, api: AudiobookshelfAPI) -> CPListItem {
         let item = CPListItem(text: episode.title ?? "Episode", detailText: Self.podcastEpisodeRowDetail(episode))
         item.handler = { [weak self] _, completion in
-            guard let self else { completion(); return }
+            defer { completion() }
+            guard let self, let api = self.tapAccount(of: api) else { return }
             self.log.log("Podcasts: play \"\(episode.title ?? episode.id)\" from \"\(show.title)\"", category: .carplay)
             self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: episode.userMediaProgress?.currentTime)
             self.pushNowPlaying()
-            completion()
         }
         return item
     }

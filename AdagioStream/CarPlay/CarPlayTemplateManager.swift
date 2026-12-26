@@ -82,8 +82,8 @@ class CarPlayTemplateManager: NSObject {
     private var carPlayReconnectSpecificChannel: CarPlayResumeChannel?
     private var hasAttemptedCarPlayReconnectResume = false
     /// When the car connected: the resume starts within `carPlayResumeLimit` of it or not at all.
-    /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p).
-    private let carPlayConnectedAt = ContinuousClock.now
+    /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p). Settable for tests.
+    var carPlayConnectedAt = ContinuousClock.now
     private var isInCarPlayResumeTime: Bool {
         Self.isInCarPlayResumeTime(waited: carPlayConnectedAt.duration(to: .now))
     }
@@ -503,9 +503,14 @@ class CarPlayTemplateManager: NSObject {
     }
 
     private func attemptStartupStream() {
-        guard !hasAttemptedStartupStream,
-              let streamID = startupStreamID,
-              !providerManager.visibleChannels.isEmpty else { return }
+        guard !hasAttemptedStartupStream, let streamID = startupStreamID else { return }
+        // Soon or not at all, as the resume (beads_mobilemusic-zwct, Android #147): channels that come late start nothing.
+        guard isInCarPlayResumeTime else {
+            hasAttemptedStartupStream = true
+            log.log("Startup channel: gave up — channels not loaded in time", category: .carplay)
+            return
+        }
+        guard !providerManager.visibleChannels.isEmpty else { return }
         hasAttemptedStartupStream = true
         let call = callState
         guard !call.isOn else {
@@ -526,6 +531,14 @@ class CarPlayTemplateManager: NSObject {
                 self?.audioPlayer.refreshNowPlayingInfo()
             }
         }
+    }
+
+    /// A hidden or missing startup station is none, as on Android: once the channels have loaded, only a listed one
+    /// makes the resume wait for the channels (beads_mobilemusic-zwct).
+    var startupStationCounts: Bool {
+        guard let id = startupStreamID else { return false }
+        let loaded = !providerManager.visibleChannels.isEmpty || providerManager.hasLoadedCompleteRawChannelGroupInventory
+        return !loaded || providerManager.channel(savedAs: id) != nil
     }
 
     /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
@@ -583,7 +596,7 @@ class CarPlayTemplateManager: NSObject {
             needsChannels: Self.carPlayResumeNeedsChannels(
                 preference: carPlayReconnectResume,
                 lastPlayed: LastPlayedItem.load(),
-                hasStartupStation: startupStreamID != nil
+                hasStartupStation: startupStationCounts
             ),
             accountsLoaded: providerManager.didHydrateProviders && providerManager.accountsProblem == nil,
             channelsLoaded: !providerManager.visibleChannels.isEmpty,

@@ -58,8 +58,32 @@ final class CarPlayCallTests: XCTestCase {
         XCTAssertEqual(started, ["a"])
     }
 
+    // MARK: - Startup station: soon or not at all (beads_mobilemusic-zwct, as Android #147)
+
+    func testTheStartupStationDoesNotStartFrom20SecondsOn() async throws {
+        let manager = try await connect(startup: true, resume: false)
+        player.callActiveOverride = false
+        manager.carPlayConnectedAt = .now - CarPlayTemplateManager.carPlayResumeLimit
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "the channels came too late")
+        manager.carPlayConnectedAt = .now
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "the try is used up")
+    }
+
+    /// A hidden or missing station is none, as on Android: once the channels are in, a book doesn't wait for them.
+    func testAHiddenOrMissingStartupStationCountsAsNone() async throws {
+        let manager = try await connect(startup: true, resume: false, channels: [])
+        await manager.loadSettings()
+        XCTAssertTrue(manager.startupStationCounts, "the channels may still come")
+        manager.providerManager.updateRawChannelGroupInventory(providerChannels: [], loadSucceeded: true)
+        XCTAssertFalse(manager.startupStationCounts, "loaded, and it isn't listed")
+        manager.providerManager.channels = [station]
+        XCTAssertTrue(manager.startupStationCounts)
+    }
+
     /// A manager as a car connects, with the accounts and channels loaded. The class has no public initializer.
-    private func connect(startup: Bool, resume: Bool) async throws -> CarPlayTemplateManager {
+    private func connect(startup: Bool, resume: Bool, channels: [Channel]? = nil) async throws -> CarPlayTemplateManager {
         var settings = AppSettings.default
         settings.startupStreamID = startup ? station.id : nil
         settings.carPlayReconnectResume = resume ? .specific : .off
@@ -71,7 +95,7 @@ final class CarPlayCallTests: XCTestCase {
             store: .inMemory()
         )
         await providers.loadProviders()
-        providers.channels = [station]
+        providers.channels = channels ?? [station]
         let type: NSObject.Type = CPInterfaceController.self
         let controller: CPInterfaceController = try XCTUnwrap(type.init() as? CPInterfaceController)
         let manager = CarPlayTemplateManager(interfaceController: controller, audioPlayer: player, providerManager: providers)
