@@ -77,6 +77,7 @@ extension AudioPlayerService {
         applyLibraryQueueState(queueCount: tracks.count, index: clampedIndex, displayArtistName: displayArtistName, api: api)
 
         let track = tracks[clampedIndex]
+        markChoice()
         startLibraryTrack(track, inQueue: tracks, at: clampedIndex, via: api)
     }
 
@@ -141,7 +142,7 @@ extension AudioPlayerService {
 
         // .off: existing behaviour — next; stop at end of queue.
         guard repeatMode != .off else {
-            playNextInQueue()
+            goToNextInQueue()
             return
         }
 
@@ -177,6 +178,12 @@ extension AudioPlayerService {
     ///   track exactly as `.off` would (one step forward, stop at end unless
     ///   shuffle provides a wrap).
     public func playNextInQueue() {
+        markChoice()  // via1: a skip during a call starts after it
+        goToNextInQueue()
+    }
+
+    /// `playNextInQueue` without making it a choice, for what follows by itself.
+    internal func goToNextInQueue() {
         guard case .library(let queue, let index) = playbackSource,
               let api = queueAPI else {
             log.log("playNextInQueue: not in library mode — no-op", category: .player)
@@ -215,6 +222,7 @@ extension AudioPlayerService {
     /// - Shuffle off, repeat=.off (or .one): at index 0, restart current track
     ///   (standard iOS Music behaviour).
     public func playPreviousInQueue() {
+        markChoice()  // via1: a skip during a call starts after it
         guard case .library(let queue, let index) = playbackSource,
               let api = queueAPI else {
             log.log("playPreviousInQueue: not in library mode — no-op", category: .player)
@@ -364,6 +372,7 @@ extension AudioPlayerService {
             log.log("playQueueItem(at:): index=\(index) not in shuffle order — rebuilt order", category: .player)
         }
 
+        markChoice()
         startLibraryTrack(queue[index], inQueue: queue, at: index, via: api)
     }
 
@@ -496,6 +505,7 @@ extension AudioPlayerService {
         isRidingOutInterruption = false
         interruptionFallbackWorkItem?.cancel()
         interruptionFallbackWorkItem = nil
+        setAsideSavedAudio()
         discardTimeShift()
         stopAudiobook()
         interruptionTime = nil
@@ -512,7 +522,9 @@ extension AudioPlayerService {
             lastTeardownTime = Date()
         }
 
-        assertSessionOwnership(context: "startLibraryTrack")
+        // beads_mobilemusic-via1: selected, but never played unheard or over a call.
+        let held = heldByCall()
+        if !held { assertSessionOwnership(context: "startLibraryTrack") }
 
         // Transition state: track mode sets currentChannel to nil.
         currentChannel = nil
@@ -540,7 +552,7 @@ extension AudioPlayerService {
         remoteCommands.update(for: playbackSource)
 
         isActiveSession = false
-        isBuffering = true
+        isBuffering = !held
         isPlaying = false
         error = nil
         streamBitrateKbps = 0
@@ -563,7 +575,7 @@ extension AudioPlayerService {
             fetchTrackArtwork(coverArtID: coverArtID, size: 300, via: api, trackID: track.id)
         }
 
-        startTrackStream(url: streamURL)
+        if !held { startTrackStream(url: streamURL) }
     }
 
     /// Low-level VLC bootstrap for on-demand track URLs.

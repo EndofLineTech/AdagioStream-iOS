@@ -220,6 +220,7 @@ extension AudioPlayerService {
         // Covers the playDownloaded* variants, which are only reached from here.
         error = nil
         movingOnSince = nil
+        markChoice()
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -389,6 +390,7 @@ extension AudioPlayerService {
         // Covers the playDownloaded* variants, which are only reached from here.
         error = nil
         movingOnSince = nil
+        markChoice()
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one
@@ -623,6 +625,7 @@ extension AudioPlayerService {
 
     private func startAudiobookStream(url: URL, seekTo fileOffset: Double) {
         // Radio/library-shared VLC teardown + fresh player.
+        setAsideSavedAudio()
         discardTimeShift()
         currentChannel = nil
         currentTrack = nil
@@ -651,6 +654,8 @@ extension AudioPlayerService {
             lastTeardownTime = Date()
         }
 
+        // beads_mobilemusic-via1: it waits at its place. Play opens it there.
+        if heldByCall() { return updateNowPlayingInfoForAudiobook() }
         assertSessionOwnership(context: "startAudiobookStream")
 
         let cacheMs = Int(bufferDuration * 1000)
@@ -1206,7 +1211,7 @@ extension AudioPlayerService {
         let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
 
         let info = NowPlayingInfoBuilder.info(for: .init(
-            title: title, artist: session.book.author ?? "", albumTitle: session.book.title,
+            title: title, artist: startsAfterCall ? Self.startsAfterCallText : session.book.author ?? "", albumTitle: session.book.title,
             isLive: false, rate: rate, elapsed: global,
             duration: session.timeline.totalDuration, artwork: currentTrackArtwork
         ))
