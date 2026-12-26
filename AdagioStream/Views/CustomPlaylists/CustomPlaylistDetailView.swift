@@ -10,6 +10,12 @@ struct CustomPlaylistDetailView: View {
     @State private var addGroupFailure: String?
     @State private var showingAddEntry = false
     @State private var groupToDelete: CustomPlaylistGroup?
+    /// The file being shared, deleted when the share sheet closes. Written only once sharing is sure, so a cancelled
+    /// file with a login never stays in tmp (parity-ycn).
+    @State private var exportURL: URL?
+    @State private var showingShareLogins = false
+    @State private var showingShareSheet = false
+    @State private var shareError: String?
 
     private var playlist: CustomPlaylist? {
         playlistManager.playlists.first { $0.id == playlistID }
@@ -67,8 +73,19 @@ struct CustomPlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 16) {
-                    if let playlist, let exportURL = try? M3UExporter.exportToFile(playlist) {
-                        ShareLink(item: exportURL, preview: SharePreview(playlist.name, image: Image(systemName: "music.note.list")))
+                    if let playlist {
+                        Button {
+                            // The file is written from the same playlist once Share is tapped in the warning, as on
+                            // Android; the alert blocks any change to it meanwhile.
+                            if M3UExporter.holdsLogin(M3UExporter.export(playlist)) {
+                                showingShareLogins = true
+                            } else {
+                                share(playlist)
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Share as M3U")
                     }
                     Button {
                         showingAddEntry = true
@@ -91,6 +108,22 @@ struct CustomPlaylistDetailView: View {
         .sheet(isPresented: $showingAddEntry) {
             AddManualEntryView(playlistID: playlistID)
         }
+        .alert(M3UExporter.shareLoginsTitle, isPresented: $showingShareLogins) {
+            Button("Cancel", role: .cancel) { }
+            Button("Share") { if let playlist { share(playlist) } }
+        } message: {
+            Text(M3UExporter.shareLoginsMessage)
+        }
+        .sheet(isPresented: $showingShareSheet) {
+            if let exportURL { try? FileManager.default.removeItem(at: exportURL) }
+            exportURL = nil
+        } content: {
+            if let exportURL {
+                ShareSheet(activityItems: [exportURL])
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .messageAlert("Playlist Not Shared", $shareError)
         // An alert closes when tapped: a failed save opens it again with the name and why (nnbj, Android p624).
         .alert("New Group", isPresented: $showingAddGroup) {
             TextField("Group name", text: $newGroupName)
@@ -127,6 +160,16 @@ struct CustomPlaylistDetailView: View {
             if let group = groupToDelete {
                 Text("Are you sure you want to delete \"\(group.name)\"? Its channels will be removed.")
             }
+        }
+    }
+
+    /// Fixed copy: the system's message names the file, which is the playlist's name.
+    private func share(_ playlist: CustomPlaylist) {
+        do {
+            exportURL = try M3UExporter.exportToFile(playlist)
+            showingShareSheet = true
+        } catch {
+            shareError = "The M3U file couldn't be made. Try again."
         }
     }
 
