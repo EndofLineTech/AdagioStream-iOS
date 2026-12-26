@@ -39,4 +39,11 @@ final class MusicServiceSearchURLTests: XCTestCase {
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items.first?.value, q)
     }
+
+    /// parity-t68.20: "artist title", as Android's LovedTracksScreen.
+    func testASavedSongIsSearchedAsArtistThenTitle() {
+        let song = SavedSong(trackID: "t", title: "Hey Jude", artists: ["The Beatles", "Billy Preston"], artworkURLString: nil,
+                             channelName: "C", channelLogoURLString: nil)
+        XCTAssertEqual(SavedSongRowView.searchQuery(for: song), "The Beatles, Billy Preston Hey Jude")
+    }
 }

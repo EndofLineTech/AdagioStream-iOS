@@ -507,6 +507,12 @@ class CarPlayTemplateManager: NSObject {
               let streamID = startupStreamID,
               !providerManager.visibleChannels.isEmpty else { return }
         hasAttemptedStartupStream = true
+        let call = callState
+        guard !call.isOn else {
+            log.log("Startup channel: not starting — callActive=\(call.active), interrupted=\(call.interrupted)", category: .carplay)
+            return
+        }
+        if let carStartHook, let channel = providerManager.channel(savedAs: streamID) { return carStartHook(channel) }
         // Play in background without navigating to Now Playing —
         // keeps the user on the channel list so they can quickly switch
         if let channel = providerManager.channel(savedAs: streamID),
@@ -520,6 +526,20 @@ class CarPlayTemplateManager: NSObject {
                 self?.audioPlayer.refreshNowPlayingInfo()
             }
         }
+    }
+
+    /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
+    /// and the CarPlay screens.
+    var carStartHook: ((Channel) -> Void)?
+
+    /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
+    /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
+    /// is off, so `isInterrupted` alone misses those calls: the app's one call check, `isInCall`, asks CallKit. One
+    /// try per connection: skipped, nothing starts when the call ends.
+    private var callState: (active: Bool, interrupted: Bool, isOn: Bool) {
+        let active = audioPlayer.isInCall
+        let interrupted = AudioOutput.shared.isInterrupted
+        return (active, interrupted, active || interrupted)
     }
 
     // MARK: - CarPlay-reconnect resume (beads_mobilemusic-cpr)
@@ -593,16 +613,18 @@ class CarPlayTemplateManager: NSObject {
         // relies on: cleared by `noteInterruptionEnded()` AND by
         // `clearInterruptionGateForDeliberatePlay()` on every deliberate-play
         // path, so a stale unmatched `.began` can't latch this gate shut.
+        // parity-ejz: and CallKit's call state, for the calls iOS sends no interruption for.
+        let call = callState
         let outcome = Self.carPlayResumeDecision(
             preference: carPlayReconnectResume,
             targetExists: target != nil,
             somethingAlreadyPlaying: audioPlayer.hasActivePlayback,
-            interruptionInFlight: AudioOutput.shared.isInterrupted
+            interruptionInFlight: call.isOn
         )
 
         guard outcome == .play, let target else {
             log.log(
-                "CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): no-op — targetFound=\(target != nil), somethingPlaying=\(audioPlayer.hasActivePlayback)",
+                "CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): no-op — targetFound=\(target != nil), somethingPlaying=\(audioPlayer.hasActivePlayback), callActive=\(call.active), interrupted=\(call.interrupted)",
                 category: .carplay
             )
             return
@@ -676,6 +698,7 @@ class CarPlayTemplateManager: NSObject {
     private func playCarPlayResumeTarget(_ target: CarPlayResumeTarget) {
         switch target {
         case .channel(let channel):
+            if let carStartHook { return carStartHook(channel) }
             log.log("CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): auto-playing channel \"\(channel.name)\"", category: .carplay)
             // Route through play(channel:) — the same deliberate-play path a
             // user tap uses. It clears AudioOutput's interruption gate itself
@@ -763,15 +786,15 @@ class CarPlayTemplateManager: NSObject {
     private func mayStartCarPlayResume() -> Bool {
         let generation = audioPlayer.playbackGeneration
         let playing = audioPlayer.hasActivePlayback
-        let interrupted = AudioOutput.shared.isInterrupted
+        let call = callState
         let waited = carPlayConnectedAt.duration(to: .now)
         let mayStart = Self.carPlayResumeMayStart(
             generationBefore: carPlayConnectedGeneration, generationNow: generation,
-            somethingPlaying: playing, interrupted: interrupted, connected: !isDetached, waited: waited
+            somethingPlaying: playing, interrupted: call.isOn, connected: !isDetached, waited: waited
         )
         if !mayStart {
             log.log(
-                "CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): not starting — listenerChanged=\(generation != carPlayConnectedGeneration), somethingPlaying=\(playing), interrupted=\(interrupted), connected=\(!isDetached), inTime=\(Self.isInCarPlayResumeTime(waited: waited))",
+                "CarPlay reconnect resume (\(carPlayReconnectResume.rawValue)): not starting — listenerChanged=\(generation != carPlayConnectedGeneration), somethingPlaying=\(playing), callActive=\(call.active), interrupted=\(call.interrupted), connected=\(!isDetached), inTime=\(Self.isInCarPlayResumeTime(waited: waited))",
                 category: .carplay
             )
         }

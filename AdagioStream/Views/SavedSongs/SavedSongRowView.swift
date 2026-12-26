@@ -4,8 +4,11 @@ struct SavedSongRowView: View {
     let song: SavedSong
     @Environment(\.openURL) private var openURL
 
-    private var searchQuery: String {
-        "\(song.title) \(song.artistDisplay)"
+    private var searchQuery: String { Self.searchQuery(for: song) }
+
+    /// "artist title", as Android (parity-t68.20).
+    static func searchQuery(for song: SavedSong) -> String {
+        "\(song.artistDisplay) \(song.title)"
     }
 
     var body: some View {
