@@ -333,9 +333,15 @@ extension DebugLogger {
     private static let escapedDelimiterPattern = pattern(#"(?<!\\)\\++u00(2[3567f]|3[acdef]|40)"#)
     private static let tokenPattern = pattern(#"\S+"#)
 
+    /// Whether `text` holds a login, as Android's `UrlSanitizer.redact(text) != text`: an address without one is kept
+    /// whole here, where the log keeps only its host. For the warning before an M3U is shared (parity-ycn).
+    static func holdsLogin(_ text: String) -> Bool {
+        hideLogins(text, keepAddresses: true) != text
+    }
+
     /// A percent-encoded address matches none of the patterns, so each token with a `%` is decoded and looked at
-    /// again, and replaced only if that hid something.
-    private static func hideLogins(_ text: String, depth: Int = 0) -> String {
+    /// again, and replaced only if that hid something. `keepAddresses`: an address with no login is left as it is.
+    private static func hideLogins(_ text: String, depth: Int = 0, keepAddresses: Bool = false) -> String {
         var result = text
         if result.utf8.contains(UInt8(ascii: "\\")) {
             result = replace(escapedDelimiterPattern, in: result) { match in
@@ -346,7 +352,12 @@ extension DebugLogger {
         // First the fields, whose values can hold spaces: the patterns after it take the rest of a word.
         result = replace(jsonFieldPattern, in: result) { "\($0[1])\($0[2])***" }
         result = replace(xtreamPathPattern, in: result) { "\($0[1])***" }
-        result = replace(addressPattern, in: result) { loggedAddress($0[0]) }
+        result = replace(addressPattern, in: result) { match in
+            guard keepAddresses else { return loggedAddress(match[0]) }
+            guard let parts = AddressParts(match[0]), parts.login.isEmpty,
+                  !(parts.path + parts.query + parts.fragment).unicodeScalars.contains("@") else { return "***" }
+            return match[0]
+        }
         result = replace(userInfoPattern, in: result) { _ in "***@" }
         result = replace(barePathPattern, in: result) { _ in "***" }
         result = hideParameters(result)
@@ -355,7 +366,7 @@ extension DebugLogger {
         return replace(tokenPattern, in: result) { token in
             guard token[0].utf8.contains(UInt8(ascii: "%")) else { return token[0] }
             let decoded = percentDecode(token[0])
-            let hidden = hideLogins(decoded, depth: depth + 1)
+            let hidden = hideLogins(decoded, depth: depth + 1, keepAddresses: keepAddresses)
             return hidden == decoded ? token[0] : hidden
         }
     }

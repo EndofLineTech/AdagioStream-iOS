@@ -10,6 +10,10 @@ struct CustomPlaylistDetailView: View {
     @State private var addGroupFailure: String?
     @State private var showingAddEntry = false
     @State private var groupToDelete: CustomPlaylistGroup?
+    /// The file a tap on Share wrote; it waits behind the login warning when it holds one (parity-ycn).
+    @State private var exportURL: URL?
+    @State private var showingShareLogins = false
+    @State private var showingShareSheet = false
 
     private var playlist: CustomPlaylist? {
         playlistManager.playlists.first { $0.id == playlistID }
@@ -67,8 +71,20 @@ struct CustomPlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 16) {
-                    if let playlist, let exportURL = try? M3UExporter.exportToFile(playlist) {
-                        ShareLink(item: exportURL, preview: SharePreview(playlist.name, image: Image(systemName: "music.note.list")))
+                    if let playlist {
+                        Button {
+                            // The file checked is the one shared, so none with a login gets past the warning.
+                            guard let url = try? M3UExporter.exportToFile(playlist) else { return }
+                            exportURL = url
+                            if M3UExporter.holdsLogin(M3UExporter.export(playlist)) {
+                                showingShareLogins = true
+                            } else {
+                                showingShareSheet = true
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Share as M3U")
                     }
                     Button {
                         showingAddEntry = true
@@ -90,6 +106,18 @@ struct CustomPlaylistDetailView: View {
         }
         .sheet(isPresented: $showingAddEntry) {
             AddManualEntryView(playlistID: playlistID)
+        }
+        .alert(M3UExporter.shareLoginsTitle, isPresented: $showingShareLogins) {
+            Button("Cancel", role: .cancel) { }
+            Button("Share") { showingShareSheet = true }
+        } message: {
+            Text(M3UExporter.shareLoginsMessage)
+        }
+        .sheet(isPresented: $showingShareSheet) {
+            if let exportURL {
+                ShareSheet(activityItems: [exportURL])
+                    .presentationDetents([.medium, .large])
+            }
         }
         // An alert closes when tapped: a failed save opens it again with the name and why (nnbj, Android p624).
         .alert("New Group", isPresented: $showingAddGroup) {
