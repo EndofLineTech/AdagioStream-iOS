@@ -153,8 +153,8 @@ public struct DataExportService {
             }
         }
 
-        if let problem = providerManager.accountsProblem {
-            throw Unreadable(errorDescription: problem.message(for: "saved accounts"))
+        if let message = providerManager.accountsMessage {
+            throw Unreadable(errorDescription: message)
         }
         if providerManager.hasUnknownAccounts {
             throw Unreadable(errorDescription: "Some of your saved accounts can't be read by this version of the app, "

@@ -20,6 +20,17 @@ struct ProviderStore {
     var save: @MainActor (Data) throws -> Void = {
         try KeychainService.save($0, for: Constants.StorageKeys.providers)
     }
+    /// Moves stored accounts that can't be read to an item nothing reads, on this device only,
+    /// which Delete All My Data removes. Throws, and leaves them in place, when it can't.
+    var setAside: @MainActor (Data) throws -> Void = { data in
+        let copy = "\(Constants.StorageKeys.providers).\(UUID().uuidString).unreadable"
+        try KeychainService.save(data, for: copy, deviceOnly: true)
+        let status = KeychainService.delete(for: Constants.StorageKeys.providers)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            KeychainService.delete(for: copy)
+            throw KeychainService.KeychainError.saveFailed(status)
+        }
+    }
 }
 
 public typealias StoredAccountsProblem = StoredDataProblem
@@ -361,6 +372,43 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// parity-t68.67: stored accounts no version can read, a list that is not one or a damaged
+    /// old file. Never locked ones, which the unlock makes readable, nor a newer version's.
+    var offersStartOver: Bool { accountsProblem == .undecodable && undecodableProviders.isEmpty }
+
+    /// Why the stored accounts can't be used, nil when they can.
+    var accountsMessage: String? {
+        offersStartOver
+            ? "Your saved accounts can't be read right now. Restart your phone and try again. "
+                + "If this keeps happening, start over with accounts only."
+            : accountsProblem?.message(for: "saved accounts")
+    }
+
+    /// parity-t68.67, only after the user confirms: stored accounts no version can read are set
+    /// aside as a copy nothing reads, and the app starts with none. Nothing else changes, and
+    /// accounts that can be read by now stay. False, with `error` set and nothing changed, when
+    /// they can't be set aside.
+    @discardableResult
+    func startOverWithAccountsOnly() async -> Bool {
+        await startup?.value
+        do {
+            if let data = try await store.read() {
+                // Read again right here: a list synced meanwhile is never set aside.
+                if AccountList.decode(data) == nil { try store.setAside(data) }
+            } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
+                let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
+                try persistence.setAsideFile(at: url)
+            }
+        } catch {
+            DebugLogger.shared.log("startOverWithAccountsOnly: FAILED — \(error.redactedForLog)", category: .providers)
+            self.error = "Your saved accounts could not be set aside, so nothing was changed. Try again."
+            return false
+        }
+        await loadProviders()
+        if accountsProblem == nil { error = nil }
+        return true
+    }
+
     private func rereadLockedData() async {
         await startup?.value
         guard accountsProblem != nil || unreadable.values.contains(.locked) else { return }
@@ -377,7 +425,7 @@ public final class ProviderManager: ObservableObject {
         if accountsProblem != nil { await loadProviders() }
         // Accounts this version doesn't know are written back by every save.
         guard let accountsProblem, undecodableProviders.isEmpty || accountsProblem == .locked else { return true }
-        error = accountsProblem.message(for: "saved accounts")
+        error = accountsMessage
         return false
     }
 
@@ -759,7 +807,7 @@ public final class ProviderManager: ObservableObject {
                 await loadProviders()
                 error = "This account was deleted, so nothing was changed."
             case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
-            case .notAList: error = StoredAccountsProblem.undecodable.message(for: "saved accounts")
+            case .notAList: error = accountsMessage ?? StoredAccountsProblem.undecodable.message(for: "saved accounts")
             }
             return false
         } catch {

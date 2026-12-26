@@ -59,7 +59,8 @@ public enum KeychainService {
     /// `kSecAttrSynchronizable = kSecAttrSynchronizableAny` so iCloud
     /// synced copies are also removed; otherwise delete operations would
     /// leave orphaned synced items.
-    public static func delete(for key: String) {
+    @discardableResult
+    public static func delete(for key: String) -> OSStatus {
         _delete(for: key, service: service)
     }
 
@@ -132,14 +133,15 @@ public enum KeychainService {
     }
 
     /// Delete under an arbitrary service id. See `_save`.
-    public static func _delete(for key: String, service: String) {
+    @discardableResult
+    public static func _delete(for key: String, service: String) -> OSStatus {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
-        SecItemDelete(query as CFDictionary)
+        return SecItemDelete(query as CFDictionary)
     }
 
     public enum KeychainError: Error, LocalizedError {
