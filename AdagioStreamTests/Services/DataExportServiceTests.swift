@@ -223,12 +223,15 @@ final class DataExportServiceTests: XCTestCase {
             id: uuid(8), name: "Mine", groups: [CustomPlaylistGroup(id: uuid(9), name: "Box of alice", entries: entries)],
             createdAt: Date(timeIntervalSince1970: 1_600_000_000), updatedAt: Date(timeIntervalSince1970: 1_650_000_000))],
                                    to: keys.customPlaylists)
-        try await persistence.save(["News", "Box of alice", "News", "tv.example.com"], to: keys.favoriteGroups)
-        try await persistence.save(["\u{0}internal", "Box of alice", "Sports"], to: keys.enabledGroups)
+        // By Source groups are `account — group` (PR #102 review, P1); the last name pins the writer's escaping.
+        let odd = "Q\"uo\\te\u{7}🎵"
+        try await persistence.save(["News", "Box of alice", "News", "tv.example.com", "Box of alice — Sports",
+                                    "tv.example.com — News", odd], to: keys.favoriteGroups)
+        try await persistence.save(["\u{0}internal", "Box of alice", "Sports", "Box of alice — Sports"], to: keys.enabledGroups)
         let settings = AppSettings(
             startupStreamID: "jazz",
             carPlayReconnectSpecificChannel: CarPlayResumeChannel(channelID: "jazz", providerName: "Box of alice"),
-            selectedSXMGroupNames: ["Box of alice"])
+            selectedSXMGroupNames: ["Box of alice", "tv.example.com — News"])
         try await persistence.save(settings, to: keys.settings)
 
         let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
@@ -251,7 +254,9 @@ final class DataExportServiceTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertNotNil(object["appBuild"] as? Int)
         XCTAssertEqual((object["settings"] as? [String: Any])?["startupStreamID"] as? String, "jazz")
-        XCTAssertEqual((object["settings"] as? [String: Any])?["selectedSXMGroupNames"] as? [String], ["Xtream Codes"])
+        XCTAssertEqual(((object["settings"] as? [String: Any])?["selectedSXMGroupNames"] as? [String]).map(Set.init),
+                       ["Xtream Codes", "M3U — News"])
+        XCTAssertEqual((object["favoriteGroups"] as? [String])?.last, odd)
         XCTAssertEqual(((object["settings"] as? [String: Any])?["carPlayReconnectSpecificChannel"] as? [String: Any])?["providerName"]
                        as? String, "Xtream Codes")
 
@@ -274,12 +279,56 @@ final class DataExportServiceTests: XCTestCase {
             "customPlaylists":[{"id":"\#(u(8))","name":"Mine","createdAt":1600000000000,"updatedAt":1650000000000,\#
             "groups":[{"id":"\#(u(9))","name":"Xtream Codes","entries":[{"id":"\#(u(10))","name":"Jazz","sourceChannelID":"jazz"},\#
             {"id":"\#(u(11))","name":"Shared Stream","sourceChannelID":null}]}]}],\#
-            "favoriteGroups":["News","Xtream Codes","M3U"],\#
-            "enabledGroups":["Xtream Codes","Sports"],
+            "favoriteGroups":["News","Xtream Codes","M3U","Xtream Codes — Sports","M3U — News","Q\"uo\\te\u0007🎵"],\#
+            "enabledGroups":["Xtream Codes","Sports","Xtream Codes — Sports"],
             """#
         XCTAssertEqual(compact, expected)
         // Exporting changes nothing stored.
         XCTAssertEqual(savedPlaylists?.first?.groups.first?.entries, entries)
         XCTAssertEqual(savedSettings, settings)
+    }
+
+    /// PR #102 review: a favourite in a hidden group is named with its account, as on Android.
+    @MainActor
+    func testAFavouriteInAHiddenGroupIsNamed() async throws {
+        let persistence = PersistenceService.shared
+        let keys = Constants.StorageKeys.self
+        let files = [keys.favorites, keys.enabledGroups]
+        func clear() async { for file in files { await persistence.delete(file, keepingCopy: false) } }
+        await clear()
+        let account = Provider(name: "Den", type: .m3u(url: try XCTUnwrap(URL(string: "http://list.example/a.m3u")), epgURL: nil))
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: .inMemory())
+        manager.sxmChannelMatcher = { _, _ in }
+        manager.providerChannelLoader = { _ in
+            M3UParser.parse(content: """
+                #EXTINF:-1 tvg-id="a" group-title="Shown",Jazz
+                http://list.example/1.ts
+                #EXTINF:-1 tvg-id="b" group-title="Hidden",Blues
+                http://list.example/2.ts
+                """)
+        }
+        manager.providers = [account]
+        await manager.loadChannels()
+        let ids = manager.channels.map(\.id)
+        await manager.toggleGroupEnabled("Hidden")
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["Jazz"])
+        try await persistence.save(ids, to: keys.favorites)
+
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        await clear()
+
+        XCTAssertEqual(data.favorites.map(\.channelName), ["Jazz", "Blues"])
+        XCTAssertEqual(data.favorites.map(\.accountName), ["Den", "Den"])
+    }
+
+    /// PR #102 review: a bad escape (`%zz`) doesn't skip the check of the decoded login, as Android's.
+    func testAnAccountNameWithADecodedPasswordAfterABadEscapeFallsBack() throws {
+        let host = try XCTUnwrap(URL(string: "http://xt.example"))
+        XCTAssertEqual(DataExportService.decoded("pw%zz%41b%E2%80"), "pw%zzAb%E2%80")
+        let account = Provider(name: "Den pw%zzAb", type: .xtreamCodes(host: host, username: "u1", password: "pw%zz%41b"))
+        XCTAssertEqual(DataExportService.exportedAccountName(account), "Xtream Codes")
     }
 }

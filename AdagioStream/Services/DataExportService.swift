@@ -175,15 +175,33 @@ public struct DataExportService {
         let separators = CharacterSet(charactersIn: "/?&=#:@;")
         let tokens = addresses.flatMap { $0.absoluteString.components(separatedBy: separators) }.filter { $0.count >= 3 }
             + logins.filter { !$0.isEmpty }
-        let pieces = ["://", "@"] + tokens + tokens.compactMap { $0.removingPercentEncoding }
+        let pieces = ["://", "@"] + tokens + tokens.map(decoded)
         let name = provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let holdsLogin = pieces.contains { name.range(of: $0, options: .caseInsensitive) != nil } || isHostShaped(name)
         return name.isEmpty || holdsLogin ? fallback : name
     }
 
-    /// A group name for the export: By Provider groups are account names, else as a channel's name.
-    private static func exportedGroupName(_ name: String, _ providers: [Provider]) -> String {
-        providers.first { $0.name == name }.map(exportedAccountName) ?? exportedChannelName(name)
+    /// Each run of valid escapes decoded, one that isn't (`%zz`, bad UTF-8) left as it is, so a bad escape elsewhere
+    /// doesn't skip the check (Android CustomPlaylistManager.decoded).
+    static func decoded(_ text: String) -> String {
+        var text = text
+        for match in escapeRun.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: text), let plain = text[range].removingPercentEncoding else { continue }
+            text.replaceSubrange(range, with: plain)
+        }
+        return text
+    }
+
+    private static let escapeRun = try! NSRegularExpression(pattern: "(?:%[0-9A-Fa-f]{2})+")
+
+    /// A group name for the export: By Provider groups are account names, By Source ones `account — group`
+    /// (Channel.sourceGroupKey), each account name as [exportedAccountName]; else as a channel's name.
+    static func exportedGroupName(_ name: String, _ providers: [Provider]) -> String {
+        if let account = providers.first(where: { $0.name == name }) { return exportedAccountName(account) }
+        // The longest, as one account's name can start another's.
+        let source = providers.filter { name.hasPrefix($0.name + " — ") }.max { $0.name.count < $1.name.count }
+        guard let source else { return exportedChannelName(name) }
+        return exportedAccountName(source) + " — " + exportedChannelName(String(name.dropFirst(source.name.count + 3)))
     }
 
     private static func uniqued(_ names: [String]) -> [String] {
@@ -191,11 +209,11 @@ public struct DataExportService {
         return names.filter { seen.insert($0).inserted }
     }
 
-    /// A favourite's channel and account name, never its ID (parity-a41). One whose channel isn't loaded (an account
+    /// A favourite's channel and account name, never its ID (parity-a41), in a hidden group too. One whose channel isn't loaded (an account
     /// that is off, or before the first load) is named by its ID as the server sent it.
     @MainActor
     private static func exportedFavorite(_ saved: String, _ manager: ProviderManager) -> Favorite {
-        let channel = manager.channel(savedAs: saved)
+        let channel = manager.loadedChannel(savedAs: saved)
         let account = manager.providers.first { $0.id == channel?.providerID }
         return Favorite(channelName: exportedChannelName(channel?.name ?? Channel.sourceID(ofSaved: saved)),
                         accountName: account.map(exportedAccountName))
