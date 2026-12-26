@@ -15,6 +15,8 @@ import Foundation
 ///   can't be told from a Delete All on another device. Then `base` and `unknown` count as
 ///   stored, so this device keeps its accounts, with its own changes.
 /// Nothing new is stored, so older builds read the list as before.
+/// The stored format must stay a JSON array for good: anything else is taken as damaged, which
+/// start over with accounts only sets aside (parity-t68.67).
 enum AccountList {
     enum SaveError: Error, Equatable {
         /// The stored list can't be read right now, for example before the first unlock.

@@ -35,7 +35,8 @@ public enum KeychainService {
 
     /// Saves `data` under `key`, replacing any existing entry. Items are
     /// marked synchronizable so iCloud Keychain propagates them, unless `deviceOnly`:
-    /// then it stays on this device, out of iCloud Keychain and of backups.
+    /// then it stays out of iCloud Keychain, and an encrypted backup restores it only to
+    /// this same device.
     public static func save(_ data: Data, for key: String, deviceOnly: Bool = false) throws {
         try _save(data, for: key, service: service, deviceOnly: deviceOnly)
     }
@@ -59,8 +60,7 @@ public enum KeychainService {
     /// `kSecAttrSynchronizable = kSecAttrSynchronizableAny` so iCloud
     /// synced copies are also removed; otherwise delete operations would
     /// leave orphaned synced items.
-    @discardableResult
-    public static func delete(for key: String) -> OSStatus {
+    public static func delete(for key: String) {
         _delete(for: key, service: service)
     }
 
@@ -144,9 +144,41 @@ public enum KeychainService {
         return SecItemDelete(query as CFDictionary)
     }
 
+    /// parity-t68.67: of the items under `key`, the synced one and an older one on this device only
+    /// (from before 9nl.1) apart, each whose data `isReadable` rejects is copied to an item nothing
+    /// reads, on this device only, which Delete All My Data removes, and then removed by its exact
+    /// attributes. Readable ones are never touched. Throws, leaving that item in place, when one
+    /// can't be read or set aside.
+    static func setAside(_ key: String, service: String = service, unless isReadable: (Data) -> Bool) throws {
+        for synced in [true, false] {
+            let item: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key,
+                kSecAttrSynchronizable as String: synced,
+            ]
+            var result: AnyObject?
+            let found = SecItemCopyMatching(item.merging([
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecReturnData as String: true,
+            ]) { $1 } as CFDictionary, &result)
+            if found == errSecItemNotFound { continue }
+            guard found == errSecSuccess, let data = result as? Data else { throw KeychainError.readFailed(found) }
+            guard !isReadable(data) else { continue }
+            let copy = "\(key).\(UUID().uuidString).unreadable"
+            try _save(data, for: copy, service: service, deviceOnly: true)
+            let deleted = SecItemDelete(item as CFDictionary)
+            guard deleted == errSecSuccess || deleted == errSecItemNotFound else {
+                _delete(for: copy, service: service)
+                throw KeychainError.deleteFailed(deleted)
+            }
+        }
+    }
+
     public enum KeychainError: Error, LocalizedError {
         case saveFailed(OSStatus)
         case readFailed(OSStatus)
+        case deleteFailed(OSStatus)
 
         public var errorDescription: String? {
             switch self {
@@ -154,6 +186,8 @@ public enum KeychainService {
                 return "Keychain save failed (status \(status))"
             case .readFailed(let status):
                 return "Keychain read failed (status \(status))"
+            case .deleteFailed(let status):
+                return "Keychain delete failed (status \(status))"
             }
         }
     }

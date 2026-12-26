@@ -27,9 +27,9 @@ final class ProviderStartupTests: XCTestCase {
             ProviderStore(read: { try await self.read() }, save: { data in
                 guard self.isWritable else { throw KeychainService.KeychainError.saveFailed(-25308) }
                 self.data = data
-            }, setAside: { data in
-                guard self.canSetAside else { throw KeychainService.KeychainError.saveFailed(-25308) }
-                self.setAside.append(data)
+            }, setAside: {
+                guard self.canSetAside else { throw KeychainService.KeychainError.deleteFailed(-25308) }
+                if let data = self.data { self.setAside.append(data) }
                 self.data = nil
             })
         }
@@ -302,14 +302,79 @@ final class ProviderStartupTests: XCTestCase {
         KeychainService.deleteAll()
         try KeychainService.save(data, for: key)
 
-        try ProviderStore().setAside(data)
+        try ProviderStore().setAside()
 
         XCTAssertNil(try KeychainService.read(for: key))
         let copies = keychainItems().filter { $0.key != key }
         XCTAssertEqual(copies.map(\.value), [data])
         XCTAssertTrue(copies.allSatisfy { $0.key.hasPrefix(key + ".") && $0.key.hasSuffix(".unreadable") })
+        XCTAssertEqual(accessibility(of: copies.keys.first ?? ""), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
         KeychainService.deleteAll()
         XCTAssertTrue(keychainItems().isEmpty)
+    }
+
+    /// Review of PR #104 (P1): an item from before 9nl.1, on this device only, can sit next to the
+    /// synced one, and a read gets either. Only the one that is not a list goes, as a copy.
+    func testStartingOverKeepsAnOlderListNextToASyncedItemThatIsNotOne() async throws {
+        let key = Constants.StorageKeys.providers
+        let good = try encoded(["Old"]), bad = Data("not json".utf8)
+        KeychainService.deleteAll()
+        try addItem(good, synced: false)
+        try addItem(bad, synced: true)
+
+        try ProviderStore().setAside()
+
+        XCTAssertEqual(item(synced: false), good, "the readable list stays")
+        XCTAssertNil(item(synced: true))
+        let copies = keychainItems().filter { $0.key != key }
+        XCTAssertEqual(copies.map(\.value), [bad])
+        XCTAssertEqual(accessibility(of: copies.keys.first ?? ""), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        let manager = ProviderManager(automaticallyLoad: false, store: ProviderStore())
+        await manager.loadProviders()
+        XCTAssertEqual(manager.providers.map(\.name), ["Old"])
+        XCTAssertNil(manager.accountsProblem)
+        KeychainService.deleteAll()
+    }
+
+    private func addItem(_ data: Data, synced: Bool) throws {
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: Constants.StorageKeys.providers,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: synced ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable as String: synced,
+        ]
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainService.KeychainError.saveFailed(status) }
+    }
+
+    private func accessibility(of account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return (result as? [String: Any])?[kSecAttrAccessible as String] as? String
+    }
+
+    /// The accounts item that is synced, or the one that is not.
+    private func item(synced: Bool) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: Constants.StorageKeys.providers,
+            kSecAttrSynchronizable as String: synced,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true,
+        ]
+        var result: AnyObject?
+        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess ? result as? Data : nil
     }
 
     /// Every item of the test service, by account.

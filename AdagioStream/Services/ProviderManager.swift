@@ -20,16 +20,10 @@ struct ProviderStore {
     var save: @MainActor (Data) throws -> Void = {
         try KeychainService.save($0, for: Constants.StorageKeys.providers)
     }
-    /// Moves stored accounts that can't be read to an item nothing reads, on this device only,
-    /// which Delete All My Data removes. Throws, and leaves them in place, when it can't.
-    var setAside: @MainActor (Data) throws -> Void = { data in
-        let copy = "\(Constants.StorageKeys.providers).\(UUID().uuidString).unreadable"
-        try KeychainService.save(data, for: copy, deviceOnly: true)
-        let status = KeychainService.delete(for: Constants.StorageKeys.providers)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            KeychainService.delete(for: copy)
-            throw KeychainService.KeychainError.saveFailed(status)
-        }
+    /// Sets aside each stored account list that is not a list, keeping a copy; see
+    /// `KeychainService.setAside`. One that is a list stays.
+    var setAside: @MainActor () throws -> Void = {
+        try KeychainService.setAside(Constants.StorageKeys.providers) { AccountList.decode($0) != nil }
     }
 }
 
@@ -378,10 +372,14 @@ public final class ProviderManager: ObservableObject {
 
     /// Why the stored accounts can't be used, nil when they can.
     var accountsMessage: String? {
+        #if os(tvOS) // no start over there, as no Delete All My Data
+        accountsProblem?.message(for: "saved accounts")
+        #else
         offersStartOver
             ? "Your saved accounts can't be read right now. Restart your phone and try again. "
                 + "If this keeps happening, start over with accounts only."
             : accountsProblem?.message(for: "saved accounts")
+        #endif
     }
 
     /// parity-t68.67, only after the user confirms: stored accounts no version can read are set
@@ -394,7 +392,7 @@ public final class ProviderManager: ObservableObject {
         do {
             if let data = try await store.read() {
                 // Read again right here: a list synced meanwhile is never set aside.
-                if AccountList.decode(data) == nil { try store.setAside(data) }
+                if AccountList.decode(data) == nil { try store.setAside() }
             } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
                 let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
                 try persistence.setAsideFile(at: url)
