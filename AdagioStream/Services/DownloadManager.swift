@@ -381,6 +381,8 @@ public final class DownloadManager: NSObject, ObservableObject {
                 downloadTask.cancel(byProducingResumeData: { data in
                     if let data {
                         Self.persistResumeData(data, forTrackID: trackID)
+                        // Holds the Navidrome login: not kept for a download deleted meanwhile.
+                        if Self.isRowGone(trackID: trackID) { Self.clearResumeData(forTrackID: trackID) }
                     }
                 })
             } else {
@@ -456,10 +458,10 @@ public final class DownloadManager: NSObject, ObservableObject {
             tasks.forEach { $0.cancel() }
         }
 
-        // Clear all persisted resume data files.
-        Self.empty(Self.resumeDataDirectory())
-
+        // Rows first: resume data written after this finds its row gone and goes (the delegate), and what
+        // was written before goes here.
         try? store.deleteAllDownloads()
+        Self.empty(Self.resumeDataDirectory())
         refreshDownloads()
     }
 
@@ -743,6 +745,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// episode); the file-download URL must use the SERVER item id — the SHOW id
     /// for an episode, the record id itself for a book — via `serverItemID`.
     private func enqueueBookFileTask(bookID: String, accountID: String, ino: String, token: String?, api: AudiobookshelfAPI) {
+        // Deleted while the token was fetched (Delete All, a delete): nothing to download into.
+        if (try? store.audiobookDownload(forBook: bookID, accountID: accountID) == nil) == true { return }
         let serverItemID = AudiobookDownloadRecord.serverItemID(forRecordID: bookID)
         guard let url = api.fileDownloadURL(itemID: serverItemID, ino: ino) else { return }
         var request = URLRequest(url: url)

@@ -144,11 +144,13 @@ public actor ABSProgressSyncQueue {
     /// Refused when it is older than what the server took, or made before a Delete All.
     public func enqueue(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) async {
         let owner = current(await api.placeOwner())
+        // Before the hash: one made before a Delete All would store a new salt (beads_mobilemusic-pzaz).
+        guard update.lastUpdate >= deletedAt else { return }
         var owned = update
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
         loadIfNeeded()
-        guard update.lastUpdate >= deletedAt, !isOutdated(owned, []) else { return }
+        guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
         persist()
     }
@@ -303,15 +305,16 @@ public actor ABSProgressSyncQueue {
     /// Only `api`'s account's places are sent, see `isFor`, one flush at a time.
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
-        let last = flushing
-        let next = Task { _ = await last?.value; return await send(via: api) }
+        // The Delete All marker as the flush is asked for: one waiting behind another must not start after it.
+        let last = flushing, run = deletedAt
+        let next = Task { _ = await last?.value; return await send(via: api, run: run) }
         flushing = next
         return await next.value
     }
 
-    private func send(via api: AudiobookshelfAPI) async -> Bool {
-        // A Delete All while this waits ends it: hashing a place would store a new salt (beads_mobilemusic-pzaz).
-        let run = deletedAt
+    /// `run`: the Delete All marker when the flush was asked for. A Delete All since ends it: hashing a
+    /// place would store a new salt (beads_mobilemusic-pzaz).
+    private func send(via api: AudiobookshelfAPI, run: Int64) async -> Bool {
         let owner = await api.placeOwner()
         let accounts = await accounts()
         loadIfNeeded()

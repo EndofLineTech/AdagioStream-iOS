@@ -178,4 +178,66 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
         XCTAssertEqual(loads.value, 0)
         XCTAssertEqual(sent.value, [])
     }
+
+    /// A flush waiting behind a slow one starts only after the Delete All: it must stop too (PR #101 review, P1).
+    func testAFlushWaitingBehindAnotherAtDeleteAllMakesNoNewSalt() async {
+        let bob = AudiobookshelfAPI.queueTest(host: "https://other.example", name: "bob", userID: "user-bob")
+        let accounts = [annAccount, ABSAccount(id: bob.auth.providerID, host: bob.host)]
+        let blocking = NSLockedBox(false)
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let queue = await queue {
+            if blocking.value {
+                blocking.update { $0 = false }  // the first send only
+                enter.yield()
+                for await _ in released { break }
+            }
+            return accounts
+        }
+        blocking.update { $0 = true }
+        let first = Task { await queue.flush(via: ann) }
+        for await _ in entered { break }
+        let second = Task { await queue.flush(via: bob) }
+        try? await Task.sleep(for: .milliseconds(200))  // the second flush is queued behind the first
+
+        await queue.deleteAll()
+        let loads = NSLockedBox(0)
+        ABSPlaceSalt.load = { loads.update { $0 += 1 }; return Data(repeating: 7, count: 32) }
+        release.yield()
+        _ = await first.value
+        _ = await second.value
+
+        XCTAssertEqual(loads.value, 0)
+        XCTAssertEqual(sent.value, [])
+    }
+
+    /// A place queued late, made before the Delete All, is refused before it is hashed (PR #101 review).
+    func testAPlaceQueuedAfterDeleteAllMakesNoNewSalt() async {
+        let queue = ABSProgressSyncQueue(fileURL: file, accounts: { [] })
+        let before = Int64(Date().timeIntervalSince1970 * 1000) - 1
+        await queue.deleteAll()
+        let loads = NSLockedBox(0)
+        ABSPlaceSalt.load = { loads.update { $0 += 1 }; return Data(repeating: 7, count: 32) }
+
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 30, duration: 100, lastUpdate: before), via: ann)
+
+        XCTAssertEqual(loads.value, 0)
+        let left = await queue.isEmpty
+        XCTAssertTrue(left)
+    }
+
+    /// Each enabled account sends its own places.
+    func testEveryAccountsQueuedPlacesAreSent() async {
+        let bob = AudiobookshelfAPI.queueTest(host: "https://other.example", name: "bob", userID: "user-bob")
+        let accounts = [annAccount, ABSAccount(id: bob.auth.providerID, host: bob.host)]
+        let queue = await queue { accounts }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "c", currentTime: 40, duration: 100, lastUpdate: now), via: bob)
+
+        await DataDeletionService.sendQueuedPlaces(via: [ann, bob], queue: queue)
+
+        XCTAssertEqual(sent.value, Array(repeating: "PATCH /api/me/progress/batch/update", count: 2))
+        let left = await queue.isEmpty
+        XCTAssertTrue(left)
+    }
 }
