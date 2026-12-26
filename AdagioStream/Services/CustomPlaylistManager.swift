@@ -219,6 +219,26 @@ public final class CustomPlaylistManager: ObservableObject {
         return nil
     }
 
+    /// An entry keeps the ID of the channel it was added from, which moves to the login-free M3U scheme
+    /// (beads_mobilemusic-gyx9). The number of entries moved; 0 when not stored.
+    func moveSourceChannelIDs(_ moved: [String: String]) async -> Int {
+        var count = 0
+        let failed = await store { playlists in
+            count = 0
+            for pi in playlists.indices {
+                for gi in playlists[pi].groups.indices {
+                    for ei in playlists[pi].groups[gi].entries.indices {
+                        guard let new = playlists[pi].groups[gi].entries[ei].sourceChannelID.flatMap({ moved[$0] }) else { continue }
+                        playlists[pi].groups[gi].entries[ei].sourceChannelID = new
+                        count += 1
+                    }
+                }
+            }
+            return true
+        }
+        return failed == nil ? count : 0
+    }
+
     // MARK: - Persistence
 
     private func loadPlaylists() async {

@@ -161,22 +161,23 @@ final class M3UParserTests: XCTestCase {
         XCTAssertEqual(Set(first).count, 2)
     }
 
-    /// Same rule as Android: `UUID.nameUUIDFromBytes("<tvg-name or title>|<url>")`.
-    /// The expected values come from that function.
-    func testIDsWithoutTvgIDMatchAndroid() {
-        let ids = M3UParser.parse(content: noIDs).map(\.id)
+    /// The old ID, kept in memory to move saved IDs (beads_mobilemusic-gyx9). Same rule as Android:
+    /// `UUID.nameUUIDFromBytes("<tvg-name or title>|<url>")`. The expected values come from that function.
+    func testOldIDsWithoutTvgIDMatchAndroid() {
+        let ids = M3UParser.parse(content: noIDs).map(\.legacyID)
         XCTAssertEqual(ids, ["33e3be96-f039-3963-a10e-bd50ec74d245", "2fc5c77c-c623-3771-bc25-fab49968ec0d"])
     }
 
-    func testIDMatchesTheSharedTestVector() {
+    func testOldIDMatchesTheSharedTestVector() {
         let content = "#EXTINF:-1 tvg-name=\" \",Radio One\nhttp://example.com/live/1.ts"
-        let ids = M3UParser.parse(content: content).map(\.id)
+        let ids = M3UParser.parse(content: content).map(\.legacyID)
         XCTAssertEqual(ids, ["e6bef2a8-a143-30bf-8fe3-626ff1d65062"])
     }
 
     func testIDHoldsNoAddressOrLogin() {
         for id in M3UParser.parse(content: noIDs).map(\.id) {
-            XCTAssertNotNil(UUID(uuidString: id))
+            XCTAssertTrue(id.hasPrefix("m3u2-"), id)
+            XCTAssertEqual(id.count, 37, id)
         }
     }
 

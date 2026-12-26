@@ -72,6 +72,41 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertEqual(data.savedSongs[0].id, song.id)
     }
 
+    /// beads_mobilemusic-gyx9 (channel-ID spec, Q1): old M3U IDs that were not moved hash a login, so the
+    /// export leaves them out: favourites, the startup stream, the CarPlay station and playlist entries.
+    @MainActor
+    func testTheExportLeavesOutOldM3UIDs() async throws {
+        let persistence = PersistenceService.shared
+        let keys = Constants.StorageKeys.self
+        let files = [keys.favorites, keys.settings, keys.customPlaylists]
+        func clear() async { for file in files { await persistence.delete(file, keepingCopy: false) } }
+        await clear()
+        let old = "c3e50abc-d4d8-36ec-8bc0-86344c6b30a0"
+        let scoped = "0F3C2B4E-8A6D-4C1B-9E7F-2D5A6B7C8D9E:" + old
+        let kept = ["m3u2-7154ef3cf5ff759b277311f540abbf07", "12", "espn", "0F3C2B4E-8A6D-4C1B-9E7F-2D5A6B7C8D9E:12"]
+        try await persistence.save([old, scoped, old + "#2"] + kept, to: keys.favorites)
+        try await persistence.save(AppSettings(
+            startupStreamID: scoped, carPlayReconnectSpecificChannel: CarPlayResumeChannel(channelID: old, providerName: "M")
+        ), to: keys.settings)
+        let entries = [old, "12"].map {
+            CustomPlaylistEntry(name: "E", streamURL: URL(string: "http://h.example/1")!, sourceChannelID: $0)
+        }
+        try await persistence.save([CustomPlaylist(name: "P", groups: [CustomPlaylistGroup(name: "G", entries: entries)])],
+                                   to: keys.customPlaylists)
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: ProviderStore(read: { try JSONEncoder().encode([Provider]()) }, save: { _ in }))
+        await manager.loadProviders()
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        await clear()
+
+        XCTAssertEqual(data.favorites, kept)
+        XCTAssertNil(data.settings.startupStreamID)
+        XCTAssertNil(data.settings.carPlayReconnectSpecificChannel)
+        XCTAssertEqual(data.customPlaylists[0].groups[0].entries.map(\.sourceChannelID), [nil, "12"])
+    }
+
     /// beads_mobilemusic-j43s: a name an older build saved with its login is exported renamed, even when the
     /// export reads the file before (or after a failed) rename on load.
     @MainActor
