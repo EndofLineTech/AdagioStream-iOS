@@ -90,6 +90,7 @@ final class LoginRedactionTests: XCTestCase {
     func testAddressesInAText() {
         assertBecomes([
             ("open http://h:8080/alice/s3cret/7.m3u8 failed", "open http://h:8080 (.m3u8) failed"),
+            (#"it\u0027s \u003cb\u003e"#, "it's <b>"),
         ])
         assertHidden([
             "http://h/live/alice/s3cret", "http://h//live//alice//s3cret//1.ts", "RTSP://h/ALICE/S3CRET/123.TS",
@@ -101,6 +102,9 @@ final class LoginRedactionTests: XCTestCase {
             // Broken escapes and JSON.
             #"http:\u002f\u002Fh\u002flive\u002falice\u002fs3cret"#, #"http:\\\/\\\/h\\\/alice\\\/s3cret"#,
             #"http://alice\u003as3cret\u0040h/x"#,
+            // Gson's ' < > (parity-13i, as Android i950).
+            #"\u0027alice:s3cret@h\u0027"#, #"\u003calice:s3cret@h\u003e"#, #"\u003CALICE:S3CRET@h\u003E"#,
+            #"\\u0027alice:s3cret@h\\u0027"#,
             "http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts", "http%253A%252F%252Fh%252Flive%252Falice%252Fs3cret%252F1.ts",
             "http%3A%2F%2Fh%2Falice%2Fs3%20cret%2F123", "http%3A%2F%2Fh%2Falice%2Fs3%0Acret%2F123",
             "bad %zz http%3A%2F%2Fh%2Flive%2Falice%2F%FFs3cret%2F1.ts%", "https%3A%2F%2Falice%3Ahunter2%40h%2Fx",
