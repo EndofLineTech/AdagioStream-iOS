@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Audiobookshelf REST client. Mirrors `NavidromeAPI`'s value-type shape, but
 /// auth is JWT via `AudiobookshelfAuth` (Bearer header, 401 → refresh → retry)
@@ -89,6 +90,32 @@ public struct AudiobookshelfAPI {
     public func item(id: String) async throws -> ABSLibraryItemDTO {
         try await get("/api/items/\(id)", query: ["expanded": "1", "include": "progress"])
     }
+
+    /// Whether this user's server has the item, for the progress queue (Android's `hasItem`, beads_adagio-nvm4):
+    /// `GET /api/items/{id}`, not expanded, and only its `id` read, so an item of any shape counts. False on a
+    /// 403, 404 or 410: not there, or not this user's. Throws on any other answer, such as a 5xx, no answer or
+    /// one that isn't this item (a Wi-Fi's sign-in page): it says nothing of the item, and the flush stops.
+    func hasItem(id: String) async throws -> Bool {
+        guard let url = buildURL("/api/items/\(id)", query: [:]) else { throw APIError.invalidURL }
+        let (data, http): (Data, HTTPURLResponse)
+        do {
+            (data, http) = try await auth.authorizedData(for: URLRequest(url: url))
+        } catch let authError as AudiobookshelfAuth.AuthError {
+            throw APIError.auth(authError)
+        }
+        switch http.statusCode {
+        case 200...299:
+            let found: ABSIdentified
+            do { found = try JSONDecoder().decode(ABSIdentified.self, from: data) } catch { throw APIError.decodingError(error) }
+            guard found.id == id else { throw APIError.serverError(statusCode: http.statusCode) }
+            return true
+        case 403, 404, 410: return false
+        default: throw APIError.serverError(statusCode: http.statusCode)
+        }
+    }
+
+    /// Whether the server knows this user (`GET /api/me`): when not, a 404 is from a wrong address or a proxy.
+    func knowsUser() async -> Bool { (try? await get("/api/me") as ABSIdentified) != nil }
 
     /// `GET /api/me` — the current user, including `permissions.download`. Used
     /// to gate the download affordance (E3 / mkj.1). The server still 403s the
@@ -343,6 +370,67 @@ public struct AudiobookshelfAPI {
     }
 }
 
+/// Only the ID of what the server answered.
+private struct ABSIdentified: Decodable { let id: String }
+
+/// The salt of the owner hash (Android's beads_adagio-nvm4): random, one for the app, and in the Keychain
+/// on this device only, out of iCloud and backups, so a hash in the backed-up queue file can't be tested
+/// against common names. Nil while it can't be read or stored (before the first unlock).
+enum ABSPlaceSalt {
+    static let keychainKey = "abs-place-salt"
+    /// Reads the salt, or makes and stores one; throws when it can't. A test seam.
+    static var load: () throws -> Data = loadFromKeychain
+    /// How long a failed read stands before the Keychain is asked again: every hash asks.
+    static let retryAfter: TimeInterval = 60
+    /// Also over the Keychain calls: two threads must not each make and store a salt.
+    private static let lock = NSLock()
+    private static var cached: Data?
+    private static var failedAt: Date?
+    /// A read that failed before the first unlock is tried again at the unlock, not a minute later.
+    private static let unlocked = NotificationCenter.default.addObserver(
+        forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: nil
+    ) { _ in
+        lock.lock()
+        defer { lock.unlock() }
+        failedAt = nil
+    }
+
+    static func value() -> Data? {
+        _ = unlocked
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached { return cached }
+        if let failedAt, Date().timeIntervalSince(failedAt) < retryAfter { return nil }
+        cached = try? load()
+        failedAt = cached == nil ? Date() : nil
+        return cached
+    }
+
+    static func loadFromKeychain() throws -> Data {
+        if let stored = try KeychainService.read(for: keychainKey), stored.count == 32 { return stored }
+        let new = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }  // none yet, or a damaged one
+        try KeychainService.save(new, for: keychainKey, deviceOnly: true)
+        return new
+    }
+
+    /// Delete All My Data: places hashed with it are gone too.
+    static func forget() {
+        lock.lock()
+        defer { lock.unlock() }
+        cached = nil
+        failedAt = nil
+        KeychainService.delete(for: keychainKey)
+    }
+
+    /// Read again at the next use. For tests.
+    static func forgetCached() {
+        lock.lock()
+        defer { lock.unlock() }
+        cached = nil
+        failedAt = nil
+    }
+}
+
 /// See `AudiobookshelfAPI.placeOwner()`.
 struct ABSPlaceOwner {
     /// The account's ID on the phone: a place always has its account, also when no user is known.
@@ -382,24 +470,41 @@ struct ABSPlaceOwner {
         server.isEmpty ? [account] : servers.map { SHA256.hash(data: Data("\(item) \($0)".utf8)).map { String(format: "%02x", $0) }.joined() }
     }
 
-    /// What a place in `item` stores as its owner: the first of `keys(for:)`, nil when no user is known.
-    func key(for item: String) -> String? { keys(for: item).first }
+    /// What a place in `item` stores as its owner: the salted hash of the first user, nil when no user is
+    /// known or the salt can't be read (then the place is held for its account only).
+    func key(for item: String) -> String? { users.isEmpty ? nil : hashes(item, [users[0]], plain: false).first }
 
     /// The owner hash by the user ID, the only one another account of the same user may take a place
     /// by: a name can be someone else's on another server with the same key.
     func idKey(for item: String) -> String? { users.first?.hasPrefix("id ") == true ? key(for: item) : nil }
 
-    /// `idKey(for:)`, then as builds before 317 hashed it.
-    func idKeys(for item: String) -> [String] { users.first?.hasPrefix("id ") == true ? hashes(item, [users[0]]) : [] }
+    /// `idKey(for:)`, then as builds before 317 and 332 hashed it. None without the salt.
+    func idKeys(for item: String) -> [String] {
+        guard users.first?.hasPrefix("id ") == true, ABSPlaceSalt.value() != nil else { return [] }
+        return hashes(item, [users[0]], plain: false) + hashes(item, [users[0]], plain: true)
+    }
 
-    /// The hashes this account's places in `item` may carry. The item in the hash keeps the same
-    /// user's places in two items from looking alike. None without a server key: '' is no server.
-    func keys(for item: String) -> [String] { hashes(item, users) }
+    /// The hashes this account's places in `item` may carry: salted, then the plain ones builds before
+    /// 332 stored. The item in the hash keeps the same user's places in two items from looking alike.
+    /// None without a server key: '' is no server. None without the salt either: then the user can't
+    /// be told, and all the account's places count as its own (Android's `isFor`).
+    func keys(for item: String) -> [String] {
+        ABSPlaceSalt.value() == nil ? [] : hashes(item, users, plain: false) + plainKeys(for: item)
+    }
 
-    private func hashes(_ item: String, _ users: [String]) -> [String] {
+    /// The plain hashes builds before 332 stored, see `ABSProgressSyncQueue.rekey`.
+    func plainKeys(for item: String) -> [String] { hashes(item, users, plain: true) }
+
+    private func hashes(_ item: String, _ users: [String], plain: Bool) -> [String] {
         guard !server.isEmpty else { return [] }
+        let salt = plain ? nil : ABSPlaceSalt.value().map { SymmetricKey(data: $0) }
+        guard plain || salt != nil else { return [] }
         return servers.flatMap { server in
-            users.map { SHA256.hash(data: Data("\(item) \(server) \($0)".utf8)).map { String(format: "%02x", $0) }.joined() }
+            users.map { user in
+                let text = Data("\(item) \(server) \(user)".utf8)
+                let hash = salt.map { Array(HMAC<SHA256>.authenticationCode(for: text, using: $0)) } ?? Array(SHA256.hash(data: text))
+                return hash.map { String(format: "%02x", $0) }.joined()
+            }
         }
     }
 }
