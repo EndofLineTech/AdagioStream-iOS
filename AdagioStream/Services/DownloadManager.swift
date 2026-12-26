@@ -457,16 +457,36 @@ public final class DownloadManager: NSObject, ObservableObject {
         }
 
         // Clear all persisted resume data files.
-        let rdDir = Self.resumeDataDirectory()
-        if let files = try? FileManager.default.contentsOfDirectory(
-            at: rdDir,
-            includingPropertiesForKeys: nil
-        ) {
-            files.forEach { try? FileManager.default.removeItem(at: $0) }
-        }
+        Self.empty(Self.resumeDataDirectory())
 
         try? store.deleteAllDownloads()
         refreshDownloads()
+    }
+
+    /// Delete All My Data (beads_mobilemusic-pzaz, Android awjr): every download, music, books and
+    /// episodes, of every account and the copies kept apart for none, in flight too, and what no row
+    /// names: partial files, covers, resume data. The tasks are cancelled first; one already landing
+    /// finds its row gone and deletes its file (the delegate methods below).
+    func deleteAll() async {
+        for task in await backgroundSession.allTasks { task.cancel() }
+        clearAllDownloads()
+        try? store.deleteAllAudiobookDownloads()
+        bookAPIs = [:]
+        reauthedBookTasks = []
+        Self.empty(downloadsDirectory)
+        refreshAudiobookDownloads()
+    }
+
+    /// Removes what is in `directory`, keeping it: downloads are moved into it.
+    private static func empty(_ directory: URL) {
+        for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            try? FileManager.default.removeItem(at: item)
+        }
+    }
+
+    /// True only when the store says the track has no row; a store that can't be read keeps the file.
+    nonisolated static func isRowGone(trackID: String) -> Bool {
+        (try? NavidromeStore.shared.download(forTrackID: trackID) == nil) == true
     }
 
     // MARK: - Background completion handler (iOS only)
@@ -1112,6 +1132,16 @@ extension DownloadManager: URLSessionDownloadDelegate {
             return
         }
 
+        // Deleted while it downloaded (Delete All, a delete): checked after the move, the row goes before the file.
+        if Self.isRowGone(trackID: trackID) {
+            try? FileManager.default.removeItem(at: destinationURL)
+            Task { @MainActor [weak self] in
+                self?.enqueuedTrackIDs.remove(trackID)
+                self?.progress.removeValue(forKey: trackID)
+            }
+            return
+        }
+
         // Apply CPUFA file protection.
         let attrs: [FileAttributeKey: Any] = [
             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
@@ -1190,6 +1220,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
         if let resumeData {
             Self.persistResumeData(resumeData, forTrackID: trackID)
+            // A partial file of a deleted download: checked after the write, as above.
+            if Self.isRowGone(trackID: trackID) { Self.clearResumeData(forTrackID: trackID) }
         }
 
         Task { @MainActor [weak self] in
@@ -1279,6 +1311,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
             Task { @MainActor [weak self] in
                 self?.markBookFileFailed(bookID: bookID, accountID: owner, error: error.localizedDescription)
             }
+            return
+        }
+        // Its copy deleted meanwhile (Delete All, a delete): checked after the move, the row goes before the folder.
+        // The folder goes, so a cover written later fails too. A store that can't be read keeps the file.
+        if (try? NavidromeStore.shared.audiobookDownload(forBook: bookID, accountID: owner) == nil) == true {
+            if let dir = Self.bookDirectoryURL(bookID: bookID, accountID: owner) { try? FileManager.default.removeItem(at: dir) }
             return
         }
         // Match music downloads' file protection.

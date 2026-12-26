@@ -737,7 +737,7 @@ public final class ProviderManager: ObservableObject {
         providers.first { $0.id.uuidString == accountID }.flatMap(Self.audiobookshelfAPI(for:))
     }
 
-    private static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
+    static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
         guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
         let auth = AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
         return AudiobookshelfAPI(host: host, auth: auth)

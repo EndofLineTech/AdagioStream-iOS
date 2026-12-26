@@ -46,6 +46,38 @@ final class DataDeletionServiceTests: XCTestCase {
         XCTAssertTrue(isEmpty)
     }
 
+    /// beads_mobilemusic-pzaz (Android awjr): every download goes, music, books and episodes, in flight too,
+    /// the copy kept apart for no account, covers, a partial file no row names and resume data.
+    func testDownloadsAndWhatIsLeftOfThemAreDeleted() async throws {
+        let store = NavidromeStore.shared
+        let downloads = DownloadManager.downloadsDirectory()
+        let track = try XCTUnwrap(DownloadManager.trackFileURL(trackID: "pzaz-track", suffix: "mp3"))
+        try Data("audio".utf8).write(to: track)
+        try store.upsert(download: DownloadRecord(id: "pzaz-track", status: .completed, localPath: DownloadManager.storedPath(for: track),
+                                                  resumeOffset: 5, createdAt: 1, updatedAt: 1))
+        for owner in ["pzaz-account", nil] as [String?] {
+            let path = URL(fileURLWithPath: try XCTUnwrap(DownloadManager.bookFilePath(bookID: "pzaz-book", accountID: owner, ino: "ino")))
+            try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("half".utf8).write(to: path)  // landed, not yet in the row
+            try Data("jpg".utf8).write(to: path.deletingLastPathComponent().appendingPathComponent("cover"))
+            try store.upsert(audiobookDownload: AudiobookDownloadRecord(
+                id: "pzaz-book", title: "Book", status: .downloading,
+                files: [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10, localPath: nil)],
+                chapters: [], createdAt: 1, updatedAt: 1, currentTime: nil, accountID: owner
+            ))
+        }
+        try Data("partial".utf8).write(to: downloads.appendingPathComponent("no-row.mp3"))
+        DownloadManager.persistResumeData(Data("resume".utf8), forTrackID: "pzaz-track")
+
+        await deleteAll()
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: downloads.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: DownloadManager.resumeDataDirectory().path), [])
+        XCTAssertNil(try store.download(forTrackID: "pzaz-track"))
+        XCTAssertEqual(try store.allAudiobookDownloads().count, 0)
+        XCTAssertTrue(DownloadManager.shared.downloads.isEmpty && DownloadManager.shared.audiobookDownloads.isEmpty)
+    }
+
     private func deleteAll() async {
         let providers = ProviderManager(
             automaticallyLoad: false,
@@ -57,5 +89,93 @@ final class DataDeletionServiceTests: XCTestCase {
             settingsFilename: Constants.StorageKeys.settings, automaticallyLoad: false
         )
         await DataDeletionService.deleteAllData(settingsViewModel: settings, providerManager: providers)
+    }
+}
+
+/// beads_mobilemusic-pzaz (Android awjr): Delete All first sends the queued book places, waiting at most 5 seconds.
+final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
+    private var file: URL!
+    private let sent = NSLockedBox<[String]>([])
+    private let holdAnswers = NSLockedBox(false)
+    private let answer = DispatchSemaphore(value: 0)
+    private let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+
+    override func setUp() {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("pzaz-\(UUID().uuidString).json")
+        ABSPlaceSalt.useFixedForTests()
+        MockURLProtocolHandler.reset()
+        MockURLProtocolHandler.responder = { [sent, holdAnswers, answer] request in
+            if holdAnswers.value { answer.wait() }
+            sent.update { $0.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")") }
+            return .init(json: "{}")
+        }
+    }
+
+    override func tearDown() {
+        holdAnswers.update { $0 = false }
+        answer.signal()
+        MockURLProtocolHandler.reset()
+        try? FileManager.default.removeItem(at: file)
+        ABSPlaceSalt.restoreForTests()
+    }
+
+    private func queue(accounts: @escaping @Sendable () async -> [ABSAccount]) async -> ABSProgressSyncQueue {
+        let queue = ABSProgressSyncQueue(fileURL: file, accounts: accounts)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 30, duration: 100, lastUpdate: now), via: ann)
+        return queue
+    }
+
+    private var annAccount: ABSAccount { ABSAccount(id: ann.auth.providerID, host: ann.host) }
+
+    func testQueuedPlacesAreSentFirst() async {
+        let account = annAccount
+        let queue = await queue { [account] }
+
+        await DataDeletionService.sendQueuedPlaces(via: [ann], queue: queue)
+
+        XCTAssertEqual(sent.value, ["PATCH /api/me/progress/batch/update"])
+        let left = await queue.isEmpty
+        XCTAssertTrue(left)
+    }
+
+    /// No answer: Delete All goes on after the limit, Android's 5 seconds.
+    func testASendThatHangsIsWaitedForAtMostTheLimit() async {
+        XCTAssertEqual(DataDeletionService.sendBeforeDeleteLimit, .seconds(5))
+        let account = annAccount
+        let queue = await queue { [account] }
+        holdAnswers.update { $0 = true }
+        let start = Date()
+
+        await DataDeletionService.sendQueuedPlaces(via: [ann], queue: queue, limit: .milliseconds(300))
+
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+    }
+
+    /// A send still going at the Delete All stops: hashing a place again would store a new salt after it.
+    func testASendCaughtByDeleteAllMakesNoNewSalt() async {
+        let account = annAccount
+        let blocking = NSLockedBox(false)
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let queue = await queue {
+            if blocking.value {
+                enter.yield()
+                for await _ in released { break }
+            }
+            return [account]
+        }
+        blocking.update { $0 = true }
+        let flushing = Task { await queue.flush(via: ann) }
+        for await _ in entered { break }
+
+        await queue.deleteAll()
+        let loads = NSLockedBox(0)
+        ABSPlaceSalt.load = { loads.update { $0 += 1 }; return Data(repeating: 7, count: 32) }
+        release.yield()
+        _ = await flushing.value
+
+        XCTAssertEqual(loads.value, 0)
+        XCTAssertEqual(sent.value, [])
     }
 }

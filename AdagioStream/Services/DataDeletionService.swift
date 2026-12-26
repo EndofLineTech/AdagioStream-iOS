@@ -15,12 +15,20 @@ struct DataDeletionService {
         AudioPlayerService.shared.stop()
         await AudioPlayerService.shared.progressEnqueue?.value
 
+        // 0b. Queued book places, while the accounts are there (Android awjr). Not in offline mode.
+        if !settingsViewModel.settings.offlineMode {
+            await sendQueuedPlaces(via: providerManager.providers.filter(\.isEnabled).compactMap(ProviderManager.audiobookshelfAPI(for:)))
+        }
+
         // Before the files: a load that is running must not write the channel ID record again.
         // Also forgets which account has the IDs without a scope.
         providerManager.resetAfterDeletingAllData()
         // A save the stopped load started (moving channel IDs) would bring its file back.
         await providerManager.waitForStoppedLoad()
         await settingsViewModel.waitUntilPersisted()
+
+        // 0c. Downloads: music, books and episodes, in flight too, and what no row names (Android awjr, gmq0).
+        await DownloadManager.shared.deleteAll()
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
@@ -80,6 +88,27 @@ struct DataDeletionService {
             providerManager: providerManager,
             sxmMetadataService: sxmMetadataService ?? .shared
         )
+    }
+
+    /// How long Delete All waits for the queued book places to be sent (Android's `SEND_BEFORE_DELETE_MS`).
+    static let sendBeforeDeleteLimit: Duration = .seconds(5)
+
+    /// One try to send the queued book places through `apis` before they are deleted (beads_mobilemusic-pzaz,
+    /// Android awjr), waited for at most `limit`; failures are ignored. A send still on its way then goes on:
+    /// the queue's `deleteAll` keeps it from putting anything back.
+    static func sendQueuedPlaces(via apis: [AudiobookshelfAPI], queue: ABSProgressSyncQueue = .shared,
+                                 limit: Duration = sendBeforeDeleteLimit) async {
+        guard !apis.isEmpty, !(await queue.isEmpty) else { return }
+        let (done, finish) = AsyncStream<Void>.makeStream()
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                for api in apis { group.addTask { _ = await queue.flush(via: api) } }
+            }
+            finish.finish()
+        }
+        let timer = Task { try? await Task.sleep(for: limit); finish.finish() }
+        for await _ in done {}
+        timer.cancel()
     }
 
     static func deleteMusicDetails(in store: NavidromeStore) throws {

@@ -310,12 +310,14 @@ public actor ABSProgressSyncQueue {
     }
 
     private func send(via api: AudiobookshelfAPI) async -> Bool {
+        // A Delete All while this waits ends it: hashing a place would store a new salt (beads_mobilemusic-pzaz).
+        let run = deletedAt
         let owner = await api.placeOwner()
         let accounts = await accounts()
         loadIfNeeded()
         if !isLoaded, await setAsideIfStuck() { loadIfNeeded() }
         // Sent now, a newer place would be gone when the older stored one can be read.
-        guard isLoaded else { return false }
+        guard isLoaded, deletedAt == run else { return false }
         // Without the salt the account's places would not be told from those of the user it had before.
         guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
@@ -357,6 +359,7 @@ public actor ABSProgressSyncQueue {
             for item in missing { itemsMissing[asked(item)] = nil }
             missing = []
         }
+        guard deletedAt == run else { return false }
         // An old place for an item its server no longer has can never be sent, unless another account may take it.
         let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
             && !Self.isTaken($0, by: accounts, but: owner.account) }

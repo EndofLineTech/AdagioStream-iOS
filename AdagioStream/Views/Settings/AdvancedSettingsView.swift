@@ -103,7 +103,7 @@ struct AdvancedSettingsView: View {
                     Label("Delete All My Data", systemImage: "trash")
                 }
             } footer: {
-                Text("Permanently deletes all app data including accounts, favorites, playlists, settings, cached images, and logs. This cannot be undone.")
+                Text("Permanently deletes all app data including accounts, favorites, playlists, downloads, settings, cached images, and logs. This cannot be undone.")
             }
         }
         .navigationTitle("Advanced")
@@ -154,7 +154,7 @@ struct AdvancedSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will permanently erase all your accounts, favorites, loved songs, playlists, settings, cached images, and logs. This cannot be undone.")
+            Text("This will permanently erase all your accounts, favorites, loved songs, playlists, downloads, settings, cached images, and logs. This cannot be undone.")
         }
         .alert("Are you sure?", isPresented: $showDeleteConfirmation) {
             Button("Delete Everything", role: .destructive) {
