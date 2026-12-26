@@ -183,7 +183,12 @@ struct NowPlayingView: View {
                         }
 
                         // Status info
-                        if audioPlayer.isTimeShifted {
+                        if audioPlayer.startsAfterCall {
+                            Text(AudioPlayerService.startsAfterCallText)  // beads_mobilemusic-via1
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 8)
+                        } else if audioPlayer.isTimeShifted {
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(.orange)
@@ -421,13 +426,13 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Previous track")
 
                 Button {
-                    audioPlayer.togglePlayPause()
+                    audioPlayer.togglePlayPause(fromApp: true)
                 } label: {
-                    Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: playButtonSize))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
                 Button {
                     audioPlayer.playNextInQueue()
@@ -557,12 +562,12 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Previous chapter")
 
-            Button { audioPlayer.togglePlayPause() } label: {
-                Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+            Button { audioPlayer.togglePlayPause(fromApp: true) } label: {
+                Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button { audioPlayer.skipToNextChapter() } label: {
                 Image(systemName: "forward.end.fill").font(.title)
@@ -629,12 +634,12 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Previous channel")
 
-            Button { audioPlayer.togglePlayPause() } label: {
-                Image(systemName: audioPlayer.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+            Button { audioPlayer.togglePlayPause(fromApp: true) } label: {
+                Image(systemName: audioPlayer.buttonPauses ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: playButtonSize))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button { audioPlayer.playNext() } label: {
                 Image(systemName: "forward.fill")

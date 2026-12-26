@@ -204,10 +204,10 @@ final class NowPlayingInfoBuilderTests: XCTestCase {
         XCTAssertNil(Builder.trackDuration(vlcLengthMs: 0, fallbackSeconds: nil))
     }
 
-    func testPlaybackStateIsPlayingWhilePlayingOrBuffering() {
-        XCTAssertEqual(Builder.playbackState(isPlaying: true, isBuffering: false), .playing)
-        XCTAssertEqual(Builder.playbackState(isPlaying: false, isBuffering: true), .playing)
-        XCTAssertEqual(Builder.playbackState(isPlaying: false, isBuffering: false), .paused)
+    /// n1y3: the lock screen and CarPlay follow the app's play/pause button.
+    func testPlaybackStateFollowsThePlayPauseButton() {
+        XCTAssertEqual(Builder.playbackState(buttonPauses: true), .playing)
+        XCTAssertEqual(Builder.playbackState(buttonPauses: false), .paused)
     }
 
     // MARK: - Remote-command decision mirrors (no VLC)

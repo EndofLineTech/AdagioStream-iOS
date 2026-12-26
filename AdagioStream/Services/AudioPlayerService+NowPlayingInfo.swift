@@ -31,15 +31,15 @@ extension AudioPlayerService {
         // context (via play(track:displayArtistName:via:)).  When none was supplied
         // (e.g. playlist/search playback) we show an empty string rather than the
         // opaque artistId — Track has no denormalised artist name (bug hzl).
-        let artist = currentTrackArtistName ?? ""
+        let artist = startsAfterCall ? Self.startsAfterCallText : currentTrackArtistName ?? ""
         let artwork = currentTrackArtwork
         let isLive = false
         // Rate: 1.0 only while audio is actually playing (iOS interpolates);
         // 0.0 when paused or buffering, so the scrubber holds still during a
-        // fill.  Buffering still reports playbackState .playing (see
-        // NowPlayingInfoBuilder.playbackState) so we stay the now-playing app.
+        // fill.  playbackState follows buttonPauses (connecting is .playing,
+        // see NowPlayingInfoBuilder.playbackState) so we stay the now-playing app.
         let rate: Double = isPlaying ? 1.0 : 0.0
-        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
+        let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
         let elapsed = sleepHoldPosition ?? NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: mediaPlayer.time.intValue)
         let duration = NowPlayingInfoBuilder.trackDuration(
             vlcLengthMs: mediaPlayer.media?.length.intValue ?? 0,
@@ -156,10 +156,13 @@ extension AudioPlayerService {
         if !channelNameOverlayActive, let timeShiftStatus {
             artist = TimeShift.statusLine(TimeShift.coarse(timeShiftStatus))
         }
+        if startsAfterCall { artist = Self.startsAfterCallText }
 
         let isLive = radioDelay == 0
-        let rate: Double = (isPlaying || isBuffering) ? 1.0 : 0.0
-        let state = NowPlayingInfoBuilder.playbackState(isPlaying: isPlaying, isBuffering: isBuffering)
+        // Live radio has no scrubber, so the rate can follow the button (n1y3):
+        // iOS draws the lock screen / CarPlay play/pause icon from it.
+        let rate: Double = buttonPauses ? 1.0 : 0.0
+        let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
 
         // Skip IPC call if nothing changed
         let changed = title != lastNowPlayingTitle
