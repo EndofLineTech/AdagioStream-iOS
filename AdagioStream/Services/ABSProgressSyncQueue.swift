@@ -144,11 +144,13 @@ public actor ABSProgressSyncQueue {
     /// Refused when it is older than what the server took, or made before a Delete All.
     public func enqueue(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) async {
         let owner = current(await api.placeOwner())
+        // Before the hash: one made before a Delete All would store a new salt (beads_mobilemusic-pzaz).
+        guard update.lastUpdate >= deletedAt else { return }
         var owned = update
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
         loadIfNeeded()
-        guard update.lastUpdate >= deletedAt, !isOutdated(owned, []) else { return }
+        guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
         persist()
     }
@@ -303,19 +305,22 @@ public actor ABSProgressSyncQueue {
     /// Only `api`'s account's places are sent, see `isFor`, one flush at a time.
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
-        let last = flushing
-        let next = Task { _ = await last?.value; return await send(via: api) }
+        // The Delete All marker as the flush is asked for: one waiting behind another must not start after it.
+        let last = flushing, run = deletedAt
+        let next = Task { _ = await last?.value; return await send(via: api, run: run) }
         flushing = next
         return await next.value
     }
 
-    private func send(via api: AudiobookshelfAPI) async -> Bool {
+    /// `run`: the Delete All marker when the flush was asked for. A Delete All since ends it: hashing a
+    /// place would store a new salt (beads_mobilemusic-pzaz).
+    private func send(via api: AudiobookshelfAPI, run: Int64) async -> Bool {
         let owner = await api.placeOwner()
         let accounts = await accounts()
         loadIfNeeded()
         if !isLoaded, await setAsideIfStuck() { loadIfNeeded() }
         // Sent now, a newer place would be gone when the older stored one can be read.
-        guard isLoaded else { return false }
+        guard isLoaded, deletedAt == run else { return false }
         // Without the salt the account's places would not be told from those of the user it had before.
         guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
@@ -357,6 +362,7 @@ public actor ABSProgressSyncQueue {
             for item in missing { itemsMissing[asked(item)] = nil }
             missing = []
         }
+        guard deletedAt == run else { return false }
         // An old place for an item its server no longer has can never be sent, unless another account may take it.
         let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
             && !Self.isTaken($0, by: accounts, but: owner.account) }
