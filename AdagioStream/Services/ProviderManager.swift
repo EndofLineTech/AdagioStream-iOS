@@ -399,7 +399,12 @@ public final class ProviderManager: ObservableObject {
             }
         } catch {
             DebugLogger.shared.log("startOverWithAccountsOnly: FAILED — \(error.redactedForLog)", category: .providers)
-            self.error = "Your saved accounts could not be set aside, so nothing was changed. Try again."
+            guard error is KeychainService.PartlySetAside else {
+                self.error = "Your saved accounts could not be set aside, so nothing was changed. Try again."
+                return false
+            }
+            await loadProviders()
+            self.error = "Some of your saved accounts were set aside, but not all of them. Try again."
             return false
         }
         await loadProviders()

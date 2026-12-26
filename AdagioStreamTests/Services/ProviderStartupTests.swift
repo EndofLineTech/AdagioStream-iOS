@@ -11,7 +11,8 @@ final class ProviderStartupTests: XCTestCase {
         var data: Data?
         var isReadable = true
         var isWritable = true
-        var canSetAside = true
+        /// Thrown by `setAside`, which then changes nothing.
+        var setAsideError: Error?
         /// What `setAside` kept, in order.
         var setAside: [Data] = []
         let readStarted = XCTestExpectation(description: "read started")
@@ -28,7 +29,7 @@ final class ProviderStartupTests: XCTestCase {
                 guard self.isWritable else { throw KeychainService.KeychainError.saveFailed(-25308) }
                 self.data = data
             }, setAside: {
-                guard self.canSetAside else { throw KeychainService.KeychainError.deleteFailed(-25308) }
+                if let error = self.setAsideError { throw error }
                 if let data = self.data { self.setAside.append(data) }
                 self.data = nil
             })
@@ -284,7 +285,7 @@ final class ProviderStartupTests: XCTestCase {
     func testStartingOverThatCannotSetTheAccountsAsideChangesNothing() async throws {
         let data = Data("not json".utf8)
         store.data = data
-        store.canSetAside = false
+        store.setAsideError = KeychainService.KeychainError.deleteFailed(-25308)
         let manager = await loadedManager(store)
 
         let started = await manager.startOverWithAccountsOnly()
@@ -295,12 +296,29 @@ final class ProviderStartupTests: XCTestCase {
         XCTAssertTrue(manager.offersStartOver)
     }
 
+    /// Review of PR #104: one item was set aside before the other failed, so something did change.
+    func testStartingOverThatSetsOnlySomeAsideSaysSo() async throws {
+        store.data = Data("not json".utf8)
+        store.setAsideError = KeychainService.PartlySetAside(underlying: KeychainService.KeychainError.deleteFailed(-25308))
+        let manager = await loadedManager(store)
+
+        let started = await manager.startOverWithAccountsOnly()
+
+        XCTAssertFalse(started)
+        XCTAssertEqual(manager.error, "Some of your saved accounts were set aside, but not all of them. Try again.")
+    }
+
     /// The Keychain store: the copy stays on this device, nothing reads it, Delete All removes it.
     func testTheKeychainKeepsTheAccountsAsideUntilDeleteAll() throws {
         let key = Constants.StorageKeys.providers
         let data = Data("not json".utf8)
         KeychainService.deleteAll()
-        try KeychainService.save(data, for: key)
+        addTeardownBlock { KeychainService.deleteAll() }
+        do {
+            try KeychainService.save(data, for: key)
+        } catch {
+            throw XCTSkip("Keychain unavailable in host environment: \(error)") // CI: CODE_SIGNING_ALLOWED=NO
+        }
 
         try ProviderStore().setAside()
 
@@ -319,8 +337,13 @@ final class ProviderStartupTests: XCTestCase {
         let key = Constants.StorageKeys.providers
         let good = try encoded(["Old"]), bad = Data("not json".utf8)
         KeychainService.deleteAll()
-        try addItem(good, synced: false)
-        try addItem(bad, synced: true)
+        addTeardownBlock { KeychainService.deleteAll() }
+        do {
+            try addItem(good, synced: false)
+            try addItem(bad, synced: true)
+        } catch {
+            throw XCTSkip("Keychain unavailable in host environment: \(error)") // CI: CODE_SIGNING_ALLOWED=NO
+        }
 
         try ProviderStore().setAside()
 
