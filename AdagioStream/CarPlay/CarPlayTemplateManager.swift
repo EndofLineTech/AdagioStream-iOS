@@ -82,8 +82,8 @@ class CarPlayTemplateManager: NSObject {
     private var carPlayReconnectSpecificChannel: CarPlayResumeChannel?
     private var hasAttemptedCarPlayReconnectResume = false
     /// When the car connected: the resume starts within `carPlayResumeLimit` of it or not at all.
-    /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p). Settable for tests.
-    var carPlayConnectedAt = ContinuousClock.now
+    /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p).
+    private let carPlayConnectedAt: ContinuousClock.Instant
     private var isInCarPlayResumeTime: Bool {
         Self.isInCarPlayResumeTime(waited: carPlayConnectedAt.duration(to: .now))
     }
@@ -100,7 +100,12 @@ class CarPlayTemplateManager: NSObject {
     private var emptyProviderListChecks = 0
     private let maxEmptyProviderListChecks = 1
 
-    init(interfaceController: CPInterfaceController, audioPlayer: AudioPlayerService, providerManager: ProviderManager) {
+    /// `connectedAt`: for tests, a car that connected earlier.
+    init(
+        interfaceController: CPInterfaceController, audioPlayer: AudioPlayerService, providerManager: ProviderManager,
+        connectedAt: ContinuousClock.Instant = .now
+    ) {
+        carPlayConnectedAt = connectedAt
         self.interfaceController = interfaceController
         self.audioPlayer = audioPlayer
         self.providerManager = providerManager
@@ -533,17 +538,19 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    /// A hidden or missing startup station is none, as on Android: once the channels have loaded, only a listed one
-    /// makes the resume wait for the channels (beads_mobilemusic-zwct).
+    /// A hidden or missing startup station is none, as on Android: once a channel load has ended, failed included
+    /// (no network in the car), only a listed one makes the resume wait for the channels (beads_mobilemusic-zwct).
     var startupStationCounts: Bool {
         guard let id = startupStreamID else { return false }
-        let loaded = !providerManager.visibleChannels.isEmpty || providerManager.hasLoadedCompleteRawChannelGroupInventory
+        let loaded = !providerManager.visibleChannels.isEmpty || providerManager.didFinishChannelLoad
         return !loaded || providerManager.channel(savedAs: id) != nil
     }
 
     /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
     /// and the CarPlay screens.
     var carStartHook: ((Channel) -> Void)?
+    /// Test seam: the book the reconnect resume would start, before its fetch.
+    var carBookStartHook: ((String) -> Void)?
 
     /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
     /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
@@ -725,6 +732,7 @@ class CarPlayTemplateManager: NSObject {
             updateRootSections()
 
         case .audiobook(let id):
+            if let carBookStartHook { return carBookStartHook(id) }
             guard let api = providerManager.audiobookshelfAPI else { return }
             let offlineMode = audioPlayer.settingsViewModel?.settings.offlineMode ?? false
             Task { @MainActor [weak self] in

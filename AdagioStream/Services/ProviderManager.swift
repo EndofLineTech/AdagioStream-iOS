@@ -91,6 +91,9 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var availableRawChannelGroupCounts: [String: Int] = [:]
     /// Distinguishes the initial empty inventory from an error-free load.
     @Published public private(set) var hasLoadedCompleteRawChannelGroupInventory = false
+    /// A channel load has ended, whatever came of it: failed accounts or locked playlists included, as Android's
+    /// `awaitLoaded`. Set before `channels` publishes (beads_mobilemusic-zwct).
+    private(set) var didFinishChannelLoad = false
     /// Runtime copy of the persisted exact raw-name selection used for matching.
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
@@ -1048,6 +1051,7 @@ public final class ProviderManager: ObservableObject {
         // their independent startup load finishes after provider hydration.
         await customPlaylistManager.waitUntilHydrated()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        didFinishChannelLoad = true
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
             loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
@@ -1264,6 +1268,7 @@ public final class ProviderManager: ObservableObject {
         await customPlaylistManager.waitUntilHydrated()
         await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        didFinishChannelLoad = true
         // Accounts that can't be read still have groups: an empty list would not be complete.
         updateRawChannelGroupInventory(
             providerChannels: [],
