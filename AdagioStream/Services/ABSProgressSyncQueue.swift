@@ -24,8 +24,14 @@
 // The same user's places on one server count for each of their accounts there, so the newest
 // one wins (Android's beads_adagio-e9h7). An edit of an account's address takes its places along
 // (`accountEdited`, Android's beads_adagio-ousq / h0fp, beads_mobilemusic-piby).
+//
+// As on Android since beads_adagio-nvm4 (beads_mobilemusic-wt8l): a place goes when its server takes
+// it, or when it is older than `expiresAfter` and can't be sent: no account here may take it, or its
+// server answered 403, 404 or 410 for its item. The owner hash is salted (`ABSPlaceSalt`), and a file that stays
+// unreadable is set aside, see `setAsideIfStuck`.
 
 import Foundation
+import UIKit
 
 /// Persisted, deduped queue of offline audiobook progress updates.
 public actor ABSProgressSyncQueue {
@@ -51,6 +57,21 @@ public actor ABSProgressSyncQueue {
     /// has the account as it was, and its places go to the new address (Android's `current`).
     /// In memory: that playback ends with the app.
     private var edits: [String: Edit] = [:]
+    private let now: @Sendable () -> Date
+    private let isUnlocked: @Sendable () async -> Bool
+    /// Items each server, by account, has this run (`send`), and when one was last answered 404.
+    private var itemsThere: Set<String> = []
+    private var itemsMissing: [String: Date] = [:]
+    /// Since when the file can't be read while unlocked, see `setAsideIfStuck`.
+    private var unreadableSince: Date?
+    private var setAsideFailed = false
+
+    /// A place that can't be sent goes once it is this old (Android's `EXPIRES_AFTER`).
+    static let expiresAfter: TimeInterval = 90 * 24 * 60 * 60
+    /// How long a server's 404 for an item holds before it is asked again.
+    static let askAgainAfter: TimeInterval = 60 * 60
+    /// How long the file stays unreadable before it is set aside.
+    static let setAsideAfter: TimeInterval = 10 * 60
 
     private struct Edit {
         /// The addresses it had, as `ABSPlaceOwner.server`.
@@ -70,15 +91,13 @@ public actor ABSProgressSyncQueue {
     /// - Parameters:
     ///   - fileURL: override for tests; defaults to App Support.
     ///   - accounts: the Audiobookshelf accounts on the phone.
-    init(fileURL: URL? = nil, accounts: (@Sendable () async -> [ABSAccount])? = nil) {
+    ///   - isUnlocked: whether the device's protected files can be read.
+    init(fileURL: URL? = nil, accounts: (@Sendable () async -> [ABSAccount])? = nil,
+         now: @escaping @Sendable () -> Date = Date.init, isUnlocked: (@Sendable () async -> Bool)? = nil) {
         self.fileURL = fileURL ?? Self.defaultFileURL()
-        self.accounts = accounts ?? {
-            await MainActor.run {
-                ProviderManager.shared.providers.compactMap {
-                    if case .audiobookshelf(let host, _, _) = $0.type { ABSAccount(id: $0.id.uuidString, host: host) } else { nil }
-                }
-            }
-        }
+        self.accounts = accounts ?? { await ProviderManager.shared.bookAccounts() }
+        self.now = now
+        self.isUnlocked = isUnlocked ?? { await MainActor.run { UIApplication.shared.isProtectedDataAvailable } }
     }
 
     // MARK: - Pure merge (unit-tested)
@@ -113,6 +132,9 @@ public actor ABSProgressSyncQueue {
     func deleteAll() {
         pending = []
         sent = [:]
+        itemsThere = []
+        itemsMissing = [:]
+        ABSPlaceSalt.forget()
         deletedAt = Int64(Date().timeIntervalSince1970 * 1000)
         isLoaded = true
         persist()
@@ -194,6 +216,7 @@ public actor ABSProgressSyncQueue {
     /// could only be theirs, it must not set them back.
     private func settle(_ accounts: [ABSAccount]) {
         loadIfNeeded()
+        rekey(for: accounts.compactMap(\.owner), accounts)
         let before = pending
         pending = pending.compactMap { update in
             guard !isOutdated(update, accounts) else { return nil }
@@ -290,15 +313,58 @@ public actor ABSProgressSyncQueue {
         let owner = await api.placeOwner()
         let accounts = await accounts()
         loadIfNeeded()
+        if !isLoaded, await setAsideIfStuck() { loadIfNeeded() }
         // Sent now, a newer place would be gone when the older stored one can be read.
         guard isLoaded else { return false }
+        // Without the salt the account's places would not be told from those of the user it had before.
+        guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
+        rekey(for: [owner], accounts)
+        // Nothing goes without the salt: whose a place is can't be told then.
+        let salted = ABSPlaceSalt.value() != nil
+        // Old ones no account here may take go. Not before the accounts are read: then none would seem to.
+        let kept = accounts.isEmpty || !salted ? pending : pending.filter { !isExpired($0) || Self.isTaken($0, by: accounts) }
+        if kept != pending {
+            pending = kept
+            persist()
+        }
         var mine = pending.filter { Self.isFor($0, owner, accounts: accounts) }
         // One without an owner may be for an account on another server: only one that has the item.
         // The batch request is answered with 200 also for an item the server doesn't have.
-        for item in Set(mine.filter { $0.account == nil }.map(\.libraryItemId)) where (try? await api.item(id: item))?.id != item {
-            mine.removeAll { $0.account == nil && $0.libraryItemId == item }
+        var there: Set<String> = [], missing: Set<String> = []
+        let asked = { (item: String) in "\(owner.account) \(owner.server) \(item)" }
+        for item in Set(mine.filter { $0.account == nil }.map(\.libraryItemId)) {
+            if itemsThere.contains(asked(item)) {
+                there.insert(item)
+            } else if itemsMissing[asked(item)].map({ now().timeIntervalSince($0) < Self.askAgainAfter }) != true {
+                do {
+                    if try await api.hasItem(id: item) {
+                        there.insert(item)
+                        itemsThere.insert(asked(item))
+                        itemsMissing[asked(item)] = nil
+                    } else {
+                        missing.insert(item)
+                        itemsMissing[asked(item)] = now()
+                    }
+                } catch {
+                    for item in missing { itemsMissing[asked(item)] = nil }  // may be the same trouble
+                    return false
+                }
+            }
         }
+        // A wrong address or a proxy answers 404 for everything: then no 404 is believed, now or later.
+        if !missing.isEmpty, there.isEmpty, !(await api.knowsUser()) {
+            for item in missing { itemsMissing[asked(item)] = nil }
+            missing = []
+        }
+        // An old place for an item its server no longer has can never be sent, unless another account may take it.
+        let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
+            && !Self.isTaken($0, by: accounts, but: owner.account) }
+        if !gone.isEmpty {
+            pending.removeAll(where: gone.contains)
+            persist()
+        }
+        mine.removeAll { $0.account == nil && !there.contains($0.libraryItemId) }
         guard !mine.isEmpty else { return true }
         // One per item and episode, the newest: an old one without an owner may be there too.
         let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }
@@ -321,6 +387,67 @@ public actor ABSProgressSyncQueue {
         } catch {
             return false
         }
+    }
+
+    /// Older than `expiresAfter` (Android's `expired`).
+    private func isExpired(_ place: ABSProgressUpdate) -> Bool {
+        place.lastUpdate < Int64((now().timeIntervalSince1970 - Self.expiresAfter) * 1000)
+    }
+
+    /// Whether an account here other than `but` may take `place` (Android's `takenByAnother`). One whose
+    /// user isn't known (no sign-in stored) may: it can't be told.
+    private static func isTaken(_ place: ABSProgressUpdate, by accounts: [ABSAccount], but: String? = nil) -> Bool {
+        accounts.contains { account in
+            guard account.id != but else { return false }
+            guard let owner = account.owner, owner.users.first?.hasPrefix("id ") == true else { return true }
+            return isFor(place, owner, accounts: accounts)
+        }
+    }
+
+    /// A place stored with the plain hash of builds before 332 gets the salted one of whichever of `owners`
+    /// it is (Android's `rekey`): then the file holds no hash a list of names could be tested against.
+    /// One no account here takes keeps its hash, held for no one, until it expires.
+    private func rekey(for owners: [ABSPlaceOwner], _ accounts: [ABSAccount]) {
+        let rekeyed = pending.map { place in
+            guard let key = place.owner,
+                  let owner = owners.first(where: { $0.plainKeys(for: place.libraryItemId).contains(key) && Self.isFor(place, $0, accounts: accounts) }),
+                  let salted = owner.key(for: place.libraryItemId) else { return place }
+            var place = place
+            place.owner = salted
+            return place
+        }
+        if rekeyed != pending {
+            pending = rekeyed
+            persist()
+        }
+    }
+
+    /// A file that stays unreadable while the device is unlocked is set aside after `setAsideAfter`
+    /// (Android's nvm4): for good it would stop every flush. Its places stay in it, not sent; those
+    /// queued since go on. Locked time doesn't count: then the file is only protected. True when moved.
+    /// ponytail: counted from the first failed flush in this run; a shorter run never sets it aside.
+    private func setAsideIfStuck() async -> Bool {
+        guard await isUnlocked() else {
+            unreadableSince = nil
+            return false
+        }
+        let since = unreadableSince ?? now()
+        unreadableSince = since
+        guard !isLoaded, now().timeIntervalSince(since) >= Self.setAsideAfter else { return false }
+        do {
+            try PersistenceService.shared.setAsideFile(at: fileURL)
+        } catch {
+            if !setAsideFailed {  // once: it is tried at every flush
+                let code = (error as NSError).code
+                DebugLogger.shared.log("Audiobook places: the unreadable queue file could not be set aside (\(code))", category: .player)
+            }
+            setAsideFailed = true
+            return false
+        }
+        setAsideFailed = false
+        DebugLogger.shared.log("Audiobook places: the unreadable queue file was set aside; \(pending.count) places queued since are kept",
+                               category: .player)
+        return true
     }
 
     // MARK: - Persistence
@@ -381,8 +508,12 @@ struct ABSAccount: Sendable {
     /// Host, port and path, see `ABSPlaceOwner.server`.
     let server: String
 
-    init(id: String, host: URL) {
+    /// Whose places it takes; nil when that isn't known.
+    var owner: ABSPlaceOwner? = nil
+
+    init(id: String, host: URL, owner: ABSPlaceOwner? = nil) {
         self.id = id
+        self.owner = owner
         self.host = (host.host?.lowercased() ?? "").replacingOccurrences(of: "\\.+$", with: "", options: .regularExpression)
         server = ABSPlaceOwner.server(host)
     }

@@ -544,6 +544,8 @@ final class PodcastAutoDeleteTests: XCTestCase {
 // MARK: - mkj.2: offline progress queue merge + flush
 
 final class ABSProgressSyncQueueTests: XCTestCase {
+    override func setUp() { ABSPlaceSalt.useFixedForTests() }
+    override func tearDown() { ABSPlaceSalt.restoreForTests() }
 
     private func makeUpdate(_ id: String, currentTime: Double, duration: Double = 1000, lastUpdate: Int64) -> ABSProgressUpdate {
         ABSProgressUpdate(libraryItemId: id, currentTime: currentTime, duration: duration, lastUpdate: lastUpdate)

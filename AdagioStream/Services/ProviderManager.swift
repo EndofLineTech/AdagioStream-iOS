@@ -647,6 +647,16 @@ public final class ProviderManager: ObservableObject {
         await placeOwner(of: providers.first { $0.id.uuidString == accountID }, auth: nil)?.users.first
     }
 
+    /// The Audiobookshelf accounts, each with whose book places it takes, for `ABSProgressSyncQueue`.
+    func bookAccounts() async -> [ABSAccount] {
+        var accounts: [ABSAccount] = []
+        for provider in providers {
+            guard case .audiobookshelf(let host, _, _) = provider.type else { continue }
+            accounts.append(ABSAccount(id: provider.id.uuidString, host: host, owner: await placeOwner(of: provider, auth: nil)))
+        }
+        return accounts
+    }
+
     /// Whose book places `provider` takes, with `auth`, else with its stored sign-in. Nil when it
     /// is no Audiobookshelf account.
     private func placeOwner(of provider: Provider?, auth: AudiobookshelfAuth?) async -> ABSPlaceOwner? {
@@ -702,16 +712,19 @@ public final class ProviderManager: ObservableObject {
     /// scope, first enabled wins, cheap (no network I/O). The auth actor reuses
     /// the Keychain tokens persisted under the provider id.
     public var audiobookshelfAPI: AudiobookshelfAPI? {
-        for provider in providers where provider.isEnabled {
-            if case .audiobookshelf(let host, let username, let password) = provider.type {
-                let auth = AudiobookshelfAuth(
-                    host: host, username: username, password: password,
-                    providerID: provider.id.uuidString
-                )
-                return AudiobookshelfAPI(host: host, auth: auth)
-            }
-        }
-        return nil
+        providers.lazy.filter(\.isEnabled).compactMap(Self.audiobookshelfAPI(for:)).first
+    }
+
+    /// The client of the ABS account `accountID`, on or off, for a download that
+    /// account owns (beads_mobilemusic-pat9); `nil` once that account is gone.
+    func audiobookshelfAPI(accountID: String) -> AudiobookshelfAPI? {
+        providers.first { $0.id.uuidString == accountID }.flatMap(Self.audiobookshelfAPI(for:))
+    }
+
+    private static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
+        guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
+        let auth = AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
+        return AudiobookshelfAPI(host: host, auth: auth)
     }
 
     /// Merges `changed` into the stored accounts, which another device may have changed, and

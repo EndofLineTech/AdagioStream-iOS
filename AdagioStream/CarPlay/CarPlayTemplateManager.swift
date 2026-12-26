@@ -50,6 +50,10 @@ class CarPlayTemplateManager: NSObject {
     private var isLoadingCancellable: AnyCancellable?
     private var hydrationCancellable: AnyCancellable?
     private var playbackErrorCancellable: AnyCancellable?
+    private var downloadsCancellable: AnyCancellable?
+    /// What the Downloads list shows (beads_mobilemusic-pat9); empty hides its root entry.
+    var carDownloadRows: [CarPlayDownloadRow] = []
+    weak var downloadsTemplate: CPListTemplate?
     /// evf: the playback-error alert currently up (nil when none) and its message.
     private var playbackErrorAlert: CPAlertTemplate?
     private var shownPlaybackError: String?
@@ -272,6 +276,23 @@ class CarPlayTemplateManager: NSObject {
                 self?.handlePlaybackError(error)
             }
 
+        // pat9: the Downloads list, from the phone's database only. The accounts are unknown
+        // (nil) until read, so no copy is called removed on a cold start.
+        downloadsCancellable = Self.carDownloadRowsPipeline(
+            DownloadManager.shared.$audiobookDownloads,
+            accounts: providerManager.$providers
+                .combineLatest(providerManager.$didHydrateProviders, providerManager.$accountsProblem)
+                .map { providers, hydrated, problem in hydrated && problem == nil ? providers : nil }
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] rows in
+            guard let self else { return }
+            let flipped = Self.rootShowsDownloads(rows) != Self.rootShowsDownloads(self.carDownloadRows)
+            self.carDownloadRows = rows
+            if flipped { self.updateRootSections() }
+            self.downloadsTemplate?.updateSections([self.downloadSection()])
+        }
+
         scheduleProviderRecoveryCheck(after: 15)
     }
 
@@ -332,7 +353,7 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    private func presentPlaybackErrorAlert(_ message: String, short: String = "Playback Error") {
+    func presentPlaybackErrorAlert(_ message: String, short: String = "Playback Error") {
         // The OK button owns its own alert: it dismisses whenever that alert is
         // the presented modal, whatever the manager's state says (like the
         // "Set Up Music" hint), so an orphaned alert can never have a dead OK.
@@ -507,14 +528,14 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
-    /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
-    /// is off, so `isInterrupted` alone misses those calls: the app's one call check, `isInCall`, asks CallKit. One
-    /// try per connection: skipped, nothing starts when the call ends.
     /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
     /// and the CarPlay screens.
     var carStartHook: ((Channel) -> Void)?
 
+    /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
+    /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
+    /// is off, so `isInterrupted` alone misses those calls: the app's one call check, `isInCall`, asks CallKit. One
+    /// try per connection: skipped, nothing starts when the call ends.
     private var callState: (active: Bool, interrupted: Bool, isOn: Bool) {
         let active = audioPlayer.isInCall
         let interrupted = AudioOutput.shared.isInterrupted
@@ -707,18 +728,8 @@ class CarPlayTemplateManager: NSObject {
                 let book: Audiobook?
                 if let dto {
                     book = dto.toRecord(libraryIdFallback: "", updatedAt: Int(Date().timeIntervalSince1970))
-                } else if let downloaded = DownloadManager.shared.downloadedBook(itemID: id, accountID: api.auth.providerID) {
-                    book = Audiobook(
-                        id: downloaded.id,
-                        libraryItemId: downloaded.id,
-                        libraryId: "",
-                        title: downloaded.title,
-                        author: downloaded.author,
-                        duration: downloaded.duration,
-                        updatedAt: downloaded.updatedAt
-                    )
                 } else {
-                    book = nil
+                    book = DownloadManager.shared.downloadedBook(itemID: id, accountID: api.auth.providerID)?.reconstructedBook()
                 }
                 guard let book, let self, self.mayStartCarPlayResume() else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing audiobook \"\(book.title)\"", category: .carplay)
@@ -1104,6 +1115,9 @@ class CarPlayTemplateManager: NSObject {
         // shows "No podcasts" on tap rather than hiding the category.
         let podcastItems = providerManager.audiobookshelfAPI != nil ? [makePodcastsCategoryItem()] : []
 
+        // pat9: Downloads — shown only when something is downloaded, with or without an account.
+        let downloadItems = Self.rootShowsDownloads(carDownloadRows) ? [makeDownloadsCategoryItem()] : []
+
         // Navidrome music categories (Artists/Albums/Songs/Playlists) — only
         // when a Subsonic provider is configured. Hoisted to the root (fnv.12)
         // so the deepest browse path (Artists → albums → tracks → NowPlaying)
@@ -1132,7 +1146,7 @@ class CarPlayTemplateManager: NSObject {
 
         // No secondary source (no Navidrome, no ABS): preserve the historical
         // single, header-less section so channel-only users see no change.
-        if musicItems.isEmpty && audiobookItems.isEmpty && podcastItems.isEmpty {
+        if musicItems.isEmpty && audiobookItems.isEmpty && podcastItems.isEmpty && downloadItems.isEmpty {
             if items.isEmpty {
                 // uxa.2: distinguish unconfigured / loading / failed instead of
                 // always showing "Add an account on your phone" — that message
@@ -1200,6 +1214,9 @@ class CarPlayTemplateManager: NSObject {
         // streaming↔Navidrome ordering toggle).
         if !podcastItems.isEmpty {
             sections.append(CPListSection(items: podcastItems, header: "Podcasts", sectionIndexTitle: nil))
+        }
+        if !downloadItems.isEmpty {
+            sections.append(CPListSection(items: downloadItems, header: "Downloads", sectionIndexTitle: nil))
         }
         return sections
     }

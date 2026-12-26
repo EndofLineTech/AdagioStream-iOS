@@ -139,6 +139,11 @@ public actor PersistenceService {
         if Self.deviceOnly.contains(url.lastPathComponent) { try Self.excludeFromBackup(copy) }
     }
 
+    /// Moves `url`, a file that stays unreadable, aside like a damaged one, until `deleteSetAsideFiles`.
+    nonisolated func setAsideFile(at url: URL) throws {
+        try FileManager.default.moveItem(at: url, to: baseDirectory.appendingPathComponent("\(url.lastPathComponent).\(UUID().uuidString).unreadable"))
+    }
+
     /// Only for Delete All My Data.
     func deleteSetAsideFiles() {
         let files = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)

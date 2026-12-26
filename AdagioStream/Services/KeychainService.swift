@@ -34,9 +34,10 @@ public enum KeychainService {
     static func syncs(service: String) -> Bool { service == productionService }
 
     /// Saves `data` under `key`, replacing any existing entry. Items are
-    /// marked synchronizable so iCloud Keychain propagates them.
-    public static func save(_ data: Data, for key: String) throws {
-        try _save(data, for: key, service: service)
+    /// marked synchronizable so iCloud Keychain propagates them, unless `deviceOnly`:
+    /// then it stays on this device, out of iCloud Keychain and of backups.
+    public static func save(_ data: Data, for key: String, deviceOnly: Bool = false) throws {
+        try _save(data, for: key, service: service, deviceOnly: deviceOnly)
     }
 
     /// Loads the data stored under `key`, returning `nil` if no item
@@ -82,7 +83,7 @@ public enum KeychainService {
     /// leaves the stored data as it was. Never delete first: that loses every account when
     /// the add then fails. `update` and `add` are test seams.
     public static func _save(
-        _ data: Data, for key: String, service: String,
+        _ data: Data, for key: String, service: String, deviceOnly: Bool = false,
         update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
         add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
     ) throws {
@@ -99,8 +100,8 @@ public enum KeychainService {
                 kSecAttrService as String: service,
                 kSecAttrAccount as String: key,
                 kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-                kSecAttrSynchronizable as String: syncs(service: service),
+                kSecAttrAccessible as String: deviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock,
+                kSecAttrSynchronizable as String: !deviceOnly && syncs(service: service),
             ]
             status = add(item as CFDictionary, nil)
         }

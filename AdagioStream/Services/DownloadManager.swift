@@ -699,7 +699,21 @@ public final class DownloadManager: NSObject, ObservableObject {
             for file in files {
                 self.enqueueBookFileTask(bookID: itemID, accountID: owner, ino: file.ino, token: token, api: api)
             }
+            // pat9: keep the cover (an episode's: its show's) beside the files, for CarPlay
+            // offline. Best effort; it goes with the copy's folder. No folder left (removed
+            // meanwhile) → the write fails and nothing is recreated.
+            if let url = await api.coverURL(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: itemID)),
+               let (data, _) = try? await URLSession.shared.data(from: url), UIImage(data: data) != nil,
+               let cover = Self.coverFileURL(recordID: itemID, accountID: owner) {
+                try? data.write(to: cover)
+            }
         }
+    }
+
+    /// Where `accountID`'s copy keeps its cover (beads_mobilemusic-pat9), inside
+    /// its `bookDirectoryURL` so deleting the copy deletes it too.
+    nonisolated static func coverFileURL(recordID: String, accountID: String) -> URL? {
+        bookDirectoryURL(bookID: recordID, accountID: accountID)?.appendingPathComponent("cover")
     }
 
     /// Enqueues one book file's background download task with a Bearer token.
