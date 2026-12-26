@@ -2,6 +2,7 @@
 import AVFoundation
 import MediaPlayer
 import os
+import UIKit
 import XCTest
 @testable import AdagioStream
 
@@ -23,6 +24,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.lastTeardownTime = .distantPast  // no debounce
         service.lastPathReconnectTime = .distantPast
         service.otherAudioPlayingOverride = false
+        service.toast = nil  // one shows for 3 s: not into the next test
         previousBuffer = service.bufferDuration
         service.updateBufferDuration(1)
         speaker = TestSpeaker()
@@ -46,6 +48,9 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.error = nil
         service.otherAudioPlayingOverride = nil
         service.sessionAvailableOverride = nil
+        service.callActiveOverride = nil
+        service.callClock = Date.init
+        service.onSpeakerOverride = nil
         service.directStations = []
         service.updateBufferDuration(previousBuffer)
         speaker?.close()
@@ -495,7 +500,7 @@ final class TimeShiftPlayerTests: XCTestCase {
         try await postInterruption(.began)
         age(20)
         let stream = try XCTUnwrap(service.liveStream)
-        let tries: [() -> Void] = [{ self.service.resume() }, { self.service.skipToLive() }, { self.service.play(channel: self.channel) }]
+        let tries: [() -> Void] = [{ self.service.resume() }, { self.service.skipToLive() }]
         service.sessionAvailableOverride = false
         for attempt in tries {
             attempt()
@@ -505,6 +510,10 @@ final class TimeShiftPlayerTests: XCTestCase {
             XCTAssertTrue(service.isTimeShifted)
             XCTAssertFalse(service.isPlaying)
         }
+        service.play(channel: channel)  // chosen again: from its saved audio after the call (via1)
+        XCTAssertTrue(service.liveStream === stream)
+        XCTAssertTrue(service.startsAfterCall)
+        XCTAssertFalse(service.isPlaying)
         speaker.clear()
         try await pass(0.5)
         XCTAssertEqual(speaker.seconds, 0)
@@ -525,17 +534,256 @@ final class TimeShiftPlayerTests: XCTestCase {
     func testPlayDuringACallOnADirectStation() async throws {
         service.updateBufferDuration(3)
         try await playDirect()
-        let player = service.mediaPlayer
         try await postInterruption(.began)
         service.sessionAvailableOverride = false
         AudioOutput.shared.stop()  // what iOS does
-        service.play(channel: channel)
-        XCTAssertTrue(service.mediaPlayer === player)
-        XCTAssertNotNil(service.interruptedSource)
+        service.play(channel: channel)  // chosen: it has no saved audio, and plays live after the call (via1)
+        XCTAssertTrue(service.startsAfterCall)
+        XCTAssertFalse(service.isActiveSession, "stopped, not riding out the call")
         service.sessionAvailableOverride = nil
         try await postInterruption(.ended)
         try await waitForSound()
-        XCTAssertTrue(service.mediaPlayer === player)
+        XCTAssertFalse(service.startsAfterCall)
+    }
+
+    // MARK: A choice during a call (beads_mobilemusic-via1)
+
+    private var other: Channel { Channel(id: "other", name: "Other", streamURL: server.url("/other")) }
+
+    /// A phone call: CallKit lists it, and iOS keeps the session from us.
+    private func callBegins() async throws {
+        service.callActiveOverride = true
+        service.sessionAvailableOverride = false
+        try await postInterruption(.began)
+        speaker.clear()
+    }
+
+    private func callEnds() async throws {
+        service.callActiveOverride = false
+        service.sessionAvailableOverride = nil
+        try await postInterruption(.ended, shouldResume: true)
+    }
+
+    /// Another station is selected at once, silent, and starts after the call instead of the interrupted one.
+    func testAStationChosenDuringACallStartsAfterIt() async throws {
+        try await playLive()
+        try await callBegins()
+        let saved = try XCTUnwrap(service.liveStream)
+        server.forgetRequests()
+        service.play(channel: other)
+        XCTAssertEqual(service.currentChannel?.id, "other", "selected at once")
+        XCTAssertTrue(service.startsAfterCall)
+        XCTAssertFalse(service.buttonPauses, "a held choice shows Play, also before the debounce is over")
+        XCTAssertFalse(service.isTimeShifted, "the saved audio is not the chosen station's")
+        try await pass(2)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertTrue(server.requests.isEmpty, "not opened during the call")
+        try await callEnds()
+        try await waitForSound()
+        XCTAssertEqual(service.currentChannel?.id, "other")
+        XCTAssertEqual(server.requests.filter { $0.method == "GET" }.map(\.path), ["/other"])
+        XCTAssertFalse(service.startsAfterCall)
+        XCTAssertTrue(saved.store.snapshot.finished, "the set-aside capture is closed")
+    }
+
+    /// The interrupted station's saved audio is kept until the choice starts: chosen again, it goes on from there.
+    func testTheInterruptedStationChosenAgainDuringACallGoesOnFromItsSavedAudio() async throws {
+        try await playLive()
+        try await callBegins()
+        age(20)
+        service.play(channel: other)
+        service.play(channel: channel)
+        XCTAssertTrue(service.startsAfterCall)
+        try await pass(2)
+        XCTAssertEqual(speaker.seconds, 0)
+        try await callEnds()
+        try await waitForSound()
+        XCTAssertGreaterThan(service.radioDelay, 20)
+        XCTAssertEqual(audioRequests, 1, "neither the other station nor live was opened")
+    }
+
+    /// Only the last choice starts after the call. Pause or Stop cancels it.
+    func testOnlyTheLastChoiceStartsAfterTheCallAndPauseOrStopCancelsIt() async throws {
+        for cancel in ["nothing", "pause", "stop"] {
+            service.stopFromUser()
+            service.lastTeardownTime = .distantPast
+            try await playLive()
+            try await callBegins()
+            server.forgetRequests()
+            service.play(channel: Channel(id: "b", name: "B", streamURL: server.url("/b")))
+            service.play(channel: Channel(id: "c", name: "C", streamURL: server.url("/c")))
+            if cancel == "pause" { service.pause() }
+            if cancel == "stop" { service.stopFromUser() }
+            XCTAssertEqual(service.startsAfterCall, cancel == "nothing", cancel)
+            try await callEnds()
+            if cancel == "nothing" {
+                try await waitForSound()
+                XCTAssertEqual(server.requests.filter { $0.method == "GET" }.map(\.path), ["/c"])
+            } else {
+                try await pass(2.5)
+                XCTAssertEqual(speaker.seconds, 0, cancel)
+                XCTAssertTrue(server.requests.isEmpty, cancel)
+            }
+        }
+    }
+
+    /// A headset, the car, the lock screen: their Play starts nothing in a call, nor after it. The app's
+    /// Play does, once iOS lets it: not during a phone call, during a VoIP call that leaves us the session.
+    func testOnlyTheAppsPlayStartsAnythingDuringACall() async throws {
+        try await playLive()
+        service.pause()
+        try await callBegins()
+        service.resume()  // the lock screen, Control Center, the car
+        try await pass(0.6)
+        service.togglePlayPause()  // a headset
+        try await pass(0.6)
+        service.togglePlayPause(fromApp: true)  // iOS refuses it
+        try await pass(1)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertEqual(service.radioHold?.kind, .paused)
+        XCTAssertFalse(service.startsAfterCall)
+        try await callEnds()
+        speaker.clear()
+        try await pass(2.5)
+        XCTAssertEqual(speaker.seconds, 0, "nor after it")
+
+        service.callActiveOverride = true  // VoIP
+        service.togglePlayPause()
+        try await pass(1)
+        XCTAssertEqual(speaker.seconds, 0, "not the headset's")
+        service.togglePlayPause(fromApp: true)
+        try await waitForSound()
+        try await pass(0.6)
+        service.togglePlayPause(fromApp: true)
+        XCTAssertNil(service.callWatch, "nothing waits for the call's end after a pause")
+        service.callActiveOverride = false
+    }
+
+    /// Set aside for a choice during a call, the held station's queued audio is dropped before its
+    /// hold ends: nothing of it may come out while the choice waits (CI #96 heard 12 ms of it).
+    func testSettingTheSavedAudioAsideLetsNoneOfItOut() async throws {
+        try await playLive()
+        try await callBegins()
+        XCTAssertGreaterThan(VLCAudioCallbackBridge.bufferedFrames, 0, "held audio waits in the ring")
+        service.startsAfterCall = true
+        service.setAsideSavedAudio()
+        XCTAssertNil(service.radioHold)
+        XCTAssertEqual(VLCAudioCallbackBridge.bufferedFrames, 0, "nothing queued behind the open output")
+        service.stop()
+    }
+
+    /// LIVE during a VoIP call that leaves us the session keeps the saved audio, as during any call.
+    func testLiveDuringAVoIPCallKeepsTheSavedAudio() async throws {
+        try await playLive()
+        service.pause()
+        age(20)
+        let stream = try XCTUnwrap(service.liveStream)
+        service.callActiveOverride = true
+        service.skipToLive()
+        XCTAssertTrue(service.liveStream === stream)
+        XCTAssertNotNil(service.radioHold)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    /// Suspended through the call, the app wakes when opened, or with a late `.ended` (not trusted, PO).
+    /// Noticed more than 5 minutes after the call was last seen, the choice is forgotten: selected, paused, no label.
+    func testAChoiceStartsWhenTheAppWakesAfterTheCallButNotLongAfter() async throws {
+        for way in ["ended after a long call", "opened soon", "opened late"] {
+            service.stopFromUser()
+            service.lastTeardownTime = .distantPast
+            var clock = Date()
+            service.callClock = { clock }
+            try await playLive()
+            try await callBegins()
+            service.play(channel: other)
+            try await pass(2)  // past the debounce: held
+            service.callWatch?.invalidate()  // suspended: nothing polls
+            service.callActiveOverride = false
+            service.sessionAvailableOverride = nil
+            switch way {
+            case "ended after a long call":
+                clock += 7_200
+                try await postInterruption(.ended, shouldResume: true)
+            case "opened soon":
+                clock += 60
+                NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            default:
+                clock += 301
+                NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+            if way != "opened soon" {
+                try await pass(2)
+                XCTAssertEqual(speaker.seconds, 0, way)
+                XCTAssertFalse(service.startsAfterCall, way)
+                XCTAssertEqual(service.currentChannel?.id, "other", way)
+                XCTAssertFalse(service.buttonPauses, way)
+            } else {
+                try await waitForSound()
+                XCTAssertEqual(service.currentChannel?.id, "other", way)
+            }
+        }
+    }
+
+    /// Unplugged to the phone during a call: the held choice is cancelled, as by a pause (#93).
+    func testUnpluggingDuringACallCancelsTheHeldChoice() async throws {
+        try await playLive()
+        try await callBegins()
+        service.play(channel: other)
+        XCTAssertTrue(service.startsAfterCall)
+        service.onSpeakerOverride = true
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try await pass(0.3)
+        XCTAssertFalse(service.startsAfterCall)
+        try await callEnds()
+        speaker.clear()
+        try await pass(2.5)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertEqual(service.currentChannel?.id, "other", "still selected")
+    }
+
+    /// The call is over but not yet noticed: choosing the interrupted station goes on from its saved audio.
+    func testTheInterruptedStationChosenJustAfterTheCallGoesOnFromItsSavedAudio() async throws {
+        try await playLive()
+        try await callBegins()
+        age(20)
+        service.play(channel: other)
+        service.callWatch?.invalidate()  // not noticed yet
+        service.callActiveOverride = false
+        service.sessionAvailableOverride = nil
+        service.play(channel: channel)
+        try await waitForSound()
+        XCTAssertGreaterThan(service.radioDelay, 20)
+        XCTAssertEqual(audioRequests, 1)
+    }
+
+    /// The app's Play during a VoIP call starts the choice: the interrupted station's capture closes then.
+    func testTheSetAsideCaptureClosesWhenTheOtherChoiceStarts() async throws {
+        try await playLive()
+        service.callActiveOverride = true  // VoIP: iOS would give us the session
+        try await postInterruption(.began)
+        let saved = try XCTUnwrap(service.liveStream)
+        service.play(channel: other)
+        XCTAssertTrue(service.startsAfterCall)
+        try await pass(0.6)
+        service.togglePlayPause(fromApp: true)
+        try await waitForSound()
+        XCTAssertEqual(service.currentChannel?.id, "other")
+        XCTAssertTrue(saved.store.snapshot.finished)
+        service.callActiveOverride = false
+    }
+
+    /// The car's startup station, in a call: loaded, but nobody chose it, so nothing starts after the call either.
+    func testTheStartupStationDuringACallDoesNotStartAfterIt() async throws {
+        service.callActiveOverride = true
+        service.sessionAvailableOverride = false
+        XCTAssertTrue(service.playStartupStation(channel, in: [channel]))
+        XCTAssertEqual(service.currentChannel?.id, channel.id)
+        XCTAssertFalse(service.startsAfterCall)
+        try await callEnds()
+        try await pass(2.5)
+        XCTAssertEqual(speaker.seconds, 0)
+        XCTAssertEqual(audioRequests, 0)
     }
 
     /// AC10: no auto-resume keeps the buffer for the user's Play.
@@ -946,6 +1194,24 @@ final class TimeShiftPlayerTests: XCTestCase {
         service.networkPathMonitor.onTransition?("test")
         try await wait(8, "for Back to live") { service.toast == "Back to live" }
         XCTAssertNil(service.error)
+        XCTAssertFalse(service.rejoiningLive)
+    }
+
+    /// A rejoin that gave up for lack of data still says Back to live when the network returns,
+    /// as on Android (beads_mobilemusic-oe4u).
+    func testBackToLiveIsSaidAfterARejoinGaveUpForLackOfData() async throws {
+        try await playLive()
+        service.rejoiningLive = true
+        service.hasReceivedData = false
+        service.isReducedBufferRetry = true
+        service.streamStartTime = Date().addingTimeInterval(-60)
+        service.retryAfterBufferingTimeout()
+        XCTAssertNotNil(service.error)
+        XCTAssertTrue(service.rejoiningLive)
+        service.lastTeardownTime = .distantPast
+        service.lastPathReconnectTime = .distantPast
+        service.networkPathMonitor.onTransition?("test")
+        try await wait(8, "for Back to live") { service.toast == "Back to live" }
         XCTAssertFalse(service.rejoiningLive)
     }
 

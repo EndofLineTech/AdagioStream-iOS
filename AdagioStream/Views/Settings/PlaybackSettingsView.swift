@@ -53,7 +53,7 @@ struct PlaybackSettingsView: View {
                             get: { bufferDraft ?? viewModel.settings.bufferDuration },
                             set: { bufferDraft = $0 }
                         ),
-                        in: 2...15,
+                        in: Constants.bufferDurationRange,
                         step: 1
                     ) {
                         Text("Buffer Duration")

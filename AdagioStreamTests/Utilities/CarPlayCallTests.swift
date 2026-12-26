@@ -25,7 +25,7 @@ final class CarPlayCallTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        CarPlayTemplateManager.callActiveOverride = nil
+        player.callActiveOverride = nil
         player.pendingPlayWorkItem?.cancel()
         player.pendingPlayWorkItem = nil
         player.stopFromUser()
@@ -40,34 +40,34 @@ final class CarPlayCallTests: XCTestCase {
 
     func testNoStartupStationDuringACallAndNotWhenItEnds() async throws {
         let manager = try await connect(startup: true, resume: false)
-        CarPlayTemplateManager.callActiveOverride = true
+        player.callActiveOverride = true
         await manager.loadSettings()
         XCTAssertNil(player.currentChannel, "during the call")
-        CarPlayTemplateManager.callActiveOverride = false
+        player.callActiveOverride = false
         await manager.loadSettings()
         XCTAssertNil(player.currentChannel, "the try is used up")
     }
 
     func testNoReconnectResumeDuringACallAndNotWhenItEnds() async throws {
         let manager = try await connect(startup: false, resume: true)
-        CarPlayTemplateManager.callActiveOverride = true
+        player.callActiveOverride = true
         await manager.loadSettings()
         XCTAssertNil(player.currentChannel, "during the call")
-        CarPlayTemplateManager.callActiveOverride = false
+        player.callActiveOverride = false
         await manager.loadSettings()
         XCTAssertNil(player.currentChannel, "the try is used up")
     }
 
     func testWithNoCallTheStartupStationStarts() async throws {
         let manager = try await connect(startup: true, resume: false)
-        CarPlayTemplateManager.callActiveOverride = false
+        player.callActiveOverride = false
         await manager.loadSettings()
         XCTAssertEqual(player.currentChannel?.id, "a")
     }
 
     func testWithNoCallTheReconnectResumeStarts() async throws {
         let manager = try await connect(startup: false, resume: true)
-        CarPlayTemplateManager.callActiveOverride = false
+        player.callActiveOverride = false
         await manager.loadSettings()
         XCTAssertEqual(player.currentChannel?.id, "a")
     }

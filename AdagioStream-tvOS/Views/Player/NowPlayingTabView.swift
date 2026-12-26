@@ -73,11 +73,11 @@ struct NowPlayingTabView: View {
             .accessibilityLabel("Previous chapter")
 
             Button(action: { audioPlayer.togglePlayPause() }) {
-                Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: audioPlayer.buttonPauses ? "pause.fill" : "play.fill")
                     .font(.largeTitle)
                     .frame(width: 96, height: 96)
             }
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button(action: { audioPlayer.skipToNextChapter() }) {
                 Image(systemName: "forward.fill")
@@ -191,11 +191,11 @@ struct NowPlayingTabView: View {
             .accessibilityLabel("Previous channel")
 
             Button(action: { audioPlayer.togglePlayPause() }) {
-                Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: audioPlayer.buttonPauses ? "pause.fill" : "play.fill")
                     .font(.largeTitle)
                     .frame(width: 96, height: 96)
             }
-            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(audioPlayer.buttonPauses ? "Pause" : "Play")
 
             Button(action: { audioPlayer.playNext() }) {
                 Image(systemName: "forward.fill")

@@ -1,4 +1,3 @@
-import CallKit
 import CarPlay
 import Combine
 import Foundation
@@ -115,7 +114,6 @@ class CarPlayTemplateManager: NSObject {
 
     func configure() {
         log.log("configure() starting", category: .carplay)
-        _ = Self.callObserver  // made now, so its call list has synced by the startup check (parity-ejz)
         // j7d.3: register musicBrowser as the CPNowPlayingTemplateObserver so the
         // up-next button tap is delivered via its
         // nowPlayingTemplateUpNextButtonTapped(_:) (beads_mobilemusic-zgi: moved
@@ -508,17 +506,12 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
-    /// Held for the app's lifetime. Sees ringing and calls of any app, with no entitlement.
-    private static let callObserver = CXCallObserver()
-    /// Test seam: whether the phone is ringing or on a call.
-    static var callActiveOverride: Bool?
-
     /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
     /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
-    /// is off, so `isInterrupted` alone misses those calls. One try per connection: skipped, nothing starts when the
-    /// call ends.
+    /// is off, so `isInterrupted` alone misses those calls: the app's one call check, `isInCall`, asks CallKit. One
+    /// try per connection: skipped, nothing starts when the call ends.
     private var callState: (active: Bool, interrupted: Bool, isOn: Bool) {
-        let active = Self.callActiveOverride ?? Self.callObserver.calls.contains { !$0.hasEnded }
+        let active = audioPlayer.isInCall
         let interrupted = AudioOutput.shared.isInterrupted
         return (active, interrupted, active || interrupted)
     }
@@ -724,7 +717,7 @@ class CarPlayTemplateManager: NSObject {
                 guard let book, let self, self.mayStartCarPlayResume() else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing audiobook \"\(book.title)\"", category: .carplay)
                 // playAudiobook owns resume-position math (server currentTime /
-                // offline pending / book record) — not reimplemented here.
+                // offline pending / own download place) — not reimplemented here.
                 self.audioPlayer.playAudiobook(book, via: api)
             }
 
