@@ -646,7 +646,7 @@ final class UnreadableFilesTests: XCTestCase {
             try await setReadable(true, file)
         }
         let all = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
-        XCTAssertEqual(all.providers.map(\.name), ["A"])
+        XCTAssertEqual(all.accounts.map(\.name), ["A"])
     }
 
     // MARK: - Helpers
