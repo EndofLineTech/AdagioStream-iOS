@@ -1268,7 +1268,8 @@ public final class ProviderManager: ObservableObject {
         await customPlaylistManager.waitUntilHydrated()
         await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
-        didFinishChannelLoad = true
+        // Locked before the first unlock: the accounts' channels load after it, so this is no channel load yet.
+        if accountsProblem != .locked { didFinishChannelLoad = true }
         // Accounts that can't be read still have groups: an empty list would not be complete.
         updateRawChannelGroupInventory(
             providerChannels: [],

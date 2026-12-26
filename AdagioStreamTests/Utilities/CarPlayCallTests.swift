@@ -108,6 +108,19 @@ final class CarPlayCallTests: XCTestCase {
         XCTAssertEqual(started, [])
     }
 
+    /// Before the first unlock the accounts can't be read: the load that lists only the custom playlists is no
+    /// channel load, and the station may still come once they can (review of #103).
+    func testALockedStartDoesNotCountAsLoaded() async throws {
+        struct Locked: Error {}
+        let manager = try await connect(
+            startup: true, resume: false, channels: [], store: ProviderStore(read: { throw Locked() }, save: { _ in })
+        )
+        XCTAssertEqual(manager.providerManager.accountsProblem, .locked)
+        await manager.providerManager.loadChannelsWithoutProviders()
+        await manager.loadSettings()
+        XCTAssertTrue(manager.startupStationCounts)
+    }
+
     /// Hidden (its group is off) and missing (not in the list at all) are both none once the channels are in.
     func testAHiddenAndAMissingStartupStationBothCountAsNone() async throws {
         let manager = try await connect(startup: false, resume: false, channels: [])
@@ -145,7 +158,8 @@ final class CarPlayCallTests: XCTestCase {
 
     /// A manager as a car connects, with the accounts and channels loaded. The class has no public initializer.
     private func connect(
-        startup: Bool, resume: Bool, channels: [Channel]? = nil, connectedAt: ContinuousClock.Instant = .now
+        startup: Bool, resume: Bool, channels: [Channel]? = nil, connectedAt: ContinuousClock.Instant = .now,
+        store: ProviderStore? = nil
     ) async throws -> CarPlayTemplateManager {
         var settings = AppSettings.default
         settings.startupStreamID = startup ? station.id : nil
@@ -155,7 +169,7 @@ final class CarPlayCallTests: XCTestCase {
         let providers = ProviderManager(
             automaticallyLoad: false,
             customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
-            store: .inMemory()
+            store: store ?? .inMemory()
         )
         await providers.loadProviders()
         providers.channels = channels ?? [station]
