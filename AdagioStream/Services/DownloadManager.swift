@@ -625,6 +625,8 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// reconcile in-flight file tasks and offline playback can rebuild the
     /// timeline. A no-op when this account's copy is completed / in progress;
     /// another account's copy is never looked at or replaced (r1kr).
+    /// `place`: the signed-in `users`' server place (`/play` currentTime), saved as theirs so the
+    /// first offline play resumes there; a later own place already on the row is kept (w3qj).
     public func downloadBook(
         itemID: String,
         title: String,
@@ -633,6 +635,7 @@ public final class DownloadManager: NSObject, ObservableObject {
         duration: Double?,
         files: [AudiobookDownloadFile],
         chapters: [AudiobookChapter],
+        place: (time: Double, users: [String])? = nil,
         via api: AudiobookshelfAPI
     ) {
         guard !files.isEmpty else { return }
@@ -651,7 +654,7 @@ public final class DownloadManager: NSObject, ObservableObject {
         try? FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
 
         let now = Int(Date().timeIntervalSince1970)
-        let record = AudiobookDownloadRecord(
+        var record = AudiobookDownloadRecord(
             id: itemID,
             title: title,
             author: author,
@@ -663,8 +666,14 @@ public final class DownloadManager: NSObject, ObservableObject {
             error: nil,
             createdAt: now,
             updatedAt: now,
+            currentTime: existing?.currentTime,
             accountID: owner
         )
+        record.placeUser = existing?.placeUser
+        if let place {
+            record.currentTime = AudioPlayerService.maxIgnoringNil(existing?.place(by: place.users), place.time)
+            record.placeUser = AudiobookDownloadRecord.placeUser(for: place.users)
+        }
         let saved = (try? store.upsert(audiobookDownload: record)) != nil
         // Every file is fetched again into this copy's folder. A row given an
         // owner (du1o) or owned before r1kr has its files in Downloads/abs/<id>/,
@@ -690,7 +699,21 @@ public final class DownloadManager: NSObject, ObservableObject {
             for file in files {
                 self.enqueueBookFileTask(bookID: itemID, accountID: owner, ino: file.ino, token: token, api: api)
             }
+            // pat9: keep the cover (an episode's: its show's) beside the files, for CarPlay
+            // offline. Best effort; it goes with the copy's folder. No folder left (removed
+            // meanwhile) → the write fails and nothing is recreated.
+            if let url = await api.coverURL(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: itemID)),
+               let (data, _) = try? await URLSession.shared.data(from: url), UIImage(data: data) != nil,
+               let cover = Self.coverFileURL(recordID: itemID, accountID: owner) {
+                try? data.write(to: cover)
+            }
         }
+    }
+
+    /// Where `accountID`'s copy keeps its cover (beads_mobilemusic-pat9), inside
+    /// its `bookDirectoryURL` so deleting the copy deletes it too.
+    nonisolated static func coverFileURL(recordID: String, accountID: String) -> URL? {
+        bookDirectoryURL(bookID: recordID, accountID: accountID)?.appendingPathComponent("cover")
     }
 
     /// Enqueues one book file's background download task with a Bearer token.

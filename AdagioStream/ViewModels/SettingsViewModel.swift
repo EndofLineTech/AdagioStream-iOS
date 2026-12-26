@@ -103,17 +103,24 @@ public final class SettingsViewModel: ObservableObject {
             refusedChange = nil
         }
         var migrationNote: String?
-        if loadedSettings.bufferDuration > 15 {
-            loadedSettings.bufferDuration = 15
-            migrationNote = "clamped from >15s"
+        let range = Constants.bufferDurationRange
+        let clamped = min(max(loadedSettings.bufferDuration, range.lowerBound), range.upperBound)
+        if clamped != loadedSettings.bufferDuration {
+            migrationNote = "clamped \(Int(loadedSettings.bufferDuration))s -> \(Int(clamped))s"
+            loadedSettings.bufferDuration = clamped
         }
         // One-time bump: 2s was the original default and proved too tight for
-        // cellular driving (skipping, cutouts).  Users still at exactly 2.0
-        // are almost certainly on the old default, never having moved the
-        // slider — push them to the new default.
-        if loadedSettings.bufferDuration == Constants.legacyDefaultBufferDuration {
-            loadedSettings.bufferDuration = Constants.defaultBufferDuration
-            migrationNote = "migrated legacy default \(Int(Constants.legacyDefaultBufferDuration))s -> \(Int(Constants.defaultBufferDuration))s"
+        // cellular driving (skipping, cutouts).  Settings saved before this ran
+        // and still at exactly 2.0 are almost certainly on the old default.
+        // The flag keeps a 2s chosen afterwards (beads_mobilemusic-k2c8).
+        if !loadedSettings.hasCompletedBufferDefaultMigration {
+            loadedSettings.hasCompletedBufferDefaultMigration = true
+            if loadedSettings.bufferDuration == Constants.legacyDefaultBufferDuration {
+                loadedSettings.bufferDuration = Constants.defaultBufferDuration
+                migrationNote = "migrated legacy default \(Int(Constants.legacyDefaultBufferDuration))s -> \(Int(Constants.defaultBufferDuration))s"
+            } else {
+                migrationNote = migrationNote ?? "buffer default migration done"
+            }
         }
         if let migrated = LegacySXMGroupSelectionMigration.migrate(
             settings: loadedSettings,

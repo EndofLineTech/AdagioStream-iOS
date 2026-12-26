@@ -59,9 +59,9 @@ struct DownloadsView: View {
                     Label("Offline Mode", systemImage: "wifi.slash")
                 }
                 .accessibilityLabel("Offline Mode")
-                .accessibilityHint("When on, the Music tab shows only downloaded tracks and makes no network requests")
+                .accessibilityHint("Downloads only. Streaming a track that isn't downloaded still uses the network.")
             } footer: {
-                Text("When enabled, the Music tab shows only your downloaded tracks and won't make any network requests.")
+                Text("Downloads only. Streaming a track that isn't downloaded still uses the network.")
             }
 
             // Storage summary section
