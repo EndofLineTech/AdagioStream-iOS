@@ -223,9 +223,15 @@ extension AudioPlayerService {
 
         DebugLogger.shared.log("Route change: reason=\(reasonName), carplay=\(isCarPlayOutput), outputs=[\(outputs)], inputs=[\(inputs)], prev=[\(prevRouteDesc)], otherAudio=\(session.isOtherAudioPlaying)", category: .audioSession)
 
+        // The pause below is a main-actor hop away, and what opens meanwhile would be heard on the
+        // speaker: the output is silent until it has run (beads_mobilemusic-v6u1). Nothing is lost.
+        let unplugged = reason == .oldDeviceUnavailable
+        if unplugged { VLCAudioCallbackBridge.holdForRouteChange() }
+
         // Route changes can wake the app from suspension — check for any
         // buffering timeouts that expired while the process was suspended.
         Task { @MainActor in
+            defer { if unplugged { VLCAudioCallbackBridge.releaseRouteChangeHold() } }
             // The car or the headphones are gone: nothing goes on by itself on the speaker.
             // What plays or is being opened pauses, as on Android, when it would be on the speaker now:
             // not on a Bluetooth handoff or a call's profile swap (beads_mobilemusic-oe4u). What a call

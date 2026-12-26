@@ -52,6 +52,9 @@ static _Atomic uint64_t adg_ring_tail = 0;  // consumer reads from here
 // While true the render block gets silence and the ring keeps its contents,
 // so a pause is immediate and loses nothing.
 static _Atomic bool adg_output_held = false;
+// Unplugs whose pause hasn't run yet (beads_mobilemusic-v6u1). Held the same way,
+// apart from the radio's hold, so neither releases the other.
+static _Atomic int adg_route_holds = 0;
 
 // Whether a flush by the player is ignored.  libVLC also flushes when a
 // stream ends, which would cut off the seconds still queued here.
@@ -138,7 +141,8 @@ static void adg_ring_write(const int16_t *samples, uint64_t frames) {
 /// reads from the ring, keeping the render block allocation-free.
 static uint64_t adg_ring_read_planar(float *left, float *right,
                                      uint64_t max_frames) {
-    if (max_frames == 0 || atomic_load_explicit(&adg_output_held, memory_order_acquire)) { return 0; }
+    if (max_frames == 0 || atomic_load_explicit(&adg_output_held, memory_order_acquire)
+        || atomic_load_explicit(&adg_route_holds, memory_order_acquire) > 0) { return 0; }
     uint64_t tail = atomic_load_explicit(&adg_ring_tail, memory_order_relaxed);
     uint64_t head = atomic_load_explicit(&adg_ring_head, memory_order_acquire);
     uint64_t available = head - tail;
@@ -303,6 +307,14 @@ static void adg_audio_drain_cb(void *data) {
 
 + (void)setOutputHeld:(BOOL)held {
     atomic_store_explicit(&adg_output_held, held, memory_order_release);
+}
+
++ (void)holdForRouteChange {
+    atomic_fetch_add_explicit(&adg_route_holds, 1, memory_order_acq_rel);
+}
+
++ (void)releaseRouteChangeHold {
+    atomic_fetch_sub_explicit(&adg_route_holds, 1, memory_order_acq_rel);
 }
 
 + (void)detachPlayer {
