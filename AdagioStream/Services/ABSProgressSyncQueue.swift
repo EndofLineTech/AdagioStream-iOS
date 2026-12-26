@@ -48,6 +48,8 @@ public actor ABSProgressSyncQueue {
     private var sent: [String: Sent] = [:]
     /// The last flush: the next one waits for it, or both would send the same places.
     private var flushing: Task<Bool, Never>?
+    /// How many flushes were asked for. For tests.
+    private(set) var flushRequests = 0
     /// Places made before this (Unix millis) are refused: a sync still running at a Delete All.
     /// ponytail: wall clock, like `lastUpdate`; a clock set back past a Delete All refuses places
     /// until it catches up or the app restarts (beads_mobilemusic-g7bq, point 4).
@@ -307,6 +309,7 @@ public actor ABSProgressSyncQueue {
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
         // The Delete All marker as the flush is asked for: one waiting behind another must not start after it.
         let last = flushing, run = deletedAt
+        flushRequests += 1
         let next = Task { _ = await last?.value; return await send(via: api, run: run) }
         flushing = next
         return await next.value
@@ -321,6 +324,8 @@ public actor ABSProgressSyncQueue {
         if !isLoaded, await setAsideIfStuck() { loadIfNeeded() }
         // Sent now, a newer place would be gone when the older stored one can be read.
         guard isLoaded, deletedAt == run else { return false }
+        // Nothing to hash: after a Delete All a hash would store a new salt (PR #101 review).
+        guard !pending.isEmpty else { return true }
         // Without the salt the account's places would not be told from those of the user it had before.
         guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
@@ -377,7 +382,8 @@ public actor ABSProgressSyncQueue {
             .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
             let status = try await api.batchUpdateProgress(batch)
-            guard (200...299).contains(status) else { return false }
+            // A Delete All during the request: nothing of it is kept.
+            guard deletedAt == run, (200...299).contains(status) else { return false }
             // Only clear the items we actually sent — anything enqueued during
             // the request is preserved. Also under the account as it is now, and whoever owns them
             // by now: its address may have been edited meanwhile (Android's h0fp).

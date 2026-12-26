@@ -198,7 +198,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
         let first = Task { await queue.flush(via: ann) }
         for await _ in entered { break }
         let second = Task { await queue.flush(via: bob) }
-        try? await Task.sleep(for: .milliseconds(200))  // the second flush is queued behind the first
+        while await queue.flushRequests < 2 { await Task.yield() }  // the second flush is queued behind the first
 
         await queue.deleteAll()
         let loads = NSLockedBox(0)
@@ -207,6 +207,22 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
         _ = await first.value
         _ = await second.value
 
+        XCTAssertEqual(loads.value, 0)
+        XCTAssertEqual(sent.value, [])
+    }
+
+    /// A flush asked for after the Delete All (a hung sync finishing, a library still open) has nothing to hash
+    /// (PR #101 review, round 3).
+    func testAFlushAfterDeleteAllMakesNoNewSalt() async {
+        let account = annAccount
+        let queue = await queue { [account] }
+        await queue.deleteAll()
+        let loads = NSLockedBox(0)
+        ABSPlaceSalt.load = { loads.update { $0 += 1 }; return Data(repeating: 7, count: 32) }
+
+        let flushed = await queue.flush(via: ann)
+
+        XCTAssertTrue(flushed, "nothing to send")
         XCTAssertEqual(loads.value, 0)
         XCTAssertEqual(sent.value, [])
     }
