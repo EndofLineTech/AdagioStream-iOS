@@ -333,9 +333,82 @@ extension DebugLogger {
     private static let escapedDelimiterPattern = pattern(#"(?<!\\)\\++u00(2[3567f]|3[acdef]|40)"#)
     private static let tokenPattern = pattern(#"\S+"#)
 
+    /// Whether `text` holds a login, as Android's `UrlSanitizer.redact(text) != text`: an address without one is kept
+    /// whole here, where the log keeps only its host. For the warning before an M3U is shared (parity-ycn).
+    static func holdsLogin(_ text: String) -> Bool {
+        hideLogins(text, keepAddresses: true) != text
+    }
+
+    // Android's rules, for `holdsLogin` only: the log keeps its own, which hide more (parity-ycn).
+
+    /// Android's login names: the long ones also at the end of a longer name (`apikey`), the short ones after anything
+    /// but a letter or digit (`x_sid`), Subsonic's only as a whole query parameter.
+    private static let shareParameterPattern = pattern(
+        #"((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key|sig|signature|jsessionid|"#
+            + #"(?<![a-z0-9])(?:mac|pw|login|usr|user_name|sid|session|hash|st|jwt))=)[^&\s]+"#
+            + #"|([?&;](?:u|t|s|p|code|code_verifier)=)[^&\s]*"#)
+
+    /// Android's Xtream `/<kind>/<user>/<pass>`; with a `?` or space in the login, only before a stream id.
+    private static let shareXtreamPathPattern = pattern(
+        #"/(?:live|movie|series|timeshift)/+(?:[^/\s]+/+[^/\s?]+|[^/\r\n]++/++[^/\r\n]++(?=/++\d++(?![a-z0-9])))"#)
+
+    /// Android's `user:pass@`: right after a scheme; after one with a `/ ? #` in the password; and without one.
+    private static let shareUserInfoPatterns = [
+        pattern(#"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^/?#\s]+@"#),
+        pattern(#"(?<=://)[^/?#\s:@]+:(?:(?!\d{1,5}(?:[/?\s]|$))\S{0,256}@|\d{1,5}[/?]\S{0,256}@(?=[\w.-]+[/?#:]))"#),
+        pattern(#"(?<![^\s=,;|("'<\[])[\w.%~+@-]+:[^\s/?#]{0,256}@(?=[\w\[])"#),
+    ]
+
+    /// From a `/` to the query, looked at by `barePathHoldsLogin`.
+    private static let sharePathPattern = pattern(#"/[^\s?]*"#)
+    private static let streamIDPattern = pattern(#"^\d++(?![a-z0-9])"#)
+    private static let closedStreamIDPattern = pattern(#"^\d++[a-z0-9_.-]*+[^a-z0-9_.-]"#)
+
+    /// Android's `hideBarePath`: two folders before a stream id that ends the address, the host never one of them.
+    private static func hideBarePaths(_ text: String) -> String {
+        replace(sharePathPattern, in: text) { match in
+            let start = match.result.range.location
+            let afterScheme = match[0].hasPrefix("//") && start > 0 && match.text.character(at: start - 1) == UInt16(UInt8(ascii: ":"))
+            return barePathHoldsLogin(match[0], afterScheme: afterScheme) ? "***" : match[0]
+        }
+    }
+
+    private static func barePathHoldsLogin(_ path: String, afterScheme: Bool) -> Bool {
+        let segments = path.components(separatedBy: "/")
+        var dirs = 0
+        var hostNext = afterScheme
+        for (i, segment) in segments.enumerated() {
+            if segment.isEmpty {
+                if i > 0, segments[i - 1].hasSuffix(":") { hostNext = true }
+                continue
+            }
+            if hostNext {
+                hostNext = false
+                dirs = 0
+                continue
+            }
+            if dirs >= 2, endsAddress(segments, i) { return true }
+            dirs += 1
+        }
+        return false
+    }
+
+    private static func endsAddress(_ segments: [String], _ i: Int) -> Bool {
+        func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+            pattern.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+        }
+        guard matches(streamIDPattern, segments[i]) else { return false }
+        if matches(closedStreamIDPattern, segments[i]) { return true }
+        guard let next = segments[(i + 1)...].first(where: { !$0.isEmpty }) else { return true }
+        let letterOrDigit = CharacterSet.letters.union(.decimalDigits)
+        let first = next.unicodeScalars.first!
+        return !(letterOrDigit.contains(first) || "-_.~%".unicodeScalars.contains(first))
+            || !next.unicodeScalars.contains(where: letterOrDigit.contains)
+    }
+
     /// A percent-encoded address matches none of the patterns, so each token with a `%` is decoded and looked at
-    /// again, and replaced only if that hid something.
-    private static func hideLogins(_ text: String, depth: Int = 0) -> String {
+    /// again, and replaced only if that hid something. `keepAddresses`: an address with no login is left as it is.
+    private static func hideLogins(_ text: String, depth: Int = 0, keepAddresses: Bool = false) -> String {
         var result = text
         if result.utf8.contains(UInt8(ascii: "\\")) {
             result = replace(escapedDelimiterPattern, in: result) { match in
@@ -345,17 +418,28 @@ extension DebugLogger {
         }
         // First the fields, whose values can hold spaces: the patterns after it take the rest of a word.
         result = replace(jsonFieldPattern, in: result) { "\($0[1])\($0[2])***" }
-        result = replace(xtreamPathPattern, in: result) { "\($0[1])***" }
-        result = replace(addressPattern, in: result) { loggedAddress($0[0]) }
-        result = replace(userInfoPattern, in: result) { _ in "***@" }
-        result = replace(barePathPattern, in: result) { _ in "***" }
-        result = hideParameters(result)
+        result = keepAddresses
+            ? replace(shareXtreamPathPattern, in: result) { _ in "/***" }
+            : replace(xtreamPathPattern, in: result) { "\($0[1])***" }
+        if keepAddresses {
+            for userInfo in shareUserInfoPatterns { result = replace(userInfo, in: result) { _ in "***@" } }
+        } else {
+            result = replace(addressPattern, in: result) { loggedAddress($0[0]) }
+            result = replace(userInfoPattern, in: result) { _ in "***@" }
+        }
+        if keepAddresses {
+            result = hideBarePaths(result)
+            result = replace(shareParameterPattern, in: result) { "\($0[1])\($0[2])***" }
+        } else {
+            result = replace(barePathPattern, in: result) { _ in "***" }
+            result = hideParameters(result)
+        }
         result = replace(headerPattern, in: result) { "\($0[1])***" }
         guard depth < maxDecodeDepth, result.utf8.contains(UInt8(ascii: "%")) else { return result }
         return replace(tokenPattern, in: result) { token in
             guard token[0].utf8.contains(UInt8(ascii: "%")) else { return token[0] }
             let decoded = percentDecode(token[0])
-            let hidden = hideLogins(decoded, depth: depth + 1)
+            let hidden = hideLogins(decoded, depth: depth + 1, keepAddresses: keepAddresses)
             return hidden == decoded ? token[0] : hidden
         }
     }
