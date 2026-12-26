@@ -55,6 +55,7 @@ public final class SettingsViewModel: ObservableObject {
             try await PersistenceService.shared.save(settings, to: filename)
         }
         audioPlayer.settingsViewModel = self
+        providerManager.moveSettingsChannelIDs = { [weak self] in await self?.moveChannelIDs($0) ?? 0 }
         providerManager.$availableRawChannelGroupNames
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -367,6 +368,10 @@ public final class SettingsViewModel: ObservableObject {
         return true
     }
 
+    func waitUntilPersisted() async {
+        await settingsPersistenceTail?.value
+    }
+
     func resetAfterDeletingAllData() {
         settings = .default
         savedSettings = .default
@@ -468,6 +473,40 @@ public final class SettingsViewModel: ObservableObject {
     public func updateCarPlayReconnectSpecificChannel(_ channel: CarPlayResumeChannel?) async {
         guard await canSave(picked: channel?.channelID) else { return }
         await change { $0.carPlayReconnectSpecificChannel = channel }
+    }
+
+    /// The startup stream and the CarPlay station move with their channel's ID (beads_mobilemusic-gyx9).
+    /// Silent: settings not read, or a failed save, keep the old IDs for a later load. The number moved.
+    func moveChannelIDs(_ moved: [String: String]) async -> Int {
+        await loading?.value
+        guard hasLoadedSettings, !isLocked else { return 0 }
+        func move(_ settings: inout AppSettings) -> Int {
+            var count = 0
+            if let new = settings.startupStreamID.flatMap({ moved[$0] }) {
+                settings.startupStreamID = new
+                count += 1
+            }
+            if let new = settings.carPlayReconnectSpecificChannel.flatMap({ moved[$0.channelID] }) {
+                settings.carPlayReconnectSpecificChannel?.channelID = new
+                count += 1
+            }
+            return count
+        }
+        var probe = settings
+        guard move(&probe) > 0 else { return 0 }
+        return await performOrderedSettingsPersistence {
+            var candidate = self.settings
+            let count = move(&candidate)
+            guard count > 0 else { return 0 }
+            do {
+                try await self.settingsSaver(candidate, self.settingsFilename)
+            } catch {
+                return 0
+            }
+            _ = move(&self.settings)
+            _ = move(&self.savedSettings)
+            return count
+        }
     }
 
     /// See `ProviderManager.rememberPicked`. False with `refusedChange` set.
