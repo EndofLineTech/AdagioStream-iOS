@@ -1,4 +1,5 @@
 import CryptoKit
+import os
 import Foundation
 import UIKit
 
@@ -7,8 +8,9 @@ import UIKit
 /// rather than per-request salt/hash query params.
 ///
 /// All GET requests route through `auth.authorizedData(for:)` so the access
-/// token is injected and rotated transparently. Streaming and cover-art URLs
-/// (where headers can't be set) take the token as a `?token=` query param.
+/// token is injected and rotated transparently. Streaming URLs (where headers
+/// can't be set) take the token as a `?token=` query param; cover URLs don't
+/// (2vs3, see `ABSCoverAccounts`).
 ///
 /// `contentUrl` and cover paths from the server are SERVER-RELATIVE — every URL
 /// builder here resolves against the provider base URL so reverse-proxy
@@ -139,15 +141,16 @@ public struct AudiobookshelfAPI {
 
     // MARK: - Media URLs (token-in-query — no headers possible)
 
-    /// Cover art URL: `GET /api/items/{id}/cover?width=&format=&token=`.
-    /// Returns `nil` until first login (no access token yet).
+    /// Cover art URL: `GET /api/items/{id}/cover?width=&format=#abs-account=<id>`, with no token
+    /// (2vs3): `ImageCacheService` fetches it with this account's Bearer header. Returns `nil`
+    /// until first login (no access token yet).
     public func coverURL(itemID: String, width: Int = 400, format: String = "webp") async -> URL? {
-        guard let token = await auth.currentAccessToken() else { return nil }
-        return buildURL("/api/items/\(itemID)/cover", query: [
-            "width": String(width),
-            "format": format,
-            "token": token,
-        ])
+        guard await auth.currentAccessToken() != nil,
+              let url = buildURL("/api/items/\(itemID)/cover", query: ["width": String(width), "format": format]),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        ABSCoverAccounts.register(auth)
+        components.fragment = ABSCoverAccounts.marker + auth.providerID
+        return components.url
     }
 
     /// Resolves a SERVER-RELATIVE content path (e.g. from `contentUrl`) against
@@ -379,6 +382,27 @@ public struct AudiobookshelfAPI {
     /// all use one implementation.
     func buildURL(_ path: String, query: [String: String]) -> URL? {
         AudiobookshelfURL.resolve(host: host, path: path, query: query)
+    }
+}
+
+/// Which account a cover URL belongs to (2vs3). A cover URL names its account in the fragment,
+/// which is never sent; `ImageCacheService` asks here for that account's auth and fetches the
+/// cover with the token in the header, so no token is in a URL, Cache.db, a cache key or a log.
+enum ABSCoverAccounts {
+    static let marker = "abs-account="
+    // ponytail: one entry per account, replaced on each coverURL; a removed account's stays until relaunch (its tokens are gone).
+    private static let auths = OSAllocatedUnfairLock<[String: AudiobookshelfAuth]>(initialState: [:])
+
+    static func register(_ auth: AudiobookshelfAuth) {
+        auths.withLock { $0[auth.providerID] = auth }
+    }
+
+    /// The account's auth, only when the URL is on that account's own server: a token never goes elsewhere.
+    static func auth(for url: URL) -> AudiobookshelfAuth? {
+        guard let fragment = url.fragment, fragment.hasPrefix(marker),
+              let auth = auths.withLock({ $0[String(fragment.dropFirst(marker.count))] }),
+              url.scheme == auth.host.scheme, url.host == auth.host.host, url.port == auth.host.port else { return nil }
+        return auth
     }
 }
 

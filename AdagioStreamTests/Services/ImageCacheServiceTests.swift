@@ -196,3 +196,83 @@ final class ImageCacheServiceTests: XCTestCase {
         XCTAssertTrue(contents.isEmpty, "clearAll must leave the cache directory empty")
     }
 }
+
+// 2vs3 — no Audiobookshelf sign-in token reaches disk through an image fetch.
+final class ImageCacheTokenTests: XCTestCase {
+
+    override func setUp() { super.setUp(); MockURLProtocolHandler.reset() }
+    override func tearDown() { MockURLProtocolHandler.reset(); super.tearDown() }
+
+    private func makeAPI(host: String = "https://h", providerID: String = "PID", token: String = "TOK") -> AudiobookshelfAPI {
+        let auth = AudiobookshelfAuth(
+            host: URL(string: host)!, username: "u", password: "p", providerID: providerID,
+            session: MockURLProtocolHandler.makeSession(),
+            loadTokens: { _ in .init(accessToken: token, refreshToken: "R") },
+            saveTokens: { _, _ in }, clearTokens: { _ in }
+        )
+        return AudiobookshelfAPI(host: URL(string: host)!, auth: auth)
+    }
+
+    func testCoverFetchSendsTokenInHeaderOnly() async throws {
+        let url = await makeAPI().coverURL(itemID: "abc")!
+        MockURLProtocolHandler.responseQueue = [.init(data: Data([1, 2, 3]))]
+        let data = try await ImageCacheService.fetchData(url)
+        XCTAssertEqual(data, Data([1, 2, 3]))
+        let sent = try XCTUnwrap(MockURLProtocolHandler.capturedRequests.first)
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Authorization"), "Bearer TOK")
+        XCTAssertFalse(sent.url!.absoluteString.contains("TOK"))
+        XCTAssertNil(sent.url!.fragment, "the account marker stays on the device")
+        XCTAssertEqual(sent.url!.path, "/api/items/abc/cover")
+    }
+
+    func testCoverFetchFailsOnServerError() async {
+        let url = await makeAPI().coverURL(itemID: "abc")!
+        MockURLProtocolHandler.responseQueue = [.init(data: Data(), statusCode: 404)]
+        do { _ = try await ImageCacheService.fetchData(url); XCTFail("a 404 is no image") } catch {}
+    }
+
+    func testAccountMarkerOnAnotherHostGetsNoToken() async {
+        _ = await makeAPI().coverURL(itemID: "abc")  // registers PID for https://h
+        let foreign = URL(string: "https://evil.example/api/items/abc/cover#abs-account=PID")!
+        XCTAssertNil(ABSCoverAccounts.auth(for: foreign), "a token goes only to its own server")
+    }
+
+    func testNoSessionThatFetchesImagesKeepsAURLCache() {
+        XCTAssertNil(ImageCacheService.session.configuration.urlCache)
+        XCTAssertNil(AudiobookshelfAuth.makeDefaultSession().configuration.urlCache)
+    }
+
+    func testCoverCacheKeyIsStableAcrossTokensAndScopedByAccount() async {
+        let a = await makeAPI(token: "OLD").coverURL(itemID: "abc")!
+        let b = await makeAPI(token: "NEW").coverURL(itemID: "abc")!
+        let other = await makeAPI(providerID: "PID2", token: "NEW").coverURL(itemID: "abc")!
+        XCTAssertEqual(ImageCacheService.cacheKey(for: a), ImageCacheService.cacheKey(for: b))
+        XCTAssertNotEqual(ImageCacheService.cacheKey(for: a), ImageCacheService.cacheKey(for: other))
+    }
+
+    func testCacheKeyIgnoresQueryOrder() {
+        let a = URL(string: "https://h/c?width=400&format=webp")!
+        let b = URL(string: "https://h/c?format=webp&width=400")!
+        XCTAssertEqual(ImageCacheService.cacheKey(for: a), ImageCacheService.cacheKey(for: b))
+    }
+
+    func testLegacyCachesArePurgedOnce() throws {
+        let defaults = UserDefaults(suiteName: "2vs3-\(UUID())")!
+        let cache = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = dir.appendingPathComponent("old.dat")
+        try Data([1]).write(to: old)
+        let request = URLRequest(url: URL(string: "https://h/api/items/abc/cover?token=TOK")!)
+        let response = CachedURLResponse(response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data: Data([1]))
+        cache.storeCachedResponse(response, for: request)
+
+        ImageCacheService.purgeTokenCachesOnce(defaults: defaults, urlCache: cache, cacheDir: dir)
+        XCTAssertNil(cache.cachedResponse(for: request))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+
+        cache.storeCachedResponse(response, for: request)
+        ImageCacheService.purgeTokenCachesOnce(defaults: defaults, urlCache: cache, cacheDir: dir)
+        XCTAssertNotNil(cache.cachedResponse(for: request), "the purge runs once")
+    }
+}
