@@ -11,7 +11,8 @@ struct GroupManagementView: View {
     }
 
     private var allGroups: [GroupInfo] {
-        providerManager.allGroupCounts.map { GroupInfo(name: $0.key, count: $0.value) }
+        // A merged group counts the provider channels its switch hides; custom-only groups have no switch.
+        providerManager.allGroupCounts.map { GroupInfo(name: $0.key, count: providerManager.providerGroupCounts[$0.key] ?? $0.value) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -70,14 +71,7 @@ struct GroupManagementView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Remove \(group.name) from favorites")
-                            Toggle("", isOn: Binding(
-                                get: { providerManager.isGroupEnabled(group.name) },
-                                set: { _ in Task { await providerManager.toggleGroupEnabled(group.name) } }
-                            ))
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            .fixedSize()
-                            .accessibilityLabel("Enable \(group.name)")
+                            enableToggle(group)
                         }
                     }
                     .onMove(perform: moveFavorites)
@@ -102,14 +96,7 @@ struct GroupManagementView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add \(group.name) to favorites")
-                        Toggle("", isOn: Binding(
-                            get: { providerManager.isGroupEnabled(group.name) },
-                            set: { _ in Task { await providerManager.toggleGroupEnabled(group.name) } }
-                        ))
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .fixedSize()
-                        .accessibilityLabel("Enable \(group.name)")
+                        enableToggle(group)
                     }
                 }
             } header: {
@@ -131,6 +118,30 @@ struct GroupManagementView: View {
     private var moveFavorites: ((IndexSet, Int) -> Void)? {
         guard searchText.isEmpty else { return nil }
         return { providerManager.moveGroupFavorite(from: $0, to: $1) }
+    }
+
+    /// On and disabled for a group of only custom channels: hiding never hides the user's own
+    /// (parity-t68.49, as on Android).
+    @ViewBuilder
+    private func enableToggle(_ group: GroupInfo) -> some View {
+        if providerManager.canHideGroup(group.name) {
+            Toggle("", isOn: Binding(
+                get: { providerManager.isGroupEnabled(group.name) },
+                set: { _ in Task { await providerManager.toggleGroupEnabled(group.name) } }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("Enable \(group.name)")
+        } else {
+            Toggle("", isOn: .constant(true))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(true)
+                .accessibilityLabel("Enable \(group.name)")
+                .accessibilityHint("Your channels, always shown")
+        }
     }
 
     private func groupLabel(_ group: GroupInfo) -> some View {

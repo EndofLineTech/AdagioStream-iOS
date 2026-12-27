@@ -158,8 +158,21 @@ public final class NavidromeLibraryViewModel: ObservableObject {
 
     // MARK: - Playlist editing error (msl.3)
 
-    /// Error message for the most recent playlist edit operation, if any.
+    /// Message of the oldest failed playlist edit not yet dismissed; nil when none.
+    /// Later ones wait in `pendingEditErrors` (Android #123, beads_mobilemusic-ro03).
     @Published public internal(set) var playlistEditError: String? = nil
+
+    /// Edit messages waiting behind the one shown, so a second failure is not lost.
+    var pendingEditErrors: [String] = []
+
+    /// True while a delete is in flight; the detail screen shows a busy bar and blocks a second delete.
+    @Published public internal(set) var isDeletingPlaylist = false
+
+    /// Id of the playlist the server deleted; its detail screen leaves when it sees it.
+    @Published public internal(set) var deletedPlaylistID: String?
+
+    /// The list load in flight; a second `loadPlaylists` waits for it instead of starting another.
+    var playlistsLoad: Task<Void, Never>?
 
     /// True while a remove-by-index is waiting for the server. Another remove
     /// is ignored meanwhile: its index may no longer match the server's list.

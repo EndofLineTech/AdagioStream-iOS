@@ -572,7 +572,7 @@ struct WelcomeSetupView: View {
                             HStack {
                                 Text(group)
                                 Spacer()
-                                if let count = providerManager.allGroupCounts[group] {
+                                if let count = providerManager.providerGroupCounts[group] {
                                     Text("\(count)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -726,7 +726,7 @@ struct WelcomeSetupView: View {
                 // Subsonic returns 0 channels (library loading is E2).
                 // If there are no groups, skip the group-selection step and
                 // complete setup directly — don't strand the user on an empty list.
-                let groups = providerManager.allGroupCounts.keys.sorted {
+                let groups = providerManager.providerGroupCounts.keys.sorted { // custom-only groups can't be hidden
                     $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
                 }
                 isSaving = false

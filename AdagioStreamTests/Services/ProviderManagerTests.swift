@@ -536,11 +536,13 @@ final class SXMRawChannelGroupInventoryTests: XCTestCase {
             matchedChannels = channels
             matchedSelection = selectedGroupNames
         }
+        // Provider channels: hiding never hides custom playlist channels (parity-t68.49).
+        manager.providers = [provider(name: "First")]
+        manager.providerChannelLoader = { _ in
+            [self.channel(id: "visible", group: "Visible Group"), self.channel(id: "hidden", group: "Hidden Satellites")]
+        }
         await manager.loadPersistedSettings()
-        manager.rebuildWithCustomPlaylists(from: [
-            playlist(group: "Visible Group"),
-            playlist(group: "Hidden Satellites")
-        ])
+        await manager.loadChannels()
         await manager.setAllGroupsEnabled(false)
 
         manager.refreshSXMChannelMatches()
