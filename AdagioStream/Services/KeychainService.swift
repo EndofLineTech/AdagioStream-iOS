@@ -66,13 +66,15 @@ public enum KeychainService {
 
     /// Deletes every item of the app (accounts and sign-in tokens), synced copies included.
     /// `delete` is a test seam.
-    static func deleteAll(delete: (CFDictionary) -> OSStatus = SecItemDelete) {
+    @discardableResult
+    static func deleteAll(delete: (CFDictionary) -> OSStatus = SecItemDelete) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
-        _ = delete(query as CFDictionary)
+        let status = delete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     // MARK: - Service-parameterized variants (tests + migrator)
