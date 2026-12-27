@@ -48,6 +48,8 @@ public actor ABSProgressSyncQueue {
     private var sent: [String: Sent] = [:]
     /// The last flush: the next one waits for it, or both would send the same places.
     private var flushing: Task<Bool, Never>?
+    /// How many flushes were asked for. For tests.
+    private(set) var flushRequests = 0
     /// Places made before this (Unix millis) are refused: a sync still running at a Delete All.
     /// ponytail: wall clock, like `lastUpdate`; a clock set back past a Delete All refuses places
     /// until it catches up or the app restarts (beads_mobilemusic-g7bq, point 4).
@@ -128,8 +130,9 @@ public actor ABSProgressSyncQueue {
 
     // MARK: - Queue ops
 
-    /// Delete All My Data.
-    func deleteAll() {
+    /// Delete All My Data. False when the file is still there (parity-nhb).
+    @discardableResult
+    func deleteAll() -> Bool {
         pending = []
         sent = [:]
         itemsThere = []
@@ -138,17 +141,20 @@ public actor ABSProgressSyncQueue {
         deletedAt = Int64(Date().timeIntervalSince1970 * 1000)
         isLoaded = true
         persist()
+        return !FileManager.default.fileExists(atPath: fileURL.path)
     }
 
     /// Adds (or supersedes) a book's progress, played with `api`'s account, and persists it.
     /// Refused when it is older than what the server took, or made before a Delete All.
     public func enqueue(_ update: ABSProgressUpdate, via api: AudiobookshelfAPI) async {
         let owner = current(await api.placeOwner())
+        // Before the hash: one made before a Delete All would store a new salt (beads_mobilemusic-pzaz).
+        guard update.lastUpdate >= deletedAt else { return }
         var owned = update
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
         loadIfNeeded()
-        guard update.lastUpdate >= deletedAt, !isOutdated(owned, []) else { return }
+        guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
         persist()
     }
@@ -303,19 +309,25 @@ public actor ABSProgressSyncQueue {
     /// Only `api`'s account's places are sent, see `isFor`, one flush at a time.
     @discardableResult
     public func flush(via api: AudiobookshelfAPI) async -> Bool {
-        let last = flushing
-        let next = Task { _ = await last?.value; return await send(via: api) }
+        // The Delete All marker as the flush is asked for: one waiting behind another must not start after it.
+        let last = flushing, run = deletedAt
+        flushRequests += 1
+        let next = Task { _ = await last?.value; return await send(via: api, run: run) }
         flushing = next
         return await next.value
     }
 
-    private func send(via api: AudiobookshelfAPI) async -> Bool {
+    /// `run`: the Delete All marker when the flush was asked for. A Delete All since ends it: hashing a
+    /// place would store a new salt (beads_mobilemusic-pzaz).
+    private func send(via api: AudiobookshelfAPI, run: Int64) async -> Bool {
         let owner = await api.placeOwner()
         let accounts = await accounts()
         loadIfNeeded()
         if !isLoaded, await setAsideIfStuck() { loadIfNeeded() }
         // Sent now, a newer place would be gone when the older stored one can be read.
-        guard isLoaded else { return false }
+        guard isLoaded, deletedAt == run else { return false }
+        // Nothing to hash: after a Delete All a hash would store a new salt (PR #101 review).
+        guard !pending.isEmpty else { return true }
         // Without the salt the account's places would not be told from those of the user it had before.
         guard owner.users.isEmpty || owner.server.isEmpty || ABSPlaceSalt.value() != nil else { return false }
         settle(accounts)
@@ -357,6 +369,7 @@ public actor ABSProgressSyncQueue {
             for item in missing { itemsMissing[asked(item)] = nil }
             missing = []
         }
+        guard deletedAt == run else { return false }
         // An old place for an item its server no longer has can never be sent, unless another account may take it.
         let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
             && !Self.isTaken($0, by: accounts, but: owner.account) }
@@ -371,7 +384,8 @@ public actor ABSProgressSyncQueue {
             .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
             let status = try await api.batchUpdateProgress(batch)
-            guard (200...299).contains(status) else { return false }
+            // A Delete All during the request: nothing of it is kept.
+            guard deletedAt == run, (200...299).contains(status) else { return false }
             // Only clear the items we actually sent — anything enqueued during
             // the request is preserved. Also under the account as it is now, and whoever owns them
             // by now: its address may have been edited meanwhile (Android's h0fp).

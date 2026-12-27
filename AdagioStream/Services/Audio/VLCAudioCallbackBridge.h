@@ -106,6 +106,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// playback continues at the exact next sample when released.
 + (void)setOutputHeld:(BOOL)held;
 
+/// Holds the output like `setOutputHeld:` from any thread, apart from it, until
+/// released once per hold: an unplug, until its pause has run on the main actor.
++ (void)holdForRouteChange;
++ (void)releaseRouteChangeHold;
+
 /// Ignores the attached player from now on and empties the ring.
 + (void)detachPlayer;
 

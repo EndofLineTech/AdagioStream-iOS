@@ -83,7 +83,7 @@ class CarPlayTemplateManager: NSObject {
     private var hasAttemptedCarPlayReconnectResume = false
     /// When the car connected: the resume starts within `carPlayResumeLimit` of it or not at all.
     /// ContinuousClock keeps counting while the phone sleeps (beads_mobilemusic-6f2p).
-    private let carPlayConnectedAt = ContinuousClock.now
+    private let carPlayConnectedAt: ContinuousClock.Instant
     private var isInCarPlayResumeTime: Bool {
         Self.isInCarPlayResumeTime(waited: carPlayConnectedAt.duration(to: .now))
     }
@@ -100,7 +100,12 @@ class CarPlayTemplateManager: NSObject {
     private var emptyProviderListChecks = 0
     private let maxEmptyProviderListChecks = 1
 
-    init(interfaceController: CPInterfaceController, audioPlayer: AudioPlayerService, providerManager: ProviderManager) {
+    /// `connectedAt`: for tests, a car that connected earlier.
+    init(
+        interfaceController: CPInterfaceController, audioPlayer: AudioPlayerService, providerManager: ProviderManager,
+        connectedAt: ContinuousClock.Instant = .now
+    ) {
+        carPlayConnectedAt = connectedAt
         self.interfaceController = interfaceController
         self.audioPlayer = audioPlayer
         self.providerManager = providerManager
@@ -354,6 +359,7 @@ class CarPlayTemplateManager: NSObject {
     }
 
     func presentPlaybackErrorAlert(_ message: String, short: String = "Playback Error") {
+        if let carAlertHook { return carAlertHook(message) }
         // The OK button owns its own alert: it dismisses whenever that alert is
         // the presented modal, whatever the manager's state says (like the
         // "Set Up Music" hint), so an orphaned alert can never have a dead OK.
@@ -503,9 +509,14 @@ class CarPlayTemplateManager: NSObject {
     }
 
     private func attemptStartupStream() {
-        guard !hasAttemptedStartupStream,
-              let streamID = startupStreamID,
-              !providerManager.visibleChannels.isEmpty else { return }
+        guard !hasAttemptedStartupStream, let streamID = startupStreamID else { return }
+        // Soon or not at all, as the resume (beads_mobilemusic-zwct, Android #147): channels that come late start nothing.
+        guard isInCarPlayResumeTime else {
+            hasAttemptedStartupStream = true
+            log.log("Startup channel: gave up — channels not loaded in time", category: .carplay)
+            return
+        }
+        guard !providerManager.visibleChannels.isEmpty else { return }
         hasAttemptedStartupStream = true
         let call = callState
         guard !call.isOn else {
@@ -528,9 +539,21 @@ class CarPlayTemplateManager: NSObject {
         }
     }
 
+    /// A hidden or missing startup station is none, as on Android: once a channel load has ended, failed included
+    /// (no network in the car), only a listed one makes the resume wait for the channels (beads_mobilemusic-zwct).
+    var startupStationCounts: Bool {
+        guard let id = startupStreamID else { return false }
+        let loaded = !providerManager.visibleChannels.isEmpty || providerManager.didFinishChannelLoad
+        return !loaded || providerManager.channel(savedAs: id) != nil
+    }
+
     /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
     /// and the CarPlay screens.
     var carStartHook: ((Channel) -> Void)?
+    /// Test seam: the book the reconnect resume would start, before its fetch.
+    var carBookStartHook: ((String) -> Void)?
+    /// Test seam: the message a playback error alert would show, instead of CarPlay (a bare controller throws).
+    var carAlertHook: ((String) -> Void)?
 
     /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
     /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
@@ -583,7 +606,7 @@ class CarPlayTemplateManager: NSObject {
             needsChannels: Self.carPlayResumeNeedsChannels(
                 preference: carPlayReconnectResume,
                 lastPlayed: LastPlayedItem.load(),
-                hasStartupStation: startupStreamID != nil
+                hasStartupStation: startupStationCounts
             ),
             accountsLoaded: providerManager.didHydrateProviders && providerManager.accountsProblem == nil,
             channelsLoaded: !providerManager.visibleChannels.isEmpty,
@@ -712,6 +735,7 @@ class CarPlayTemplateManager: NSObject {
             updateRootSections()
 
         case .audiobook(let id):
+            if let carBookStartHook { return carBookStartHook(id) }
             guard let api = providerManager.audiobookshelfAPI else { return }
             let offlineMode = audioPlayer.settingsViewModel?.settings.offlineMode ?? false
             Task { @MainActor [weak self] in

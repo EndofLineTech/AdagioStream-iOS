@@ -467,6 +467,37 @@ final class DownloadManagerStateMachineTests: XCTestCase {
         XCTAssertTrue(manager.downloads.isEmpty)
     }
 
+    // MARK: A download deleted while it finishes (beads_mobilemusic-pzaz, Android awjr)
+
+    /// Its row is gone (Delete All, a delete): the file that lands after the delete goes too.
+    func testAFinishedDownloadWithoutItsRowLeavesNoFile() throws {
+        let trackID = "pzaz-no-row-\(UUID().uuidString)"
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("audio".utf8).write(to: location)
+        let task = URLSession.shared.downloadTask(with: URL(string: "https://example.invalid/t")!)
+        task.taskDescription = DownloadManager.musicTaskDescription(trackID: trackID)
+
+        manager.urlSession(URLSession.shared, downloadTask: task, didFinishDownloadingTo: location)
+
+        let file = try XCTUnwrap(DownloadManager.trackFileURL(trackID: trackID, suffix: nil))
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Resume data of a cancelled download whose row is gone is not kept: it is a partial file.
+    func testResumeDataOfADeletedDownloadIsNotKept() {
+        let trackID = "pzaz-no-row-\(UUID().uuidString)"
+        let task = URLSession.shared.downloadTask(with: URL(string: "https://example.invalid/t")!)
+        task.taskDescription = DownloadManager.musicTaskDescription(trackID: trackID)
+        let cancelled = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled,
+                                userInfo: [NSURLSessionDownloadTaskResumeData: Data("resume".utf8)])
+
+        manager.urlSession(URLSession.shared, task: task, didCompleteWithError: cancelled)
+
+        addTeardownBlock { DownloadManager.clearResumeData(forTrackID: trackID) }
+        XCTAssertNil(DownloadManager.loadResumeData(forTrackID: trackID))
+    }
+
     // MARK: maxConcurrentDownloads
 
     func testMaxConcurrentDownloadsIsPositive() {
