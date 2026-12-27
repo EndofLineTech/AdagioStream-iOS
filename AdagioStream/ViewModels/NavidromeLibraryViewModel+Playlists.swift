@@ -12,19 +12,33 @@ extension NavidromeLibraryViewModel {
     // MARK: - Load: playlists (msl.2)
 
     /// Fetches all playlists visible to the authenticated user via getPlaylists.
+    /// A call while one is in flight waits for that one.
     public func loadPlaylists() async {
-        guard playlistsState != .loading else { return }
-        playlists = []
-        playlistsState = .loading
+        if let running = playlistsLoad { return await running.value }
+        let load = Task { await loadPlaylistsNow() }
+        playlistsLoad = load
+        await load.value
+        playlistsLoad = nil
+    }
+
+    /// A list already shown stays shown while it loads, and stays if the refresh
+    /// fails: the error then comes as the "Error" alert instead of replacing the
+    /// list, and nothing is written (Android #123, beads_mobilemusic-ro03).
+    func loadPlaylistsNow() async {
+        let shown = playlistsState == .loaded || playlistsState == .empty
+        if !shown { playlistsState = .loading }
         do {
             let loaded = try await api.getPlaylists()
-            playlists = loaded.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
+            playlists = Self.sortedByName(loaded)
             playlistsState = loaded.isEmpty ? .empty : .loaded
         } catch {
-            playlistsState = .error(NavidromeAPI.userMessage(for: error))
+            let message = NavidromeAPI.userMessage(for: error)
+            if shown { showEditError(message) } else { playlistsState = .error(message) }
         }
+    }
+
+    nonisolated static func sortedByName(_ playlists: [Playlist]) -> [Playlist] {
+        playlists.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     // MARK: - Load: tracks for a playlist (msl.2)
@@ -76,9 +90,18 @@ extension NavidromeLibraryViewModel {
 
     // MARK: - Playlist editing actions (msl.3)
 
-    /// Clears any surfaced playlist edit error.
+    /// Dismisses the shown message; the next one waiting, if any, shows instead.
     public func clearPlaylistEditError() {
-        playlistEditError = nil
+        playlistEditError = pendingEditErrors.isEmpty ? nil : pendingEditErrors.removeFirst()
+    }
+
+    /// Shows `message`, or queues it behind the one shown; the same words twice show once.
+    func showEditError(_ message: String) {
+        if playlistEditError == nil {
+            playlistEditError = message
+        } else if message != playlistEditError, !pendingEditErrors.contains(message) {
+            pendingEditErrors.append(message)
+        }
     }
 
     /// Creates a new playlist with the given name and optional initial song IDs,
@@ -91,40 +114,64 @@ extension NavidromeLibraryViewModel {
         do {
             let created = try await api.createPlaylist(name: name, songIds: songIds)
             // Refresh the list regardless of whether the server echoed the playlist.
-            await loadPlaylists()
+            // Not a load already in flight: it may have started before the create.
+            await loadPlaylistsNow()
             return created
         } catch {
-            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to create playlist.")
+            showEditError(NavidromeAPI.editMessage(for: error, fallback: "Failed to create playlist."))
             return nil
         }
     }
 
-    /// Deletes a playlist by ID, then refreshes the playlist list.
+    /// Deletes a playlist. Its row goes at once; on failure only it is put back
+    /// and the error shown. On success `deletedPlaylistID` tells its detail
+    /// screen to leave (Android #123, beads_mobilemusic-ro03).
     public func deletePlaylist(id: String) async {
+        isDeletingPlaylist = true
+        defer { isDeletingPlaylist = false }
+        let removed = playlists.first { $0.id == id }
+        playlists.removeAll { $0.id == id }
+        if playlists.isEmpty, playlistsState == .loaded { playlistsState = .empty }
         do {
             try await api.deletePlaylist(id: id)
-            // If we were viewing this playlist, reset the detail.
-            if selectedPlaylist?.id == id {
+            if selectedPlaylist?.id == id || openPlaylistID == id {
                 resetPlaylistDetail()
             }
-            await loadPlaylists()
+            deletedPlaylistID = id
         } catch {
-            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to delete playlist.")
+            if let removed, !playlists.contains(where: { $0.id == id }) {
+                playlists = Self.sortedByName(playlists + [removed])
+                if playlistsState == .empty { playlistsState = .loaded }
+            }
+            showEditError(NavidromeAPI.editMessage(for: error, fallback: "Failed to delete playlist."))
         }
     }
 
-    /// Renames an existing playlist, then refreshes the playlist list and
-    /// the detail view if the renamed playlist is currently selected.
+    /// Sets the name of playlist `id` wherever it is shown, if it is now `from` (any name when nil).
+    private func showName(id: String, to name: String, from: String? = nil) {
+        func renamed(_ p: Playlist) -> Playlist {
+            guard p.id == id, from == nil || p.name == from else { return p }
+            var p = p
+            p.name = name
+            return p
+        }
+        playlists = Self.sortedByName(playlists.map(renamed))
+        selectedPlaylist = selectedPlaylist.map(renamed)
+    }
+
+    /// Renames a playlist. The new name shows at once and is set again on
+    /// success, in case a reload meanwhile brought back the old one. On failure
+    /// only the name is put back, and only where it is still the new name, so
+    /// newer changes stay (Android #123, beads_mobilemusic-ro03).
     public func renamePlaylist(id: String, newName: String) async {
+        let oldName = (playlists.first { $0.id == id } ?? selectedPlaylist.flatMap { $0.id == id ? $0 : nil })?.name
+        showName(id: id, to: newName)
         do {
             try await api.updatePlaylist(playlistId: id, name: newName)
-            // Refresh both list and detail.
-            await loadPlaylists()
-            if selectedPlaylist?.id == id {
-                await loadPlaylist(id: id)
-            }
+            showName(id: id, to: newName)
         } catch {
-            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to rename playlist.")
+            if let oldName { showName(id: id, to: oldName, from: newName) }
+            showEditError(NavidromeAPI.editMessage(for: error, fallback: "Failed to rename playlist."))
         }
     }
 
@@ -148,22 +195,26 @@ extension NavidromeLibraryViewModel {
         isRemovingPlaylistTracks = true
         defer { isRemovingPlaylistTracks = false }
         let onScreen = playlistTracks.map(\.id)
+        // The row goes at once (Android #123); the reload below puts back the server's list.
+        if onScreen.indices.contains(index), onScreen[index] == songId {
+            playlistTracks.remove(at: index)
+        }
         do {
             let (fetched, tracks) = try await api.getPlaylist(id: playlistId)
             let onServer = tracks.map(\.id)
             let refusal: String?
-            if try await hasHiddenSongs(fetched, shown: onServer.count) {
-                refusal = Self.playlistHiddenSongsMessage
+            if let hidden = try await hiddenSongsRefusal(fetched, shown: onServer.count) {
+                refusal = hidden
             } else if let position = Self.removalPosition(of: songId, tapped: index,
                                                           onScreen: onScreen, onServer: onServer) {
                 try await api.updatePlaylist(playlistId: playlistId, songIndexesToRemove: [position])
                 refusal = nil
             } else {
-                refusal = "The playlist changed. It has been reloaded."
+                refusal = Self.playlistChangedMessage
             }
-            if let refusal { playlistEditError = refusal }
+            if let refusal { showEditError(refusal) }
         } catch {
-            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to remove track.")
+            showEditError(NavidromeAPI.editMessage(for: error, fallback: "Failed to remove track."))
         }
         await loadPlaylist(id: playlistId)
     }
@@ -184,26 +235,35 @@ extension NavidromeLibraryViewModel {
         return onServerAt[0]
     }
 
+    static let playlistChangedMessage = "The playlist changed. It has been reloaded."
+
     static let playlistHiddenSongsMessage =
         "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first."
 
-    /// True if `fetched` comes from Navidrome before 0.65 and `getPlaylist`
-    /// hid some of its songs. Its own songCount can't tell (it is the number
-    /// shown); `getPlaylists` reads the stored count, which counts every entry.
-    /// A playlist missing from `getPlaylists` counts as hiding songs.
-    private func hasHiddenSongs(_ fetched: Playlist, shown: Int) async throws -> Bool {
-        guard let version = fetched.navidromeVersion, Self.navidromeHidesSongsFromIndex(version) else { return false }
-        let stored = try await api.getPlaylists().first { $0.id == fetched.id }?.songCount
-        return stored != shown
+    /// Why a remove must not be sent because of songs `getPlaylist` hid, or nil
+    /// if it may. Only Navidrome before 0.65 hides them. `fetched`'s own
+    /// songCount can't tell (it is the number shown); `getPlaylists` reads the
+    /// stored count, which counts every entry. A playlist `getPlaylists` no
+    /// longer lists was changed elsewhere (deleted, or made private), as Android.
+    private func hiddenSongsRefusal(_ fetched: Playlist, shown: Int) async throws -> String? {
+        guard let version = fetched.navidromeVersion, Self.navidromeHidesSongsFromIndex(version) else { return nil }
+        guard let stored = try await api.getPlaylists().first(where: { $0.id == fetched.id }) else {
+            return Self.playlistChangedMessage
+        }
+        return stored.songCount == shown ? nil : Self.playlistHiddenSongsMessage
     }
 
     /// True for Navidrome before 0.65.0, whose `songIndexToRemove` counts songs
     /// `getPlaylist` hides (fixed by navidrome PR #6468). A version it can't
-    /// read ("dev", "") counts as old: the extra check only costs one request.
+    /// read ("dev", "") counts as old, and so does a 0.65.0 pre-release
+    /// ("0.65.0-SNAPSHOT"), which may predate the fix, as Android: the extra
+    /// check only costs one request.
     nonisolated static func navidromeHidesSongsFromIndex(_ serverVersion: String) -> Bool {
-        let parts = serverVersion.prefix { $0.isASCII && ($0.isNumber || $0 == ".") }.split(separator: ".")
+        let numbers = serverVersion.prefix { $0.isASCII && ($0.isNumber || $0 == ".") }
+        let parts = numbers.split(separator: ".")
         guard parts.count >= 2, let major = Int(parts[0]), let minor = Int(parts[1]) else { return true }
-        return major == 0 && minor < 65
+        let preRelease = numbers.hasSuffix(".0") && serverVersion.dropFirst(numbers.count).hasPrefix("-")
+        return major == 0 && (minor < 65 || minor == 65 && preRelease)
     }
 
     /// Adds a track to an existing playlist, then refreshes the playlist detail
@@ -215,7 +275,7 @@ extension NavidromeLibraryViewModel {
                 await loadPlaylist(id: playlistId)
             }
         } catch {
-            playlistEditError = NavidromeAPI.editMessage(for: error, fallback: "Failed to add track to playlist.")
+            showEditError(NavidromeAPI.editMessage(for: error, fallback: "Failed to add track to playlist."))
         }
     }
 }
