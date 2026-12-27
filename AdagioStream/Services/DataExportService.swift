@@ -278,8 +278,8 @@ public struct DataExportService {
     /// Throws, with a message for the user, when something stored can't be read.
     @MainActor
     public static func exportAll(providerManager: ProviderManager, persistence: PersistenceService) async throws -> ExportedData {
-        if let problem = providerManager.accountsProblem {
-            throw Unreadable(errorDescription: problem.message(for: "saved accounts"))
+        if let message = providerManager.accountsMessage {
+            throw Unreadable(errorDescription: message)
         }
         if providerManager.hasUnknownAccounts {
             throw Unreadable(errorDescription: "Some of your saved accounts can't be read by this version of the app, "

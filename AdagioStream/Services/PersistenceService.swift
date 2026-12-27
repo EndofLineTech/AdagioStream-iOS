@@ -23,8 +23,9 @@ public enum StoredDataProblem {
         }
         #else
         switch self {
-        case .locked:
-            return "Your \(what) can't be read right now. Unlock the device and try again."
+        case .locked: // parity-e7i: as on Android, which can't tell a lost key from a passing failure
+            return "Your \(what) can't be read right now. Restart your phone and try again. "
+                + "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
         case .undecodable:
             return "Your \(what) can't be read by this version of the app. Update the app, "
                 + "or start over with Settings → Advanced → Delete All My Data."
