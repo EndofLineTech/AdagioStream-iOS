@@ -67,6 +67,10 @@ public actor ABSProgressSyncQueue {
     /// Since when the file can't be read while unlocked, see `setAsideIfStuck`.
     private var unreadableSince: Date?
     private var setAsideFailed = false
+    /// Places queued in this run, see `ABSProgressUpdate.runKey`: only older ones are checked against the
+    /// server before they go (Android's `readOrder`). ponytail: grows by one per place queued while it isn't
+    /// sent; trimmed at each send.
+    private var queuedThisRun: Set<String> = []
 
     /// A place that can't be sent goes once it is this old (Android's `EXPIRES_AFTER`).
     static let expiresAfter: TimeInterval = 90 * 24 * 60 * 60
@@ -135,6 +139,7 @@ public actor ABSProgressSyncQueue {
     func deleteAll() -> Bool {
         pending = []
         sent = [:]
+        queuedThisRun = []
         itemsThere = []
         itemsMissing = [:]
         ABSPlaceSalt.forget()
@@ -156,6 +161,7 @@ public actor ABSProgressSyncQueue {
         loadIfNeeded()
         guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
+        queuedThisRun.insert(owned.runKey)
         persist()
     }
 
@@ -384,18 +390,34 @@ public actor ABSProgressSyncQueue {
         let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }
             .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
-            let status = try await api.batchUpdateProgress(batch)
+            // A place left from an earlier run that the server has newer progress for, from another device, is
+            // dropped, not sent (Android's beads_adagio-u5bp, beads_mobilemusic-7vac). Not one queued in this run: a
+            // session sync is stamped with the server's clock, so an older one landing late looks newer (kpl5).
+            // A failed check stops the flush: every place is kept.
+            var newest: [ABSProgressUpdate] = []
+            for place in batch {
+                let key = ABSEpisodeProgressKey(libraryItemId: place.libraryItemId, episodeId: place.episodeId)
+                if !queuedThisRun.contains(place.runKey), try await api.progressLastUpdate(for: key) ?? 0 > place.lastUpdate { continue }
+                newest.append(place)
+            }
+            let status = newest.isEmpty ? 200 : try await api.batchUpdateProgress(newest)
             // A Delete All during the request: nothing of it is kept.
             guard deletedAt == run, (200...299).contains(status) else { return false }
+            if newest.count < batch.count {
+                DebugLogger.shared.log("Audiobook places: \(batch.count - newest.count) dropped, the server has newer progress",
+                                       category: .player)
+            }
             // Only clear the items we actually sent — anything enqueued during
             // the request is preserved. Also under the account as it is now, and whoever owns them
-            // by now: its address may have been edited meanwhile (Android's h0fp).
-            for place in batch {
+            // by now: its address may have been edited meanwhile (Android's h0fp). Those the server has
+            // newer ones for go too.
+            for place in newest {
                 for owner in [owner, current(owner)] {
                     noteSent(Sent(libraryItemId: place.libraryItemId, episodeId: place.episodeId, owner: owner, limit: place.lastUpdate))
                 }
             }
             pending.removeAll { place in mine.contains { $0.isSamePlace(as: place) } }
+            queuedThisRun.subtract(mine.map(\.runKey))
             persist()
             settle(accounts)
             return true
@@ -509,10 +531,10 @@ public actor ABSProgressSyncQueue {
 
 private extension ABSProgressUpdate {
     /// The same place, whoever owns it by now (Android's `send`): an edit may have moved it.
-    func isSamePlace(as other: ABSProgressUpdate) -> Bool {
-        libraryItemId == other.libraryItemId && episodeId == other.episodeId && currentTime == other.currentTime
-            && isFinished == other.isFinished && lastUpdate == other.lastUpdate
-    }
+    func isSamePlace(as other: ABSProgressUpdate) -> Bool { runKey == other.runKey }
+
+    /// The place, whoever owns it: the same for the same place, see `isSamePlace`.
+    var runKey: String { "\(libraryItemId) \(episodeId ?? "") \(currentTime) \(isFinished) \(lastUpdate)" }
 }
 
 /// An Audiobookshelf account on the phone: its ID and host name, for whose places it may take.
