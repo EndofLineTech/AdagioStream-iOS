@@ -1055,30 +1055,7 @@ class CarPlayTemplateManager: NSObject {
 
         let visibleChannels = providerManager.visibleChannels
         let groups = Dictionary(grouping: visibleChannels, by: \.group)
-        let favOrder = providerManager.favoriteGroupOrder
-        let grpSort = providerManager.groupSortOrder
-        var groupFirstIndex: [String: Int] = [:]
-        for (index, channel) in visibleChannels.enumerated() where groupFirstIndex[channel.group] == nil {
-            groupFirstIndex[channel.group] = index
-        }
-        let sortedGroupKeys = groups.keys.sorted { a, b in
-            let aFav = favOrder.firstIndex(of: a)
-            let bFav = favOrder.firstIndex(of: b)
-            switch (aFav, bFav) {
-            case let (.some(ai), .some(bi)): return ai < bi
-            case (.some, .none): return true
-            case (.none, .some): return false
-            case (.none, .none):
-                switch grpSort {
-                case .providerOrder:
-                    return (groupFirstIndex[a] ?? Int.max) < (groupFirstIndex[b] ?? Int.max)
-                case .natural:
-                    return a.localizedStandardCompare(b) == .orderedAscending
-                case .alphabetical:
-                    return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
-                }
-            }
-        }
+        let sortedGroupKeys = groups.keys.sorted(by: providerManager.groupOrder(for: visibleChannels))
         for group in sortedGroupKeys {
             let count = groups[group]?.count ?? 0
             let item = CPListItem(text: group, detailText: "\(count) channels")
