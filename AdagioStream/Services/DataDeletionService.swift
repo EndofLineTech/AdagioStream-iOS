@@ -1,16 +1,21 @@
 import Foundation
 
 extension Notification.Name {
+    /// Also after a Delete All with a failed step, which leaves the user on the screen: `userInfo` then has
+    /// `incompleteKey`. Either way what is in memory is dropped, so nothing deleted is saved again.
     static let didDeleteAllData = Notification.Name("didDeleteAllData")
 }
 
 struct DataDeletionService {
-    @MainActor
+    static let incompleteKey = "incomplete"
+    /// False when a step failed (parity-nhb, as Android): each step still runs, and running it all again is the retry.
+    @MainActor @discardableResult
     static func deleteAllData(
         settingsViewModel: SettingsViewModel,
         providerManager: ProviderManager,
         sxmMetadataService: SXMMetadataService? = nil
-    ) async {
+    ) async -> Bool {
+        var failed = false
         // 0. Playback — an open offline audiobook would queue its place again
         AudioPlayerService.shared.stop()
         await AudioPlayerService.shared.progressEnqueue?.value
@@ -24,7 +29,7 @@ struct DataDeletionService {
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
-        AudiobookshelfAuth.deleteAllTokens()
+        AudiobookshelfAuth.deleteAllTokens { if !KeychainService.deleteAll() { failed = true } }
 
         // 2. App Support files — all JSON data
         let persistence = PersistenceService.shared
@@ -39,17 +44,18 @@ struct DataDeletionService {
             Constants.StorageKeys.customPlaylists
         ] {
             await persistence.delete(key, keepingCopy: false)
+            if await persistence.fileExists(key) { failed = true }
         }
-        await ABSProgressSyncQueue.shared.deleteAll()
-        await persistence.deleteSetAsideFiles()
+        if !(await ABSProgressSyncQueue.shared.deleteAll()) { failed = true }
+        if !(await persistence.deleteSetAsideFiles()) { failed = true }
 
         // 2b. Music details stored for downloads (artists/albums/tracks)
-        try? deleteMusicDetails(in: .shared)
+        do { try deleteMusicDetails(in: .shared) } catch { failed = true }
 
         // 3. Image cache
         let appSupport = StorageLocation.applicationSupport
         let cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
-        try? FileManager.default.removeItem(at: cacheDir)
+        if !remove(cacheDir) { failed = true }
 
         // 4. Debug logs
         DebugLogger.shared.clearLogs()
@@ -67,23 +73,30 @@ struct DataDeletionService {
         let tempDir = FileManager.default.temporaryDirectory
         if let tempFiles = try? FileManager.default.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
             for file in tempFiles where file.pathExtension == "tmp" {
-                try? FileManager.default.removeItem(at: file)
+                if !remove(file) { failed = true }
             }
         }
 
         // 8. Export file
         let exportFile = tempDir.appendingPathComponent("adagiostream-export.json")
-        try? FileManager.default.removeItem(at: exportFile)
+        if !remove(exportFile) { failed = true }
 
         resetRuntimeState(
             settingsViewModel: settingsViewModel,
             providerManager: providerManager,
             sxmMetadataService: sxmMetadataService ?? .shared
         )
+        return !failed
     }
 
     static func deleteMusicDetails(in store: NavidromeStore) throws {
         try store.deleteMusicDetails()
+    }
+
+    /// True when nothing is left at `url`.
+    private static func remove(_ url: URL) -> Bool {
+        try? FileManager.default.removeItem(at: url)
+        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     @MainActor

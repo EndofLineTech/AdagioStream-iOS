@@ -35,7 +35,7 @@ struct PlaybackSettingsView: View {
                 if providerManager.favoriteChannels.isEmpty {
                     Text("Favorite a channel to set it as your startup channel.")
                 } else {
-                    Text("Automatically plays this channel when the app opens. Only favorited channels are shown.")
+                    Text("Automatically plays this channel when CarPlay connects. Only favorited channels are shown.")
                 }
             }
 

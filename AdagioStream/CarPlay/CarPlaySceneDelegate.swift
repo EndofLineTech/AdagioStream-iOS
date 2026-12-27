@@ -38,6 +38,11 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        leaveCar()
+    }
+
+    /// Leaving the car stops all playback, paused or not (beads_mobilemusic-vk0a, as Android szp5).
+    func leaveCar() {
         log.log("CarPlay DISCONNECTED", category: .carplay)
         SXMMetadataService.shared.setFeedPollingEnabled(false)
         ESPNScoreService.shared.setPollingEnabled(false)

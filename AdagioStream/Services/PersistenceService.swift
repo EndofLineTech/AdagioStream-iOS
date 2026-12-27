@@ -145,11 +145,15 @@ public actor PersistenceService {
     }
 
     /// Only for Delete All My Data.
-    func deleteSetAsideFiles() {
+    /// False when one is still there (parity-nhb).
+    @discardableResult
+    func deleteSetAsideFiles() -> Bool {
         let files = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)
+        var removed = true
         for file in files ?? [] where file.pathExtension == "unreadable" {
-            try? FileManager.default.removeItem(at: file)
+            removed = (try? FileManager.default.removeItem(at: file)) != nil && removed
         }
+        return removed
     }
 
     /// `load` without waiting for the actor, nil on any error. Safe next to a
