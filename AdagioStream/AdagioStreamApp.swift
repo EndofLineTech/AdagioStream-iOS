@@ -60,6 +60,10 @@ struct AdagioStreamApp: App {
     @StateObject private var customPlaylistManager = CustomPlaylistManager.shared
     @StateObject private var downloadManager = DownloadManager.shared
 
+    init() {
+        HTTPDiskCache.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
