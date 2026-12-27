@@ -7,11 +7,15 @@ struct AddToPlaylistSheet: View {
 
     @State private var selectedPlaylistID: UUID?
     @State private var selectedGroupID: UUID?
-    @State private var refused: String?
     @State private var showingNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var showingNewGroup = false
     @State private var newGroupName = ""
+    /// Why the last save failed, shown here so what was chosen or typed is kept (8hl5, as nnbj).
+    @State private var newPlaylistFailure: String?
+    @State private var newGroupFailure: String?
+    @State private var addFailure: String?
+    @State private var isSaving = false
 
     private var selectedPlaylist: CustomPlaylist? {
         guard let id = selectedPlaylistID else { return nil }
@@ -21,7 +25,7 @@ struct AddToPlaylistSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Playlist") {
+                Section {
                     ForEach(playlistManager.playlists) { playlist in
                         Button {
                             selectedPlaylistID = playlist.id
@@ -45,9 +49,17 @@ struct AddToPlaylistSheet: View {
 
                     Button {
                         newPlaylistName = ""
+                        newPlaylistFailure = nil
                         showingNewPlaylist = true
                     } label: {
                         Label("New Playlist...", systemImage: "plus")
+                    }
+                } header: {
+                    Text("Playlist")
+                } footer: {
+                    if let addFailure {
+                        Text(addFailure)
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -73,6 +85,7 @@ struct AddToPlaylistSheet: View {
 
                         Button {
                             newGroupName = ""
+                            newGroupFailure = nil
                             showingNewGroup = true
                         } label: {
                             Label("New Group...", systemImage: "plus")
@@ -84,46 +97,64 @@ struct AddToPlaylistSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // Not while saving, so a failure always shows here (nnbj).
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
-                        if let playlistID = selectedPlaylistID, let groupID = selectedGroupID {
-                            playlistManager.addChannel(channel, to: groupID, in: playlistID)
+                        guard !isSaving, let playlistID = selectedPlaylistID, let groupID = selectedGroupID else { return }
+                        isSaving = true
+                        Task {
+                            addFailure = await playlistManager.addChannel(channel, to: groupID, in: playlistID)
+                            isSaving = false
+                            if addFailure == nil { dismiss() }
                         }
-                        dismiss()
                     }
-                    .disabled(selectedPlaylistID == nil || selectedGroupID == nil)
+                    .disabled(selectedPlaylistID == nil || selectedGroupID == nil || isSaving)
                 }
             }
+            // An alert closes when tapped: a failed save opens it again with the name and why.
             .alert("New Playlist", isPresented: $showingNewPlaylist) {
                 TextField("Playlist name", text: $newPlaylistName)
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        if let playlist = playlistManager.createPlaylist(name: name) {
+                    guard !name.isEmpty else { return }
+                    let playlist = CustomPlaylist(name: name)
+                    isSaving = true
+                    Task {
+                        newPlaylistFailure = await playlistManager.saveNewPlaylist(playlist)
+                        isSaving = false
+                        if newPlaylistFailure == nil {
                             selectedPlaylistID = playlist.id
                             selectedGroupID = nil
                         } else {
-                            refused = playlistManager.refusedMessage
+                            showingNewPlaylist = true
                         }
                     }
                 }
+            } message: {
+                if let newPlaylistFailure { Text(newPlaylistFailure) }
             }
-            .messageAlert("Playlist Not Created", $refused)
             .alert("New Group", isPresented: $showingNewGroup) {
                 TextField("Group name", text: $newGroupName)
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty, let playlistID = selectedPlaylistID {
-                        if let group = playlistManager.addGroup(named: name, to: playlistID) {
-                            selectedGroupID = group.id
-                        }
+                    guard !name.isEmpty, let playlistID = selectedPlaylistID else { return }
+                    let group = CustomPlaylistGroup(name: name)
+                    isSaving = true
+                    Task {
+                        newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        isSaving = false
+                        if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
                     }
                 }
+            } message: {
+                if let newGroupFailure { Text(newGroupFailure) }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 }

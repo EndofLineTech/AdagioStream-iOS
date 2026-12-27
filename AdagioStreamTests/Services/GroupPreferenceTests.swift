@@ -693,7 +693,7 @@ final class GroupPreferenceTests: XCTestCase {
         let manager = makeManager(["A": ["A1", "A2"]], playlists: playlists)
         await manager.loadPersistedSettings()
         await manager.loadChannels()
-        addGroup("Mine", to: playlists)
+        await addGroup("Mine", to: playlists)
         manager.rebuildWithCustomPlaylists(from: playlists.playlists)
         await manager.loadChannels()
         XCTAssertTrue(manager.isGroupEnabled("Mine"))
@@ -845,11 +845,16 @@ final class GroupPreferenceTests: XCTestCase {
         return CustomPlaylist(name: "Playlist", groups: made)
     }
 
-    private func addGroup(_ name: String, to playlists: CustomPlaylistManager) {
-        guard let playlist = playlists.createPlaylist(name: "Playlist") else { return XCTFail("refused") }
-        guard let group = playlists.addGroup(named: name, to: playlist.id) else { return XCTFail("no group") }
+    private func addGroup(_ name: String, to playlists: CustomPlaylistManager) async {
+        let playlist = CustomPlaylist(name: "Playlist")
+        let group = CustomPlaylistGroup(name: name)
         let url = URL(string: "https://example.com/custom/\(name)")!
-        playlists.addEntry(CustomPlaylistEntry(name: name, streamURL: url), to: group.id, in: playlist.id)
+        let failures = [
+            await playlists.saveNewPlaylist(playlist),
+            await playlists.saveNewGroup(group, in: playlist.id),
+            await playlists.saveNewEntry(CustomPlaylistEntry(name: name, streamURL: url), to: group.id, in: playlist.id),
+        ]
+        XCTAssertEqual(failures, [nil, nil, nil])
     }
 
     /// The store is written from an unawaited Task.
