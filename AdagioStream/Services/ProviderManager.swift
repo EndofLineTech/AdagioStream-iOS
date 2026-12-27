@@ -20,6 +20,11 @@ struct ProviderStore {
     var save: @MainActor (Data) throws -> Void = {
         try KeychainService.save($0, for: Constants.StorageKeys.providers)
     }
+    /// Sets aside each stored account list that is not a list, keeping a copy; see
+    /// `KeychainService.setAside`. One that is a list stays.
+    var setAside: @MainActor () throws -> Void = {
+        try KeychainService.setAside(Constants.StorageKeys.providers) { AccountList.decode($0) != nil }
+    }
 }
 
 public typealias StoredAccountsProblem = StoredDataProblem
@@ -84,6 +89,8 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var channelCountByProvider: [UUID: Int] = [:]
     @Published public private(set) var sortedVisibleGroups: [ChannelGroup] = []
     @Published public private(set) var allGroupCounts: [String: Int] = [:]
+    /// Provider channels per group: the ones hiding the group hides.
+    @Published public private(set) var providerGroupCounts: [String: Int] = [:]
     /// Exact group names from the last complete provider + custom playlist
     /// channel inventory. Set identity preserves case and whitespace.
     @Published public private(set) var availableRawChannelGroupNames: Set<String> = []
@@ -91,6 +98,9 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var availableRawChannelGroupCounts: [String: Int] = [:]
     /// Distinguishes the initial empty inventory from an error-free load.
     @Published public private(set) var hasLoadedCompleteRawChannelGroupInventory = false
+    /// A channel load has ended, whatever came of it: failed accounts or locked playlists included, as Android's
+    /// `awaitLoaded`. Set before `channels` publishes (beads_mobilemusic-zwct).
+    private(set) var didFinishChannelLoad = false
     /// Runtime copy of the persisted exact raw-name selection used for matching.
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
@@ -361,6 +371,52 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// parity-t68.67: stored accounts no version can read, a list that is not one or a damaged
+    /// old file. Never locked ones, which the unlock makes readable, nor a newer version's.
+    var offersStartOver: Bool { accountsProblem == .undecodable && undecodableProviders.isEmpty }
+
+    /// Why the stored accounts can't be used, nil when they can.
+    var accountsMessage: String? {
+        #if os(tvOS) // no start over there, as no Delete All My Data
+        accountsProblem?.message(for: "saved accounts")
+        #else
+        offersStartOver
+            ? "Your saved accounts can't be read right now. Restart your phone and try again. "
+                + "If this keeps happening, start over with accounts only."
+            : accountsProblem?.message(for: "saved accounts")
+        #endif
+    }
+
+    /// parity-t68.67, only after the user confirms: stored accounts no version can read are set
+    /// aside as a copy nothing reads, and the app starts with none. Nothing else changes, and
+    /// accounts that can be read by now stay. False, with `error` set and nothing changed, when
+    /// they can't be set aside.
+    @discardableResult
+    func startOverWithAccountsOnly() async -> Bool {
+        await startup?.value
+        do {
+            if let data = try await store.read() {
+                // Read again right here: a list synced meanwhile is never set aside.
+                if AccountList.decode(data) == nil { try store.setAside() }
+            } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
+                let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
+                try persistence.setAsideFile(at: url)
+            }
+        } catch {
+            DebugLogger.shared.log("startOverWithAccountsOnly: FAILED — \(error.redactedForLog)", category: .providers)
+            guard error is KeychainService.PartlySetAside else {
+                self.error = "Your saved accounts could not be set aside, so nothing was changed. Try again."
+                return false
+            }
+            await loadProviders()
+            self.error = "Some of your saved accounts were set aside, but not all of them. Try again."
+            return false
+        }
+        await loadProviders()
+        if accountsProblem == nil { error = nil }
+        return true
+    }
+
     private func rereadLockedData() async {
         await startup?.value
         guard accountsProblem != nil || unreadable.values.contains(.locked) else { return }
@@ -377,7 +433,7 @@ public final class ProviderManager: ObservableObject {
         if accountsProblem != nil { await loadProviders() }
         // Accounts this version doesn't know are written back by every save.
         guard let accountsProblem, undecodableProviders.isEmpty || accountsProblem == .locked else { return true }
-        error = accountsProblem.message(for: "saved accounts")
+        error = accountsMessage
         return false
     }
 
@@ -592,6 +648,7 @@ public final class ProviderManager: ObservableObject {
             rawChannels = []
             channels = []
             allGroupCounts = [:]
+            providerGroupCounts = [:]
             error = nil
             await loadChannelsWithoutProviders()
         }
@@ -759,7 +816,7 @@ public final class ProviderManager: ObservableObject {
                 await loadProviders()
                 error = "This account was deleted, so nothing was changed."
             case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
-            case .notAList: error = StoredAccountsProblem.undecodable.message(for: "saved accounts")
+            case .notAList: error = accountsMessage ?? StoredAccountsProblem.undecodable.message(for: "saved accounts")
             }
             return false
         } catch {
@@ -1048,6 +1105,7 @@ public final class ProviderManager: ObservableObject {
         // their independent startup load finishes after provider hydration.
         await customPlaylistManager.waitUntilHydrated()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        didFinishChannelLoad = true
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
             loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
@@ -1270,6 +1328,8 @@ public final class ProviderManager: ObservableObject {
         await customPlaylistManager.waitUntilHydrated()
         await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        // Locked before the first unlock: the accounts' channels load after it, so this is no channel load yet.
+        if accountsProblem != .locked { didFinishChannelLoad = true }
         // Accounts that can't be read still have groups: an empty list would not be complete.
         updateRawChannelGroupInventory(
             providerChannels: [],
@@ -1447,12 +1507,15 @@ public final class ProviderManager: ObservableObject {
         // Compute all group counts (including disabled groups) for management UI
         let grouped = Dictionary(grouping: rawChannels, by: \.group)
         allGroupCounts = grouped.mapValues(\.count)
+        providerGroupCounts = Dictionary(grouping: providerRawChannels, by: \.group).mapValues(\.count)
 
         // Show groups the user just created. The first list seen is the stored one:
         // a group hidden there stays hidden. Playlists that can't be read yet don't count.
         if customPlaylistManager.problem == nil {
             let names = Set(playlists.flatMap(\.groups).map(\.name))
-            if let known = knownCustomGroups { newCustomGroups.formUnion(names.subtracting(known)) }
+            if let known = knownCustomGroups {
+                newCustomGroups.formUnion(names.subtracting(known).subtracting(providerGroupCounts.keys))
+            }
             knownCustomGroups = names
         }
         savedEnabledGroups?.formUnion(newCustomGroups)
@@ -1623,7 +1686,8 @@ public final class ProviderManager: ObservableObject {
         let present = savedEnabledGroups?.intersection(allGroupCounts.keys)
         if enabledGroups != present { enabledGroups = present }
         if let enabled = enabledGroups {
-            channels = rawChannels.filter { enabled.contains($0.group) }
+            // Hiding hides only the provider's channels, never the user's own (parity-t68.49, as on Android).
+            channels = rawChannels.filter { $0.isCustomPlaylist || enabled.contains($0.group) }
         } else {
             channels = rawChannels
         }
@@ -1641,16 +1705,8 @@ public final class ProviderManager: ObservableObject {
             groupKeyPath = \.sourceGroupKey
         }
         let grouped = Dictionary(grouping: channels, by: { $0[keyPath: groupKeyPath] })
-        let favOrder = favoriteGroupOrder
         let chanSort = channelSortOrder
-        let grpSort = groupSortOrder
-
-        // Build first-seen index for provider order of groups
-        var groupFirstIndex: [String: Int] = [:]
-        for (index, channel) in channels.enumerated() {
-            let name = channel[keyPath: groupKeyPath]
-            if groupFirstIndex[name] == nil { groupFirstIndex[name] = index }
-        }
+        let order = groupOrder(for: channels, by: groupKeyPath)
 
         sortedVisibleGroups = grouped.map { name, chans in
             let sortedChans: [Channel]
@@ -1666,11 +1722,32 @@ public final class ProviderManager: ObservableObject {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
             }
-            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favOrder.contains(name))
+            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favoriteGroupOrder.contains(name))
         }
-        .sorted { a, b in
-            let aFav = favOrder.firstIndex(of: a.name)
-            let bFav = favOrder.firstIndex(of: b.name)
+        .sorted { order($0.name, $1.name) }
+    }
+
+    /// Group order of the channel list, the Guide and CarPlay: favourites first, then `groupSortOrder`.
+    /// As on Android, a hidden group shown for its custom channels goes after every other group,
+    /// favourite or not, in playlist order.
+    func groupOrder(for channels: [Channel], by key: KeyPath<Channel, String> = \.group) -> (String, String) -> Bool {
+        let hidden = key == \Channel.group ? enabledGroups.map { Set(providerGroupCounts.keys).subtracting($0) } ?? [] : []
+        let favOrder = favoriteGroupOrder
+        let grpSort = groupSortOrder
+        // Build first-seen index for provider order of groups
+        var groupFirstIndex: [String: Int] = [:]
+        for (index, channel) in channels.enumerated() where groupFirstIndex[channel[keyPath: key]] == nil {
+            groupFirstIndex[channel[keyPath: key]] = index
+        }
+        return { a, b in
+            switch (hidden.contains(a), hidden.contains(b)) {
+            case (true, true): return (groupFirstIndex[a] ?? Int.max) < (groupFirstIndex[b] ?? Int.max)
+            case (true, false): return false
+            case (false, true): return true
+            case (false, false): break
+            }
+            let aFav = favOrder.firstIndex(of: a)
+            let bFav = favOrder.firstIndex(of: b)
             switch (aFav, bFav) {
             case let (.some(ai), .some(bi)): return ai < bi
             case (.some, .none): return true
@@ -1678,14 +1755,25 @@ public final class ProviderManager: ObservableObject {
             case (.none, .none):
                 switch grpSort {
                 case .providerOrder:
-                    return (groupFirstIndex[a.name] ?? Int.max) < (groupFirstIndex[b.name] ?? Int.max)
+                    return (groupFirstIndex[a] ?? Int.max) < (groupFirstIndex[b] ?? Int.max)
                 case .natural:
-                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                    return a.localizedStandardCompare(b) == .orderedAscending
                 case .alphabetical:
-                    return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                    return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
                 }
             }
         }
+    }
+
+    /// False for a group with only custom channels: hiding never hides the user's own channels.
+    public func canHideGroup(_ group: String) -> Bool {
+        providerGroupCounts[group] != nil
+    }
+
+    /// Hide Group in the channel list's menu: only for real groups whose provider channels are
+    /// shown. A hidden group's custom part has no Hide, as on Android: it would show the group again.
+    public func offersHideGroup(_ group: String) -> Bool {
+        channelGroupingMode == .allGroups && canHideGroup(group) && isGroupEnabled(group)
     }
 
     public func isGroupEnabled(_ group: String) -> Bool {
@@ -1803,7 +1891,7 @@ public final class ProviderManager: ObservableObject {
     /// group may just be missing, and would come back visible.
     @discardableResult
     private func collapseEnabledGroupsIfAll() -> Bool {
-        let groups = Set(allGroupCounts.keys)
+        let groups = Set(providerGroupCounts.keys) // the only groups that can be hidden
         guard let saved = savedEnabledGroups, !groups.isEmpty, saved.isSuperset(of: groups),
               areAllChannelAccountsLoaded else { return false }
         savedEnabledGroups = nil

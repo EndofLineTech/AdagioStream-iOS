@@ -20,6 +20,8 @@ final class MockURLProtocolHandler: URLProtocol {
         /// -1: the network fails.
         let statusCode: Int
         let headers: [String: String]
+        /// When set, the answer waits for it (up to 3 s) without blocking other requests.
+        var gate: DispatchSemaphore?
 
         init(data: Data, statusCode: Int = 200, headers: [String: String] = [:]) {
             self.data = data
@@ -27,8 +29,9 @@ final class MockURLProtocolHandler: URLProtocol {
             self.headers = headers
         }
 
-        init(json: String, statusCode: Int = 200) {
+        init(json: String, statusCode: Int = 200, gate: DispatchSemaphore? = nil) {
             self.init(data: Data(json.utf8), statusCode: statusCode)
+            self.gate = gate
         }
     }
 
@@ -88,13 +91,26 @@ final class MockURLProtocolHandler: URLProtocol {
 
         let response: MockURLProtocolHandler.Response
         if let responder = MockURLProtocolHandler.responder {
-            response = responder(request)
+            response = responder(captured)  // with the POST body read
         } else if MockURLProtocolHandler.responseQueue.count > 1 {
             response = MockURLProtocolHandler.responseQueue.removeFirst()
         } else {
             response = MockURLProtocolHandler.responseQueue.first ?? Response(json: "{}")
         }
         MockURLProtocolHandler.lock.unlock()
+        // A gated answer waits off this thread: URLSession starts every request
+        // on one thread, so blocking it would hold up the others.
+        if let gate = response.gate {
+            DispatchQueue.global().async {
+                _ = gate.wait(timeout: .now() + 3)
+                self.deliver(response)
+            }
+        } else {
+            deliver(response)
+        }
+    }
+
+    private func deliver(_ response: Response) {
         if response.statusCode == -1 {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet, userInfo: [
                 NSURLErrorFailingURLStringErrorKey: request.url?.absoluteString ?? ""]))  // as the real ones have

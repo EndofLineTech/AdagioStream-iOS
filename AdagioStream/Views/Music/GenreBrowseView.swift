@@ -136,7 +136,7 @@ struct GenreDetailView: View {
                     set: { if !$0 { viewModel.clearPlaylistEditError() } }
                 )
             ) {
-                Button("OK") { viewModel.clearPlaylistEditError() }
+                Button("OK") {}  // the binding clears it; clearing here too would skip the next queued error
             } message: {
                 Text(viewModel.playlistEditError ?? "")
             }

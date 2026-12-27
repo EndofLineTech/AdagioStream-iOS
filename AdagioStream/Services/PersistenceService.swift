@@ -23,8 +23,9 @@ public enum StoredDataProblem {
         }
         #else
         switch self {
-        case .locked:
-            return "Your \(what) can't be read right now. Unlock the device and try again."
+        case .locked: // parity-e7i: as on Android, which can't tell a lost key from a passing failure
+            return "Your \(what) can't be read right now. Restart your phone and try again. "
+                + "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
         case .undecodable:
             return "Your \(what) can't be read by this version of the app. Update the app, "
                 + "or start over with Settings → Advanced → Delete All My Data."
@@ -145,11 +146,15 @@ public actor PersistenceService {
     }
 
     /// Only for Delete All My Data.
-    func deleteSetAsideFiles() {
+    /// False when one is still there (parity-nhb).
+    @discardableResult
+    func deleteSetAsideFiles() -> Bool {
         let files = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)
+        var removed = true
         for file in files ?? [] where file.pathExtension == "unreadable" {
-            try? FileManager.default.removeItem(at: file)
+            removed = (try? FileManager.default.removeItem(at: file)) != nil && removed
         }
+        return removed
     }
 
     /// `load` without waiting for the actor, nil on any error. Safe next to a

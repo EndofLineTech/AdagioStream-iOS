@@ -569,14 +569,41 @@ extension AudioPlayerService {
 
     /// After the end of an item this waits there, so that one Play opens what
     /// follows, and so does the network when it comes back.
-    private func openingFailed(_ message: String) {
+    ///
+    /// The next episode, which nobody chose, shows Buffering and is tried again
+    /// for 5 minutes, as on Android (beads_mobilemusic-d56f). Pause, Stop, a
+    /// choice or the sleep timer change `playbackGeneration`, which ends that.
+    private func openingFailed(_ message: String, tryAgain: Bool = true) {
         openingGeneration = nil
+        if tryAgain, let session = audiobookSession, session.phase == .ended, case .podcast = session.kind, let since = movingOnSince {
+            return tryNextAgain(since: since)
+        }
         if let session = audiobookSession, session.phase != .ready {
             let since = movingOnSince
             pause(bufferingRadio: false)
             movingOnSince = since
         }
         error = message
+    }
+
+    private func tryNextAgain(since: Date) {
+        let generation = playbackGeneration
+        let tries = nextTries + 1
+        isBuffering = true
+        log.log("podcast: the next episode couldn't be opened, try \(tries)", category: .player)
+        retryNextAfter(Self.nextRetryWaits[min(nextTries, Self.nextRetryWaits.count - 1)]) { [weak self] in
+            guard let self, self.playbackGeneration == generation, let session = self.audiobookSession, session.phase == .ended else { return }
+            let since = self.movingOnSince ?? since
+            guard Date().timeIntervalSince(since) < 300 else {
+                self.log.log("podcast: gave up on the next episode after 5 minutes", category: .player)
+                return self.openingFailed("Couldn't open the next item", tryAgain: false)
+            }
+            // In a call the episode is opened, and held there by loadAudiobookFile.
+            session.phase = .ready
+            self.audiobookFileEnded()
+            self.movingOnSince = since  // not a new start of the 5 minutes
+            self.nextTries = tries
+        }
     }
 
     /// Loads one file into VLC seeked to `fileOffset` seconds. Mirrors the
@@ -788,6 +815,7 @@ extension AudioPlayerService {
         // fails, this waits at its end.
         guard openingGeneration != playbackGeneration else { return }
         movingOnSince = Date()
+        nextTries = 0
 
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api

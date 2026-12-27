@@ -52,7 +52,7 @@ struct ChannelListView: View {
                         EmptyStateView(
                             title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
                             systemImage: "server.rack",
-                            description: providerManager.accountsProblem?.message(for: "saved accounts")
+                            description: providerManager.accountsMessage
                                 ?? "Add an account in Settings → Accounts to get started."
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
@@ -248,8 +248,7 @@ struct ChannelListView: View {
                                 systemImage: group.isFavorite ? "star.slash" : "star"
                             )
                         }
-                        // The other modes show account names here, which can't be hidden as groups.
-                        if providerManager.channelGroupingMode == .allGroups {
+                        if providerManager.offersHideGroup(group.name) {
                             Button {
                                 Task { await providerManager.toggleGroupEnabled(group.name) }
                             } label: {
