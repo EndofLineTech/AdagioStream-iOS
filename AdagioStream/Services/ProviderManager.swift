@@ -1509,7 +1509,7 @@ public final class ProviderManager: ObservableObject {
         if newValue {
             if !favoriteOrder.contains(where: { channelID(savedAs: $0) == channel.id }) { favoriteOrder.append(channel.id) }
         } else {
-            // Exact copies share one Favorites row: remove them all, or the row comes back.
+            // Copies in the row (same account or custom playlist) go too, or the row comes back.
             let ids = favoriteRows().first { $0.ids.contains { channelID(savedAs: $0) == channel.id } }?.ids ?? [channel.id]
             for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
             favoriteOrder.removeAll(where: ids.contains)
@@ -1521,21 +1521,25 @@ public final class ProviderManager: ObservableObject {
     public var favoriteChannels: [Channel] { favoriteRows().map(\.channel) }
 
     /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that
-    /// collapsed into the row (same stream URL), in `favoriteOrder` order.
+    /// collapsed into the row (same stream URL), in `favoriteOrder` order. Copies
+    /// within one account and custom-playlist copies collapse; channels of two
+    /// accounts never do, so each account keeps its own star (beads_mobilemusic-00um).
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         // Deduplicate by stream URL — account channels take priority over custom playlist channels
-        var urlToIndex: [URL: Int] = [:]
         var rows: [(channel: Channel, ids: [String])] = []
         for id in favoriteOrder {
             guard let channel = channelMap[channelID(savedAs: id)] else { continue }
-            if let idx = urlToIndex[channel.streamURL] {
+            // ponytail: linear scan, Favorites lists are short
+            if let idx = rows.firstIndex(where: { row in
+                row.channel.streamURL == channel.streamURL && (row.channel.isCustomPlaylist || channel.isCustomPlaylist
+                    || row.channel.providerID == channel.providerID)
+            }) {
                 rows[idx].ids.append(id)
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
                     rows[idx].channel = channel
                 }
             } else {
-                urlToIndex[channel.streamURL] = rows.count
                 rows.append((channel, [id]))
             }
         }

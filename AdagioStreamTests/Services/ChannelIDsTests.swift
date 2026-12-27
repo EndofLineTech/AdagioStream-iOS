@@ -201,6 +201,66 @@ final class ChannelIDsTests: XCTestCase {
         await assertFavorites(saved)
     }
 
+    /// Of the accounts that shared a scope the first in the list keeps it, also when that is
+    /// the twin added later.
+    func testAnUpdateGivesASharedScopeToTheFirstInTheList() async throws {
+        let firstTwin = Provider(name: "Again", type: first.type)
+        let secondTwin = Provider(name: "Again", type: second.type)
+        servers = [first.id: channels("one", 1, 5), firstTwin.id: channels("one", 1, 5), second.id: channels("two", 1, 5),
+                   secondTwin.id: channels("two", 1, 5)]
+        let old = await load([first, second])
+        for channel in old.channels where channel.sourceID == "5" { await old.toggleFavorite(channel) }
+        let saved = await favorites()
+        try await makeRecordOlder(sharing: [firstTwin.id: first.id, secondTwin.id: second.id])
+        let manager = await load([firstTwin, first, secondTwin, second])
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [firstTwin.id, secondTwin.id])
+        await assertFavorites(saved)
+    }
+
+    /// The edit rule of the version before beads_mobilemusic-00um, for an account edited before
+    /// the update was first loaded: it keeps its scope unless another account has the old login.
+    func testAnUpdateReadsAnEditAsTheOlderVersionDid() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        for hasTwin in [false, true] {
+            await clear()
+            servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
+            let old = await load([first, second])
+            for channel in old.channels where channel.sourceID == "5" { await old.toggleFavorite(channel) }
+            try await makeRecordOlder(sharing: hasTwin ? [twin.id: first.id] : [:])
+            var edited = first
+            edited.type = Self.xtream("three")
+            servers[first.id] = channels("three", 1, 5)
+            let manager = await load(hasTwin ? [edited, twin, second] : [edited, second])
+            XCTAssertEqual(manager.favoriteChannels.map(\.name), [hasTwin ? "one 5" : "three 5", "two 5"])
+            XCTAssertEqual(manager.favoriteChannels.first?.providerID, hasTwin ? twin.id : first.id)
+        }
+    }
+
+    /// Each account's favourite is its own row, also with the same address, and un-starring one
+    /// leaves the other's (beads_mobilemusic-00um review, as on Android).
+    func testUnstarringOneOfTwoAccountsWithOneLoginKeepsTheOthersStar() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        for isFromFavorites in [false, true] {
+            await clear()
+            servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+            let manager = await load([first, twin])
+            for channel in manager.channels where channel.sourceID == "5" { await manager.toggleFavorite(channel) }
+            XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id, twin.id])
+            let twinFive = try XCTUnwrap(manager.channels.first { $0.providerID == twin.id && $0.sourceID == "5" })
+            if isFromFavorites {
+                manager.removeFavorite(at: IndexSet(integer: 0))
+            } else {
+                await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == first.id && $0.sourceID == "5" }))
+            }
+            XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [twin.id])
+            var waits = 0 // removeFavorite saves in a task
+            while await favorites() != [twinFive.id], waits < 100 { waits += 1; try await Task.sleep(for: .milliseconds(10)) }
+            await assertFavorites([twinFive.id])
+            let restarted = await load([first, twin])
+            XCTAssertEqual(restarted.favoriteChannels.map(\.id), [twinFive.id])
+        }
+    }
+
     /// Invariant 4 of beads_mobilemusic-00um: an edit never swaps the account's scope, also to the
     /// login of a deleted account or of another account.
     func testAnEditedAccountKeepsItsOwnFavourites() async throws {
