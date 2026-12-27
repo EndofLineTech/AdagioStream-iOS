@@ -1092,9 +1092,49 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
 
         XCTAssertEqual(vm.playlistEditError, "Failed to create playlist.")
         vm.clearPlaylistEditError()
-        XCTAssertEqual(vm.playlistEditError, "Failed to remove track.")
+        XCTAssertNil(vm.playlistEditError, "the alert goes first, so SwiftUI can present the next one")
+        let next = await nextEditError()
+        XCTAssertEqual(next, "Failed to remove track.")
         vm.clearPlaylistEditError()
-        XCTAssertNil(vm.playlistEditError)
+        let after = await nextEditError()
+        XCTAssertNil(after)
+    }
+
+    func testClearingTwiceBeforeTheHandOverSkipsNoMessage() async {
+        MockURLProtocolHandler.responder = { _ in .init(json: Self.loginEchoJSON) }
+        await vm.createPlaylist(name: "A")
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 0, songId: "t1")
+        await vm.addTrackToPlaylist(playlistId: "pl1", trackId: "t1")
+
+        vm.clearPlaylistEditError()
+        vm.clearPlaylistEditError()  // the OK button and the binding both clear
+        let second = await nextEditError()
+        XCTAssertEqual(second, "Failed to remove track.")
+        vm.clearPlaylistEditError()
+        let third = await nextEditError()
+        XCTAssertEqual(third, "Failed to add track to playlist.")
+    }
+
+    func testANewErrorDuringTheHandOverWaitsItsTurn() async {
+        MockURLProtocolHandler.responder = { _ in .init(json: Self.loginEchoJSON) }
+        await vm.createPlaylist(name: "A")
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 0, songId: "t1")
+        vm.clearPlaylistEditError()
+        await vm.addTrackToPlaylist(playlistId: "pl1", trackId: "t1")
+
+        let second = await nextEditError()
+        XCTAssertEqual(second, "Failed to remove track.")
+        vm.clearPlaylistEditError()
+        let third = await nextEditError()
+        XCTAssertEqual(third, "Failed to add track to playlist.")
+    }
+
+    /// The edit message once any hand-over queued by a clear has run.
+    private func nextEditError() async -> String? {
+        for _ in 0..<50 where vm.playlistEditError == nil {
+            await Task.yield()
+        }
+        return vm.playlistEditError
     }
 
     private static func playlistsJSON(_ names: [(id: String, name: String)]) -> String {
@@ -1236,5 +1276,71 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
         gate.signal()
         await remove.value
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    // MARK: - Undo and load guards (PR #108 review)
+
+    /// Waits until `n` requests reached the mock.
+    private func waitForRequests(_ n: Int) async throws {
+        for _ in 0..<300 where MockURLProtocolHandler.capturedRequests.count < n {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(MockURLProtocolHandler.capturedRequests.count, n)
+    }
+
+    func testAFailedRenameKeepsANewerRenamesName() async throws {
+        await showPlaylists()
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.responder = { request in
+            let name = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "name" }?.value
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            let isA = name == "Abba" || body.contains("name=Abba")
+            return isA ? .init(json: Self.errorJSON, gate: gate) : .init(json: Self.okEmptyJSON)
+        }
+        let renameA = Task { await self.vm.renamePlaylist(id: "pl2", newName: "Abba") }
+        try await waitForRequests(1)
+        await vm.renamePlaylist(id: "pl2", newName: "Beta")  // lands while A waits
+        gate.signal()
+        await renameA.value
+
+        XCTAssertEqual(vm.playlists.first { $0.id == "pl2" }?.name, "Beta",
+                       "A's undo must not put back the name B replaced")
+        XCTAssertEqual(vm.playlistEditError, "Subsonic error 70: Not found")
+    }
+
+    func testAFailedDeleteAfterAReloadLeavesOneRow() async throws {
+        await showPlaylists()
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.responder = { request in
+            request.url?.path == "/rest/deletePlaylist.view"
+                ? .init(json: Self.errorJSON, gate: gate)
+                : .init(json: Self.playlistsJSON([("pl1", "Chill Mix"), ("pl2", "Work Focus")]))
+        }
+        let delete = Task { await self.vm.deletePlaylist(id: "pl1") }
+        try await waitForRequests(1)
+        await vm.loadPlaylists()  // the reload brings pl1 back while the delete waits
+        gate.signal()
+        await delete.value
+
+        XCTAssertEqual(vm.playlists.map(\.id), ["pl1", "pl2"], "no duplicate row")
+    }
+
+    func testOverlappingListLoadsSendOneRequest() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocolHandler.responder = { _ in
+            .init(json: Self.playlistsJSON([("pl1", "Chill Mix")]), gate: gate)
+        }
+        let first = Task { await self.vm.loadPlaylists() }
+        try await waitForRequests(1)
+        let second = Task { await self.vm.loadPlaylists() }
+        try await Task.sleep(nanoseconds: 200_000_000)  // time for a second request, if one were sent
+        gate.signal()
+        gate.signal()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(requestedPaths.filter { $0 == Self.getPlaylistsPath }.count, 1)
+        XCTAssertEqual(vm.playlists.map(\.id), ["pl1"])
     }
 }

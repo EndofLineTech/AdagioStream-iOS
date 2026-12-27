@@ -90,14 +90,23 @@ extension NavidromeLibraryViewModel {
 
     // MARK: - Playlist editing actions (msl.3)
 
-    /// Dismisses the shown message; the next one waiting, if any, shows instead.
+    /// Dismisses the shown message. The next one waiting, if any, comes on the
+    /// next run loop: set in the same update as the dismissal, SwiftUI may
+    /// never present it and the error would stay set for good.
     public func clearPlaylistEditError() {
-        playlistEditError = pendingEditErrors.isEmpty ? nil : pendingEditErrors.removeFirst()
+        playlistEditError = nil
+        guard !pendingEditErrors.isEmpty else { return }
+        Task { @MainActor in
+            // A second clear meanwhile schedules a second hand-over; only one may pop.
+            guard playlistEditError == nil, !pendingEditErrors.isEmpty else { return }
+            playlistEditError = pendingEditErrors.removeFirst()
+        }
     }
 
-    /// Shows `message`, or queues it behind the one shown; the same words twice show once.
+    /// Shows `message`, or queues it behind the one shown (or the ones about to
+    /// be handed over); the same words twice show once.
     func showEditError(_ message: String) {
-        if playlistEditError == nil {
+        if playlistEditError == nil, pendingEditErrors.isEmpty {
             playlistEditError = message
         } else if message != playlistEditError, !pendingEditErrors.contains(message) {
             pendingEditErrors.append(message)
