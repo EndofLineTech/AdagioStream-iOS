@@ -1471,6 +1471,141 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertNil(service.movingOnSince)
     }
 
+    /// The listener chooses an episode of the show, or a book.
+    private func choose(_ id: String, book: Bool = false) throws {
+        let api = try XCTUnwrap(service.audiobookSession?.api)
+        if book {
+            return service.playAudiobook(Audiobook(id: id, libraryItemId: id, libraryId: "L", title: id, updatedAt: 0), via: api)
+        }
+        let episode = ABSEpisodeDTO(id: id, title: id, duration: length, pubDate: nil)
+        service.playPodcastEpisode(episode, via: api, context: PodcastPlaybackContext(libraryItemId: "item", showTitle: "Show", episodes: [episode]))
+    }
+
+    /// What the listener chooses once an episode has ended, and can't be opened,
+    /// is tried again as the next episode is, and comes instead of it. Android's
+    /// playChosen (beads_mobilemusic-afgv).
+    func testAChoiceAtTheEndIsTriedAgain() async throws {
+        for isBook in [false, true] {
+            let what = isBook ? "book" : "episode"
+            service.stopFromUser()
+            service.error = nil
+            service.lastTeardownTime = .distantPast
+            try await playLastSeconds(ofEpisodeIn: "item")
+            noSignal.withLock { $0 = true }
+            defer { noSignal.withLock { $0 = false } }
+            let stale = try await dueTry(what)  // the next episode's
+            retryWaits = []
+            try choose("chosen", book: isBook)
+            for index in 0...4 {
+                let run = try await dueTry("\(what) \(index)")
+                XCTAssertTrue(service.isBuffering, "\(what) \(index)")
+                XCTAssertNil(service.error, "\(what) \(index)")
+                XCTAssertEqual(service.audiobookSession?.book.id, "b", "\(what) \(index)")
+                if index == 0 {
+                    stale()  // the choice ended it
+                    XCTAssertNil(nextTry, what)
+                }
+                if index == 4 { noSignal.withLock { $0 = false } }
+                run()
+            }
+            XCTAssertEqual(retryWaits, [2, 4, 8, 15, 15], what)
+            try await waitForSound()
+            XCTAssertEqual(service.audiobookSession?.book.id, "chosen", what)
+            XCTAssertNil(service.error, what)
+        }
+    }
+
+    /// Not after 5 minutes, but then Play opens it; not after Stop or another
+    /// choice. A pause ends the tries, and Play opens it too.
+    func testAChoiceAtTheEndIsTriedOnlyForAWhile() async throws {
+        let opens = { [unowned self] in server.requests.filter { $0.path.contains("/play/chosen") }.count }
+        for way in ["later", "pause", "stop", "another"] {
+            service.stopFromUser()
+            service.error = nil
+            service.lastTeardownTime = .distantPast
+            try await playLastSeconds(ofEpisodeIn: "item")
+            noSignal.withLock { $0 = true }
+            defer { noSignal.withLock { $0 = false } }
+            _ = try await dueTry(way)  // the next episode's
+            try choose("chosen")
+            let run = try await dueTry(way)
+            noSignal.withLock { $0 = false }
+            let opened = opens()
+            switch way {
+            case "later": service.movingOnSince = service.movingOnSince?.addingTimeInterval(-301)
+            case "pause": service.togglePlayPause()
+            case "stop": service.stopFromUser()
+            default: try choose("other")
+            }
+            run()
+            if way == "another" {
+                try await waitForSound()
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                XCTAssertEqual(service.audiobookSession?.book.id, "other", way)
+                XCTAssertEqual(opens(), opened, way)
+                continue
+            }
+            try await assertSilent(for: 1.5, way)
+            XCTAssertEqual(opens(), opened, way)
+            XCTAssertNil(nextTry, way)
+            XCTAssertFalse(service.isBuffering, way)
+            if way == "stop" {
+                XCTAssertNil(service.audiobookSession, way)
+                continue
+            }
+            XCTAssertEqual(service.audiobookSession?.book.id, "b", way)
+            XCTAssertEqual(service.error, way == "later" ? "Couldn't open the next item" : nil, way)
+            service.resume()
+            try await waitForSound()
+            XCTAssertEqual(service.audiobookSession?.book.id, "chosen", way)
+        }
+    }
+
+    /// Offline a choice that isn't downloaded stops at once (PO decision krt),
+    /// and one while an episode plays fails as before: neither is tried again.
+    func testAChoiceIsNotTriedAgainOfflineOrWhilePlaying() async throws {
+        let settings = SettingsViewModel(audioPlayer: service, providerManager: .shared,
+                                         settingsFilename: "SleepTimerPlayerTests.json", automaticallyLoad: false)
+        let saved = service.settingsViewModel
+        service.settingsViewModel = settings
+        defer { service.settingsViewModel = saved }
+        for way in ["offline", "playing"] {
+            service.stopFromUser()
+            service.error = nil
+            service.lastTeardownTime = .distantPast
+            settings.settings.offlineMode = way == "offline"
+            if way == "offline" {
+                try await playLastSeconds(ofEpisodeIn: "item")
+                try await wait(15, "for the next one to fail") { service.error != nil }  // not downloaded either
+                service.error = nil
+            } else {
+                let this = ABSEpisodeDTO(id: "b", title: "This", duration: length, pubDate: "Mon, 01 Jan 2024 00:00:00 +0000")
+                let next = ABSEpisodeDTO(id: "next", title: "Next", duration: length, pubDate: "Tue, 02 Jan 2024 00:00:00 +0000")
+                try await playPodcast(PodcastPlaybackContext(libraryItemId: "item", showTitle: "Show", episodes: [this, next]))
+                noSignal.withLock { $0 = true }
+            }
+            defer { noSignal.withLock { $0 = false } }
+            retryWaits = []
+            try choose("chosen")
+            try await wait(8, "for the error, \(way)") { service.error != nil }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            XCTAssertNil(nextTry, way)
+            XCTAssertEqual(retryWaits, [], way)
+            if way == "offline" {
+                XCTAssertEqual(service.error, "This episode isn't downloaded for offline listening.")
+                XCTAssertFalse(service.isBuffering)
+            }
+            if way == "playing" {
+                // Its end opens the next episode, not the failed choice.
+                noSignal.withLock { $0 = false }
+                service.audiobookFileEnded()
+                try await waitForSound()
+                XCTAssertEqual(service.audiobookSession?.book.id, "next")
+            }
+        }
+        settings.settings.offlineMode = false
+    }
+
     /// Neither a book nor an episode that takes long to open starts after a
     /// station was chosen, or after the sleep timer fired.
     func testASlowOpenComesTooLate() async throws {

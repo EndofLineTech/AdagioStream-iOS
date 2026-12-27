@@ -221,6 +221,8 @@ extension AudioPlayerService {
         error = nil
         movingOnSince = nil
         markChoice()
+        chosenNext = nil
+        openingChoice = { [weak self] in self?.playAudiobook(book, via: api, startGlobalTime: startGlobalTime) }
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -391,6 +393,8 @@ extension AudioPlayerService {
         error = nil
         movingOnSince = nil
         markChoice()
+        chosenNext = nil
+        openingChoice = { [weak self] in self?.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: startGlobalTime) }
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one
@@ -573,9 +577,20 @@ extension AudioPlayerService {
     /// The next episode, which nobody chose, shows Buffering and is tried again
     /// for 5 minutes, as on Android (beads_mobilemusic-d56f). Pause, Stop, a
     /// choice or the sleep timer change `playbackGeneration`, which ends that.
+    /// So is the listener's own choice once an episode has ended, as on Android
+    /// (beads_mobilemusic-afgv). Offline nothing is tried again.
     private func openingFailed(_ message: String, tryAgain: Bool = true) {
         openingGeneration = nil
-        if tryAgain, let session = audiobookSession, session.phase == .ended, case .podcast = session.kind, let since = movingOnSince {
+        let chosen = openingChoice
+        openingChoice = nil
+        if tryAgain, !(settingsViewModel?.settings.offlineMode ?? false),
+           let session = audiobookSession, session.phase == .ended, case .podcast = session.kind,
+           let since = movingOnSince ?? chosen.map({ _ in Date() }) {
+            if let chosen {
+                if movingOnSince == nil { nextTries = 0 }  // a new choice: its own 5 minutes
+                chosenNext = chosen
+                movingOnSince = since
+            }
             return tryNextAgain(since: since)
         }
         if let session = audiobookSession, session.phase != .ready {
@@ -817,6 +832,13 @@ extension AudioPlayerService {
         movingOnSince = Date()
         nextTries = 0
 
+        if let chosen = chosenNext {
+            log.log("audiobook: item ended — opening the listener's choice again", category: .player)
+            chosen()
+            if openingGeneration == playbackGeneration { chosenNext = chosen }  // still comes next while it opens
+            return
+        }
+
         if case .podcast(let episodeId, let context) = session.kind {
             let api = session.api
             let owner = api.auth.providerID  // read now: the next item may be on another account (oi1h)
@@ -846,6 +868,7 @@ extension AudioPlayerService {
                     let since = self.movingOnSince
                     self.playPodcastEpisode(next, via: api, context: context)
                     self.movingOnSince = since  // not the listener's choice
+                    self.openingChoice = nil
                 } else {
                     self.log.log("podcast: reached end of show \"\(context.showTitle ?? context.libraryItemId)\"", category: .player)
                     self.stopAudiobook()

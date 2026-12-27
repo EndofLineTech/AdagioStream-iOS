@@ -160,6 +160,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             sleepHold = nil
             hasPlayerEnded = false
             openingGeneration = nil
+            openingChoice = nil
+            chosenNext = nil
             if audiobookSession == nil { movingOnSince = nil }  // radio or music, say
         }
     }
@@ -398,6 +400,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     nonisolated static let nextRetryWaits: [TimeInterval] = [2, 4, 8, 15]
     /// Tries since the next episode was first asked for.
     internal var nextTries = 0
+    /// Opens the book or episode the listener chose last, while it is being opened.
+    internal var openingChoice: (@MainActor () -> Void)?
+    /// The listener's choice that couldn't be opened after an episode ended: it
+    /// comes next, not the episode after the ended one. Android's `chosenNext`
+    /// (beads_mobilemusic-afgv).
+    internal var chosenNext: (@MainActor () -> Void)?
     /// Test seam: runs a try to open the next episode after the wait.
     internal var retryNextAfter: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { wait, run in
         Task { @MainActor in
