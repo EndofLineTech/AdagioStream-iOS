@@ -8,6 +8,8 @@ final class DataDeletionErrorTests: XCTestCase {
     private let persistence = PersistenceService.shared
 
     /// A folder that can't be emptied stands where the favorites file goes: its delete fails.
+    /// The Keychain step is stubbed: CI builds unsigned, where every Keychain delete fails (-34018) and the
+    /// retry could never finish. `testTheKeychainReportsAFailedDelete` covers that step.
     func testAFailedStepIsReportedTheRestStillRunsAndTheRetryFinishes() async throws {
         let base = await persistence.baseDirectoryURL()
         let favorites = base.appendingPathComponent(Constants.StorageKeys.favorites)
@@ -67,6 +69,7 @@ final class DataDeletionErrorTests: XCTestCase {
             audioPlayer: .shared, providerManager: providers,
             settingsFilename: Constants.StorageKeys.settings, automaticallyLoad: false
         )
-        return await DataDeletionService.deleteAllData(settingsViewModel: settings, providerManager: providers)
+        return await DataDeletionService.deleteAllData(settingsViewModel: settings, providerManager: providers,
+                                                      deleteKeychain: { true })
     }
 }

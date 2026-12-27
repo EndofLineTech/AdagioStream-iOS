@@ -9,11 +9,13 @@ extension Notification.Name {
 struct DataDeletionService {
     static let incompleteKey = "incomplete"
     /// False when a step failed (parity-nhb, as Android): each step still runs, and running it all again is the retry.
+    /// `deleteKeychain`: a test seam; a test host built without signing (CI) has no Keychain to delete from.
     @MainActor @discardableResult
     static func deleteAllData(
         settingsViewModel: SettingsViewModel,
         providerManager: ProviderManager,
-        sxmMetadataService: SXMMetadataService? = nil
+        sxmMetadataService: SXMMetadataService? = nil,
+        deleteKeychain: () -> Bool = { KeychainService.deleteAll() }
     ) async -> Bool {
         var failed = false
         // 0. Playback — an open offline audiobook would queue its place again
@@ -37,7 +39,7 @@ struct DataDeletionService {
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read
-        AudiobookshelfAuth.deleteAllTokens { if !KeychainService.deleteAll() { failed = true } }
+        AudiobookshelfAuth.deleteAllTokens { if !deleteKeychain() { failed = true } }
 
         // 2. App Support files — all JSON data
         let persistence = PersistenceService.shared
