@@ -446,11 +446,17 @@ public final class DownloadManager: NSObject, ObservableObject {
     /// Returns the total number of bytes consumed by completed downloads.
     /// Computed from file sizes on disk — not from a stored value.
     /// Audiobook and episode copies count their files and cover, as Android's `sizeOf` (gjuk).
-    public func totalDownloadedBytes() -> Int64 {
+    /// Read off the main thread: SQLite and every file's size (gjuk).
+    public func totalDownloadedBytes() async -> Int64 {
+        let store = store
+        return await Task.detached(priority: .utility) { Self.bytesUsed(in: store) }.value
+    }
+
+    nonisolated private static func bytesUsed(in store: NavidromeStore) -> Int64 {
         let books = ((try? store.allAudiobookDownloads()) ?? []).reduce(Int64(0)) { total, record in
-            let cover = record.accountID.flatMap { Self.coverFileURL(recordID: record.id, accountID: $0) }
-                .flatMap { Self.storedPath(for: $0) }.flatMap(Self.storedFileSize) ?? 0
-            return total + cover + record.files.compactMap(\.localPath).compactMap(Self.storedFileSize).reduce(0, +)
+            let cover = record.accountID.flatMap { coverFileURL(recordID: record.id, accountID: $0) }
+                .flatMap { storedPath(for: $0) }.flatMap(storedFileSize) ?? 0
+            return total + cover + record.files.compactMap(\.localPath).compactMap(storedFileSize).reduce(0, +)
         }
         return ((try? store.totalDownloadedBytes()) ?? 0) + books
     }
@@ -731,32 +737,22 @@ public final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
-    /// Cover fetches only (gjuk): the cover URL carries the sign-in token, so nothing of the
-    /// request or its response is kept — no URLCache, cookies or credentials.
-    nonisolated static let coverSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.urlCredentialStorage = nil
-        config.httpCookieStorage = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config)
-    }()
-
-    /// Test seam: a cover's bytes. Errors are dropped unlogged (their text holds the URL).
-    var fetchCover: (URL) async throws -> Data = { try await DownloadManager.coverSession.data(from: $0).0 }
-
     /// Downloads whose cover was tried this launch (gjuk): one try each, a failure waits for the next launch.
     private var coverTried: Set<String> = []
 
-    /// pat9: keeps the cover (an episode's: its show's) beside the files, for CarPlay offline, when
-    /// it isn't there yet — as Android, which fetches it again whenever it is missing. Best effort:
-    /// a failure changes nothing. It goes with the copy's folder; no folder left (removed
-    /// meanwhile) → the write fails and nothing is recreated.
+    /// pat9: keeps the cover (an episode's: its show's) where `coverFileURL` says, for CarPlay
+    /// offline, when it isn't there yet — as Android, which fetches it again whenever it is missing.
+    /// Fetched with the token in the header, refreshed on a 401 (gjuk). Best effort: a failure
+    /// changes nothing; the error is dropped unlogged. Written only if the row is still there after
+    /// the fetch; a copy given an owner after r1kr (du1o) keeps its files in `abs/<id>/`, so its
+    /// own folder is made for the cover — deleting the copy removes that folder.
     private func saveCoverIfMissing(recordID: String, accountID: String, api: AudiobookshelfAPI) async {
         guard let cover = Self.coverFileURL(recordID: recordID, accountID: accountID),
               !FileManager.default.fileExists(atPath: cover.path),
-              let url = await api.coverURL(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: recordID)),
-              let data = try? await fetchCover(url), UIImage(data: data) != nil else { return }
+              let data = try? await api.coverData(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: recordID)),
+              UIImage(data: data) != nil,
+              (try? store.audiobookDownload(forBook: recordID, accountID: accountID)) != nil else { return }
+        try? FileManager.default.createDirectory(at: cover.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: cover)
     }
 
