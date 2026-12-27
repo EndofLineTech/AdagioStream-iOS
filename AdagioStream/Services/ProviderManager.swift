@@ -1709,6 +1709,12 @@ public final class ProviderManager: ObservableObject {
         providerGroupCounts[group] != nil
     }
 
+    /// Hide Group in the channel list's menu: only for real groups whose provider channels are
+    /// shown. A hidden group's custom part has no Hide, as on Android: it would show the group again.
+    public func offersHideGroup(_ group: String) -> Bool {
+        channelGroupingMode == .allGroups && canHideGroup(group) && isGroupEnabled(group)
+    }
+
     public func isGroupEnabled(_ group: String) -> Bool {
         guard let enabled = enabledGroups else { return true }
         return enabled.contains(group)

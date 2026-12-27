@@ -723,11 +723,15 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertTrue(manager.canHideGroup("Sports"))
         XCTAssertEqual(manager.providerGroupCounts["Sports"], 1) // what the switch controls
 
-        await manager.toggleGroupEnabled("Sports")
+        XCTAssertTrue(manager.offersHideGroup("Sports"))
+
+        await manager.toggleGroupEnabled("Sports") // Hide Group
         let sports = manager.channels.filter { $0.group == "Sports" }
         XCTAssertEqual(sports.map(\.isCustomPlaylist), [true])
+        // The custom part left on screen offers no Hide: it would show the provider's part again.
+        XCTAssertFalse(manager.offersHideGroup("Sports"))
 
-        await manager.toggleGroupEnabled("Sports")
+        await manager.toggleGroupEnabled("Sports") // Group Management's switch shows it again
         XCTAssertEqual(manager.channels.filter { $0.group == "Sports" }.count, 2)
         XCTAssertNil(manager.enabledGroups)
     }
@@ -771,6 +775,20 @@ final class GroupPreferenceTests: XCTestCase {
         manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["Sports"])])
         XCTAssertFalse(manager.isGroupEnabled("Sports"))
         XCTAssertEqual(manager.channels.filter { $0.group == "Sports" }.map(\.isCustomPlaylist), [true])
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["News"])
+    }
+
+    /// With nothing hidden, no group counts as hidden: a favourite the provider lists later comes first.
+    func testFavoriteGroupComesFirstWhileNothingIsHidden() async throws {
+        let manager = makeManager(["A": ["Sports", "News"]])
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        await manager.toggleGroupFavorite("News")
+        XCTAssertNil(manager.enabledGroups)
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), ["News", "Sports"])
+        let names = Set(manager.visibleChannels.map(\.group))
+        XCTAssertEqual(names.sorted(by: manager.groupOrder(for: manager.visibleChannels)), ["News", "Sports"])
     }
 
     // MARK: - CarPlay search (beads_mobilemusic-4ie2)

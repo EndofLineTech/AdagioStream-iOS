@@ -120,7 +120,8 @@ struct GroupManagementView: View {
         return { providerManager.moveGroupFavorite(from: $0, to: $1) }
     }
 
-    /// None for a group of only custom channels: hiding never hides the user's own (parity-t68.49).
+    /// On and disabled for a group of only custom channels: hiding never hides the user's own
+    /// (parity-t68.49, as on Android).
     @ViewBuilder
     private func enableToggle(_ group: GroupInfo) -> some View {
         if providerManager.canHideGroup(group.name) {
@@ -132,6 +133,14 @@ struct GroupManagementView: View {
             .labelsHidden()
             .fixedSize()
             .accessibilityLabel("Enable \(group.name)")
+        } else {
+            Toggle("", isOn: .constant(true))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(true)
+                .accessibilityLabel("Enable \(group.name)")
+                .accessibilityHint("Your channels, always shown")
         }
     }
 
