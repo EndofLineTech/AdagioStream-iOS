@@ -26,7 +26,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     // Additive — currentChannel is kept exactly as-is; playbackSource mirrors
     // it.  Phase 1 always sets .radio; .library is reserved for d6q.2.
     @Published public var playbackSource: PlaybackSource? {
-        didSet { if let playbackSource { sleepTimer.itemChanged(to: playbackSource) } }
+        didSet {
+            guard let playbackSource else { return }
+            sleepTimer.itemChanged(to: playbackSource)
+            // Next or previous after a book or album stops: nothing, not the station before it (beads_mobilemusic-zwct).
+            if case .radio = playbackSource {} else { lastPlayedChannel = nil }
+        }
     }
 
     /// The item currently displayed in the Now Playing / mini-player UI.

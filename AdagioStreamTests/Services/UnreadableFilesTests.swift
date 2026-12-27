@@ -31,7 +31,8 @@ final class UnreadableFilesTests: XCTestCase {
         ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
     }
 
-    private let locked = "can't be read right now. Unlock the device and try again."
+    private let locked = "can't be read right now. Restart your phone and try again. "
+        + "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
     private struct Failure: Error {}
 
     // MARK: - Playlists
@@ -646,7 +647,7 @@ final class UnreadableFilesTests: XCTestCase {
             try await setReadable(true, file)
         }
         let all = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
-        XCTAssertEqual(all.providers.map(\.name), ["A"])
+        XCTAssertEqual(all.accounts.map(\.name), ["A"])
     }
 
     // MARK: - Helpers
