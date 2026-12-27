@@ -97,10 +97,14 @@ final class CarPlayDownloadsTests: XCTestCase {
         let type: NSObject.Type = CPInterfaceController.self
         let controller: CPInterfaceController = try XCTUnwrap(type.init() as? CPInterfaceController)
         let manager = CarPlayTemplateManager(interfaceController: controller, audioPlayer: .shared, providerManager: providers)
+        var alerts: [String] = []
+        manager.carAlertHook = { alerts.append($0) }
         let listedWith = try XCTUnwrap(providers.audiobookshelfAPI)
         XCTAssertNotNil(manager.tapAccount(of: listedWith))
+        XCTAssertEqual(alerts, [])
         providers.providers = []
         XCTAssertNil(manager.tapAccount(of: listedWith))
+        XCTAssertEqual(alerts, ["This account was removed."])
     }
 
     private func label(_ name: String, _ host: String, user: String = "bob") -> String {

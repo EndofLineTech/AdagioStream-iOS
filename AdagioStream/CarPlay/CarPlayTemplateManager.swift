@@ -359,6 +359,7 @@ class CarPlayTemplateManager: NSObject {
     }
 
     func presentPlaybackErrorAlert(_ message: String, short: String = "Playback Error") {
+        if let carAlertHook { return carAlertHook(message) }
         // The OK button owns its own alert: it dismisses whenever that alert is
         // the presented modal, whatever the manager's state says (like the
         // "Set Up Music" hint), so an orphaned alert can never have a dead OK.
@@ -551,6 +552,8 @@ class CarPlayTemplateManager: NSObject {
     var carStartHook: ((Channel) -> Void)?
     /// Test seam: the book the reconnect resume would start, before its fetch.
     var carBookStartHook: ((String) -> Void)?
+    /// Test seam: the message a playback error alert would show, instead of CarPlay (a bare controller throws).
+    var carAlertHook: ((String) -> Void)?
 
     /// The startup station and the reconnect resume don't start while this is on (parity-ejz, as Android #148, which
     /// asks the phone's call state). iOS sends no interruption when CarPlay launches the app cold or the app's audio
