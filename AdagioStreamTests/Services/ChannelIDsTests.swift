@@ -14,6 +14,8 @@ final class ChannelIDsTests: XCTestCase {
 
     /// What each account's server sends; nil fails.
     private var servers: [UUID: [Channel]?] = [:]
+    /// The stored custom playlists.
+    private var playlists: [CustomPlaylist] = []
     private let first = Provider(name: "First", type: ChannelIDsTests.xtream("one"))
     private let second = Provider(name: "Second", type: ChannelIDsTests.xtream("two"))
 
@@ -259,6 +261,69 @@ final class ChannelIDsTests: XCTestCase {
             let restarted = await load([first, twin])
             XCTAssertEqual(restarted.favoriteChannels.map(\.id), [twinFive.id])
         }
+    }
+
+    // MARK: - Custom-playlist copies (beads_mobilemusic-srbr: tied to their channel, as on Android)
+
+    /// Both accounts' channel 5 and a playlist copy of `copied`'s are starred, `first`'s first.
+    private func starCopy(of copied: (ProviderManager) -> Channel?, recordSource: Bool = true,
+                          _ accounts: [Provider]) async throws -> (ProviderManager, copy: Channel) {
+        let before = await load(accounts)
+        let source = try XCTUnwrap(copied(before))
+        let entry = CustomPlaylistEntry(name: "My five", streamURL: source.streamURL,
+                                        sourceChannelID: recordSource ? source.id : nil)
+        playlists = [CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "Mine", entries: [entry])])]
+        let manager = await load(accounts)
+        for account in accounts {
+            await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == account.id && $0.sourceID == "5" }))
+        }
+        let copy = try XCTUnwrap(manager.channels.first { $0.id == entry.id.uuidString })
+        await manager.toggleFavorite(copy)
+        return (manager, copy)
+    }
+
+    private func five(of account: Provider) -> (ProviderManager) -> Channel? {
+        { $0.channels.first { $0.providerID == account.id && $0.sourceID == "5" } }
+    }
+
+    func testAPlaylistCopyGoesWithTheAccountItWasCopiedFrom() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+        let (manager, copy) = try await starCopy(of: five(of: twin), [first, twin])
+        let twinFive = try XCTUnwrap(five(of: twin)(manager))
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id, twin.id])
+
+        // Un-starring the other account's channel leaves the copy.
+        await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
+        await assertFavorites([twinFive.id, copy.id])
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [twin.id])
+
+        // Its account deleted, the copy shows by itself; added again, it is that account's again.
+        await delete(twin, from: manager)
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [copy.id])
+        await addAgain(twin, to: manager)
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [twinFive.id])
+
+        // Un-starring its own channel un-stars it, as on Android, where they are one favourite.
+        await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.id == twinFive.id }))
+        await assertFavorites([])
+    }
+
+    /// A copy saved without its channel goes with the first channel with its address, as before.
+    func testAPlaylistCopyWithoutItsChannelGoesByAddress() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+        let (manager, _) = try await starCopy(of: five(of: twin), recordSource: false, [first, twin])
+        let twinFive = try XCTUnwrap(five(of: twin)(manager))
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id, twin.id])
+        await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
+        await assertFavorites([twinFive.id])
+    }
+
+    func testAnEntrySavedWithoutItsChannelStillReads() throws {
+        let json = #"{"id":"\#(UUID().uuidString)","name":"Five","streamURL":"http://example.com/one/5"}"#
+        let entry = try JSONDecoder().decode(CustomPlaylistEntry.self, from: Data(json.utf8))
+        XCTAssertNil(entry.sourceChannelID)
     }
 
     /// Invariant 4 of beads_mobilemusic-00um: an edit never swaps the account's scope, also to the
@@ -1010,7 +1075,8 @@ final class ChannelIDsTests: XCTestCase {
     private func load(_ accounts: [Provider]) async -> ProviderManager {
         let manager = ProviderManager(
             automaticallyLoad: false, settingsFilename: settingsFile,
-            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }), store: .inMemory()
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [playlists] in playlists }, playlistSaver: { _ in }),
+            store: .inMemory()
         )
         manager.sxmChannelMatcher = { _, _ in }
         manager.providerChannelLoader = { [unowned self] provider in
