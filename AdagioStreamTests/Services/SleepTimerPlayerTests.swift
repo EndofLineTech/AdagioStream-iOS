@@ -441,12 +441,13 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertEqual(timer, .minutes(5))
     }
 
-    /// A long call has stopped the track, which is waiting to come back, when
+    /// A long call has paused the track in place (emso), which is waiting to come back, when
     /// the car connects.
     func testStartupStationLeavesAnInterruptedTrackAlone() async throws {
         try await playTracks()
         try await post(.began)
-        try await wait(4, "for the long-call stop") { !service.hasActivePlayback }
+        try await wait(4, "for the long-call pause") { !service.isActiveSession }
+        XCTAssertEqual(service.currentTrack?.id, "a", "still loaded")
         let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
         XCTAssertFalse(service.playStartupStation(startup, in: [startup]), "during the call")
         try await post(.ended, shouldResume: true)
@@ -1101,9 +1102,8 @@ final class SleepTimerPlayerTests: XCTestCase {
         let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
                                       loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
         try await post(.began)
-        try await wait(6, "for the long-call stop") { !service.hasActivePlayback }
-        try await post(.ended, shouldResume: true)
-        XCTAssertNotNil(service.interruptedSource)
+        try await wait(6, "for the long-call pause") { !service.isActiveSession }
+        try await post(.ended, shouldResume: true)  // the song comes back in half a second
         noSignal.withLock { $0 = true }
         defer { noSignal.withLock { $0 = false } }
         service.playAudiobook(Audiobook(id: "x", libraryItemId: "x", libraryId: "L", title: "X", updatedAt: 0),
@@ -1111,8 +1111,11 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await wait(8, "for the error") { service.error != nil }
         try await assertSilent(for: 1)
         XCTAssertNil(service.interruptedSource)
+        // The song the call paused in place (emso) is still there, paused: nothing starts over it.
+        XCTAssertEqual(service.currentTrack?.id, "a")
         let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
-        XCTAssertTrue(service.playStartupStation(startup, in: [startup]))
+        XCTAssertFalse(service.playStartupStation(startup, in: [startup]))
+        try await assertSilent(for: 1)
     }
 
     func testPausingWhileABookOpens() async throws {
@@ -2068,6 +2071,47 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.playAudiobook(Audiobook(id: "again", libraryItemId: "again", libraryId: "L", title: "Book", updatedAt: 0), via: api)
         try await wait { service.audiobookSession?.sessionID == "fresh" }
         XCTAssertGreaterThan(service.audiobookGlobalTime, picked - 0.5, "the server says 0")
+    }
+
+    // MARK: beads_mobilemusic-emso (parity-t68.59): another app takes the sound for good
+
+    /// iOS sends no .ended, or one without shouldResume, before or after the ride-out: the song stays loaded and
+    /// paused at its place, the timer keeps its time, nothing starts anything, the car neither (as Android's
+    /// ResumptionPolicy), and Play goes on from there. A call's end with shouldResume still goes on with it.
+    func testAnotherAppTakingTheSoundKeepsTheSongPausedInPlace() async throws {
+        let startup = Channel(id: "startup", name: "Startup", streamURL: server.url("/live"))
+        for ending in ["none", "no resume", "early no resume", "call"] {
+            service.stopFromUser()
+            try await playTracks()
+            countDown(300)
+            try await wait(8, ending) { service.mediaPlayer.time.intValue > 5_000 }
+            try await post(.began)
+            let place = try XCTUnwrap(service.interruptedElapsedSeconds, ending)
+            if ending == "early no resume" { try await post(.ended) }
+            try await Task.sleep(nanoseconds: 1_500_000_000)  // past the ride-out, bufferDuration 1 s
+            if ending == "no resume" { try await post(.ended) }
+            if ending == "call" {
+                try await post(.ended, shouldResume: true)
+                try await waitForSound()
+                XCTAssertEqual(service.currentTrack?.id, "a", ending)
+                continue
+            }
+            service.sleepTimer.tick()
+            let left = remaining
+            try await assertSilent(for: 1.5, ending)
+            XCTAssertEqual(service.currentTrack?.id, "a", "still loaded, \(ending)")
+            XCTAssertEqual(service.trackElapsed, place, accuracy: 0.5, "at its place, \(ending)")
+            XCTAssertEqual(remaining, left, accuracy: 0.001, "the timer keeps its time, \(ending)")
+            XCTAssertFalse(service.playStartupStation(startup, in: [startup]), ending)
+            XCTAssertTrue(service.hasActivePlayback, "what the car's resume looks at, \(ending)")
+            service.resume()
+            try await waitForSound()
+            XCTAssertEqual(service.currentTrack?.id, "a", ending)
+            try await Task.sleep(nanoseconds: 1_500_000_000)  // past the seek
+            let now = NowPlayingInfoBuilder.elapsedSeconds(vlcTimeMs: service.mediaPlayer.time.intValue)
+            XCTAssertTrue((place - 0.5)...(place + 4) ~= now, "goes on from \(place), not \(now), \(ending)")
+            if ending == "none" { try await post(.ended) }  // rebalances the counts
+        }
     }
 
     // MARK: beads_mobilemusic-ri7v: a call or Siri during a book

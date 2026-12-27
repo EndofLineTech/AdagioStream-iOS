@@ -740,7 +740,7 @@ public final class ProviderManager: ObservableObject {
         providers.first { $0.id.uuidString == accountID }.flatMap(Self.audiobookshelfAPI(for:))
     }
 
-    private static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
+    static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
         guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
         let auth = AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
         return AudiobookshelfAPI(host: host, auth: auth)
@@ -1186,6 +1186,12 @@ public final class ProviderManager: ObservableObject {
     func channel(savedAs id: String) -> Channel? {
         let channelID = channelID(savedAs: id)
         return visibleChannels.first { $0.id == channelID }
+    }
+
+    /// As `channel(savedAs:)`, in hidden groups too: for the export.
+    func loadedChannel(savedAs id: String) -> Channel? {
+        let channelID = channelID(savedAs: id)
+        return rawChannels.first { $0.id == channelID }
     }
 
     /// For data saved with the name of its account. Only an older ID needs the name.

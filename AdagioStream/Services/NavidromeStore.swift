@@ -760,6 +760,12 @@ extension NavidromeStore {
         return record
     }
 
+    /// Delete All My Data: every book and episode row, of every account and of none. The files go with
+    /// the downloads folder (`DownloadManager.deleteAll`).
+    public func deleteAllAudiobookDownloads() throws {
+        try writer.write { db in _ = try AudiobookDownloadRecord.deleteAll(db) }
+    }
+
     /// Gives every row with no owner (saved before owners) to `accountID`, the
     /// only Audiobookshelf account (beads_mobilemusic-du1o, Android m4no). Only
     /// the owner changes: file paths are stored in the row, so files, place
