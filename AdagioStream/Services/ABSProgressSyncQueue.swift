@@ -341,11 +341,12 @@ public actor ABSProgressSyncQueue {
             persist()
         }
         var mine = pending.filter { Self.isFor($0, owner, accounts: accounts) }
-        // One without an owner may be for an account on another server: only one that has the item.
-        // The batch request is answered with 200 also for an item the server doesn't have.
+        // Only places for items the server has, also the account's own (Android's send, beads_mobilemusic-jkfw):
+        // the batch request is answered with 200 also for an item the server doesn't have, or no longer lets
+        // this user open. Held, the place goes if access comes back, or once it expires.
         var there: Set<String> = [], missing: Set<String> = []
         let asked = { (item: String) in "\(owner.account) \(owner.server) \(item)" }
-        for item in Set(mine.filter { $0.account == nil }.map(\.libraryItemId)) {
+        for item in Set(mine.map(\.libraryItemId)) {
             if itemsThere.contains(asked(item)) {
                 there.insert(item)
             } else if itemsMissing[asked(item)].map({ now().timeIntervalSince($0) < Self.askAgainAfter }) != true {
@@ -371,13 +372,13 @@ public actor ABSProgressSyncQueue {
         }
         guard deletedAt == run else { return false }
         // An old place for an item its server no longer has can never be sent, unless another account may take it.
-        let gone = !salted ? [] : mine.filter { $0.account == nil && missing.contains($0.libraryItemId) && isExpired($0)
+        let gone = !salted ? [] : mine.filter { missing.contains($0.libraryItemId) && isExpired($0)
             && !Self.isTaken($0, by: accounts, but: owner.account) }
         if !gone.isEmpty {
             pending.removeAll(where: gone.contains)
             persist()
         }
-        mine.removeAll { $0.account == nil && !there.contains($0.libraryItemId) }
+        mine.removeAll { !there.contains($0.libraryItemId) }
         guard !mine.isEmpty else { return true }
         // One per item and episode, the newest: an old one without an owner may be there too.
         let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }

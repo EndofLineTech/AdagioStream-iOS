@@ -106,7 +106,9 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { [sent, holdAnswers, answer] request in
             if holdAnswers.value { answer.wait() }
-            sent.update { $0.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")") }
+            let path = request.url?.path ?? ""
+            sent.update { $0.append("\(request.httpMethod ?? "") \(path)") }
+            if path.hasPrefix("/api/items/") { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }
             return .init(json: "{}")
         }
     }
@@ -134,7 +136,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
 
         await DataDeletionService.sendQueuedPlaces(via: [ann], queue: queue)
 
-        XCTAssertEqual(sent.value, ["PATCH /api/me/progress/batch/update"])
+        XCTAssertEqual(sent.value, ["GET /api/items/b", "PATCH /api/me/progress/batch/update"])
         let left = await queue.isEmpty
         XCTAssertTrue(left)
     }
@@ -252,7 +254,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
 
         await DataDeletionService.sendQueuedPlaces(via: [ann, bob], queue: queue)
 
-        XCTAssertEqual(sent.value, Array(repeating: "PATCH /api/me/progress/batch/update", count: 2))
+        XCTAssertEqual(sent.value.filter { $0.hasPrefix("PATCH") }, Array(repeating: "PATCH /api/me/progress/batch/update", count: 2))
         let left = await queue.isEmpty
         XCTAssertTrue(left)
     }

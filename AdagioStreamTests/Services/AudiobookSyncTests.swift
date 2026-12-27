@@ -225,7 +225,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
         MockURLProtocolHandler.responder = { [sent] request in
             if request.httpMethod == "GET" {  // whether the server has the item: only abs.example has them
                 let item = request.url?.lastPathComponent ?? ""
-                return request.url?.host == "abs.example" ? .init(json: #"{"id":"\#(item)"}"#) : .init(json: "{}", statusCode: 404)
+                return request.url?.host?.hasPrefix("abs.example") == true ? .init(json: #"{"id":"\#(item)"}"#) : .init(json: "{}", statusCode: 404)
             }
             let body = Self.body(of: request)
             sent.update { $0[request.url?.host ?? "", default: []].append(body.map { "\($0["libraryItemId"] ?? "")" }) }
@@ -1235,6 +1235,42 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await queue().deleteAll()
         XCTAssertNil(try? KeychainService.read(for: ABSPlaceSalt.keychainKey))
         XCTAssertNotEqual(ABSPlaceSalt.value(), before, "forgotten in memory too")
+    }
+
+    // MARK: beads_mobilemusic-jkfw: an owned place's item is checked too
+
+    /// An account's own place for an item it can no longer open (403) or that is gone (404) is held, not
+    /// sent: the batch answers 200 for it anyway. If access comes back, it goes then.
+    func testAnOwnedPlaceForAMissingItemIsHeld() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("revoked", daysOld: 1), via: ann)
+        await queue.enqueue(place("deleted", daysOld: 1), via: ann)
+        items.update { $0 = ["revoked": .init(json: "{}", statusCode: 403), "deleted": .init(json: "{}", statusCode: 404)] }
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId).sorted(), ["deleted", "revoked"], "held")
+
+        items.update { $0 = [:] }  // access is back
+        clock.update { $0 += ABSProgressSyncQueue.askAgainAfter + 1 }
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value.map { $0.sorted() }, [["deleted", "revoked"]])
+    }
+
+    /// An owned place whose item is still missing after 90 days can never be sent: it goes, as on Android.
+    func testAnOldOwnedPlaceForAMissingItemGoes() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("gone", daysOld: 91), via: ann)
+        await queue.enqueue(place("young", daysOld: 89), via: ann)
+        items.update { $0 = ["gone": .init(json: "{}", statusCode: 404), "young": .init(json: "{}", statusCode: 404)] }
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId), ["young"])
     }
 
     /// No answer says nothing of the item: the flush stops and nothing goes.
