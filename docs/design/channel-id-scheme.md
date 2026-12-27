@@ -106,7 +106,7 @@ Two channels in one playlist collide only when they have the same name, the same
 | Case | Behaviour |
 |---|---|
 | Password changed *before* the first load after the update | The legacy ID computed from the new address doesn't match the stored one. Those keys stay stored but hidden, the same outcome as today. From then on, password changes are harmless. (Q2) |
-| Same playlist on two accounts | Each account's channels map within its own scope. iOS accounts with the same login share a scope, so they produce the same mapping. Android maps per `accountId`. |
+| Same playlist on two accounts | Each account's channels map within its own scope. Both apps map per account, also for accounts with the same login (iOS: beads_mobilemusic-00um). |
 | Playlist fails to load | No mapping for that account. Its keys stay legacy until a later successful load, and other accounts migrate normally. |
 | Empty load (0 channels, or a failed parse) | Counts as failed: no mapping, nothing written. **Favourites are never wiped.** |
 | Account off / disabled | Migrates when it next loads. |

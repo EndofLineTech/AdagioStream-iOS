@@ -128,31 +128,96 @@ final class ChannelIDsTests: XCTestCase {
         }
     }
 
-    // MARK: - Exact copies
+    // MARK: - Accounts with one login (beads_mobilemusic-00um: favourites are per account)
 
-    func testTheSameAccountAddedTwiceIsListedOnce() async throws {
-        try await persistence.save(["2"], to: Keys.favorites)
+    func testTwoAccountsWithTheSameLoginKeepTheirOwnFavourites() async throws {
         let twin = Provider(name: "Again", type: first.type)
-        servers = [first.id: channels("one", 1, 2), twin.id: channels("one", 1, 2)]
-        let both = await load([first, twin])
-        XCTAssertEqual(both.channels.map(\.id), ["1", "2"])
+        servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+        let (manager, model) = try await starFive(of: twin, [first, twin])
+        XCTAssertEqual(manager.channels.map(\.name), ["one 1", "one 5", "one 1", "one 5"])
+        XCTAssertEqual(Set(manager.channels.map { Channel.scope(ofSaved: $0.id) }).count, 2)
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [twin.id])
+        let restarted = await load([first, twin])
+        XCTAssertEqual(restarted.favoriteChannels.map(\.providerID), [twin.id])
 
-        // The favourite shows with either of them, whichever account it was saved with.
-        var off = first
+        // The star never shows on the other account: with the twin off, or deleted.
+        var off = twin
         off.isEnabled = false
-        let manager = await load([off, twin])
-        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 2"])
-        await manager.toggleFavorite(manager.channels[0])
-        let again = await load([first, twin])
-        XCTAssertEqual(again.favoriteChannels.map(\.name), ["one 2", "one 1"])
+        assertFive(is: nil, await load([first, off]), model)
+        await delete(twin, from: manager)
+        assertFive(is: nil, manager, model)
+        // A new account with the login gets the deleted one's favourites back.
+        await addAgain(twin, to: manager)
+        assertFive(is: "one 5", manager, model)
+        XCTAssertNotEqual(manager.favoriteChannels.first?.providerID, first.id)
+    }
 
-        // Deleting the first one leaves the other's channels as favourites.
-        let deleted = await again.deleteProvider(first)
-        XCTAssertTrue(deleted)
-        await again.loadChannels()
-        XCTAssertEqual(again.favoriteChannels.map(\.name), ["one 2", "one 1"])
-        // Both had the same IDs, so nothing needed rewriting.
-        await assertFavorites(["2", "1"])
+    /// Several deleted accounts with one login: an account added again takes the earliest
+    /// free scope of its login; an account that is there never gives its scope up.
+    func testAccountsWithOneLoginDeletedAndAddedAgain() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+        let manager = await load([first, twin])
+        await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == first.id && $0.sourceID == "5" }))
+        await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == twin.id && $0.sourceID == "1" }))
+        let saved = await favorites()
+        for account in [twin, first] { await delete(account, from: manager) }
+        await addAgain(first, to: manager)
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5"])
+        await addAgain(first, to: manager)
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5", "one 1"])
+        XCTAssertEqual(Set(manager.favoriteChannels.map(\.providerID)).count, 2)
+        // A third one starts empty: neither of the others gives its scope up.
+        await addAgain(first, to: manager)
+        XCTAssertEqual(manager.channels.count, 6)
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5", "one 1"])
+        await assertFavorites(saved)
+    }
+
+    /// Before beads_mobilemusic-00um accounts with one login shared its scope. The first of them
+    /// in the list keeps it and the favourites; the others start empty. Nothing is rewritten.
+    func testAnUpdateLeavesSharedFavouritesWithTheFirstAccount() async throws {
+        let third = Provider(name: "Third", type: Self.xtream("three"))
+        let firstTwin = Provider(name: "Again", type: first.type)
+        let secondTwin = Provider(name: "Again", type: second.type)
+        servers = [first.id: channels("one", 1, 5), firstTwin.id: channels("one", 1, 5), second.id: channels("two", 1, 5),
+                   secondTwin.id: channels("two", 1, 5), third.id: channels("three", 1, 5)]
+        let old = await load([first, second, third])
+        for channel in old.channels where channel.sourceID == "5" { await old.toggleFavorite(channel) }
+        await delete(third, from: old)
+        let saved = await favorites()
+        try await makeRecordOlder(sharing: [firstTwin.id: first.id, secondTwin.id: second.id])
+
+        var manager = old
+        for _ in 0..<2 { // also after a restart
+            manager = await load([first, firstTwin, second, secondTwin])
+            XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id, second.id])
+            XCTAssertEqual(Set(manager.channels.map { Channel.scope(ofSaved: $0.id) }).count, 4)
+            await assertFavorites(saved)
+        }
+        // A login deleted before the update still gets its favourites back.
+        await addAgain(third, to: manager)
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5", "two 5", "three 5"])
+        await assertFavorites(saved)
+    }
+
+    /// Invariant 4 of beads_mobilemusic-00um: an edit never swaps the account's scope, also to the
+    /// login of a deleted account or of another account.
+    func testAnEditedAccountKeepsItsOwnFavourites() async throws {
+        let gone = Provider(name: "Gone", type: Self.xtream("three"))
+        servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5), gone.id: channels("three", 1, 5)]
+        let (manager, model) = try await starFive(of: first, [first, second, gone])
+        await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == gone.id && $0.sourceID == "1" }))
+        await delete(gone, from: manager)
+        for login in ["three", "two"] {
+            var edited = try XCTUnwrap(manager.providers.first { $0.id == first.id })
+            edited.type = Self.xtream(login)
+            servers[first.id] = channels(login, 1, 5)
+            let updated = await manager.updateProvider(edited)
+            XCTAssertTrue(updated)
+            assertFive(is: "\(login) 5", manager, model)
+            XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id], login)
+        }
     }
 
     func testTheSameStreamInAnotherGroupIsNoCopy() async {
@@ -172,7 +237,9 @@ final class ChannelIDsTests: XCTestCase {
         """)
         servers = [first.id: playlist, second.id: playlist]
         let manager = await load([first, second])
-        XCTAssertEqual(manager.channels.map(\.id), ["x", "x#2"])
+        // Each account's are listed, also when two send the same (beads_mobilemusic-00um).
+        XCTAssertEqual(manager.channels.map(\.sourceID), ["x", "x#2", "x", "x#2"])
+        XCTAssertEqual(manager.channels.prefix(2).map(\.id), ["x", "x#2"])
     }
 
     // MARK: - Saved data
@@ -602,12 +669,13 @@ final class ChannelIDsTests: XCTestCase {
     func testDeletingOneOfTwoIdenticalAccounts() async throws {
         let firstTwin = Provider(name: "Again", type: first.type)
         let secondTwin = Provider(name: "Again", type: second.type)
-        let cases = [
-            ("twin of the first", first, [first, firstTwin], "one 5"),
-            ("the twin itself", firstTwin, [first, firstTwin], "one 5"),
-            ("another account before the twin", first, [first, second, firstTwin], "one 5"),
-            ("twin of the second", second, [first, second, secondTwin], "two 5"),
-            ("twin before another account", second, [first, secondTwin, second], "two 5")
+        // The star is on the first account in the list with the deleted one's login.
+        let cases: [(String, Provider, [Provider], String?)] = [
+            ("starred one", first, [first, firstTwin], nil),
+            ("the twin", firstTwin, [first, firstTwin], "one 5"),
+            ("starred one, another account before the twin", first, [first, second, firstTwin], nil),
+            ("starred one of the second", second, [first, second, secondTwin], nil),
+            ("the second, its twin starred", second, [first, secondTwin, second], "two 5")
         ]
         for (name, deleted, accounts, five) in cases {
             for isDuringALoad in [false, true] {
@@ -630,7 +698,8 @@ final class ChannelIDsTests: XCTestCase {
         }
     }
 
-    /// The second account became the same as the first by editing it.
+    /// The second account became the same as the first by editing it. Its own scope stays, so
+    /// the first one's favourites go with the first one (beads_mobilemusic-00um).
     func testDeletingAnAccountAnotherOneWasChangedTo() async throws {
         servers = [first.id: channels("one", 1, 5), second.id: channels("two", 1, 5)]
         let (manager, model) = try await starFive(of: first, [first, second])
@@ -640,7 +709,7 @@ final class ChannelIDsTests: XCTestCase {
         let updated = await manager.updateProvider(edited)
         XCTAssertTrue(updated)
         await delete(first, from: manager)
-        assertFive(is: "one 5", manager, model)
+        assertFive(is: nil, manager, model)
     }
 
     func testChangingOneOfTwoIdenticalAccountsKeepsAllChannels() async throws {
@@ -653,11 +722,9 @@ final class ChannelIDsTests: XCTestCase {
         let updated = await manager.updateProvider(edited)
         XCTAssertTrue(updated)
         XCTAssertEqual(manager.channels.map(\.name), ["other 1", "other 5", "one 1", "one 5"])
-        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["one 5"])
-        XCTAssertEqual(model.settings.startupStreamID.flatMap(manager.channel(savedAs:))?.name, "one 5")
-        // The station was picked on the login that stayed; the account name doesn't move it.
-        let station = try XCTUnwrap(model.settings.carPlayReconnectSpecificChannel)
-        XCTAssertEqual(manager.channel(savedAs: station.channelID, account: station.providerName)?.name, "one 5")
+        // The edited account keeps its own favourites (beads_mobilemusic-00um).
+        assertFive(is: "other 5", manager, model)
+        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id])
     }
 
     // MARK: - Taps at a bad moment
@@ -744,11 +811,11 @@ final class ChannelIDsTests: XCTestCase {
 
     // MARK: - The reviewer's fuzz property
 
-    /// Random adds, deletes, edits, stars and restarts. Two accounts with different logins
-    /// never share a scope. A star stays with its account through edits of its server or user
-    /// name (unless another account still has the old login, or the new one had a scope), shows
-    /// no other login's channel, and shows while an account with its login is there.
-    func testTwoLoginsNeverShareIDsAndAStarNeverMoves() async throws {
+    /// Random adds, deletes, edits, stars and restarts. Two accounts never share a scope, also
+    /// with one login (beads_mobilemusic-00um). A star stays with its account through edits of
+    /// its server or user name, shows no other account's channel, and shows while its scope's
+    /// account is there.
+    func testTwoAccountsNeverShareIDsAndAStarNeverMoves() async throws {
         var random = SplitMix(seed: 55)
         for run in 0..<40 {
             await clear()
@@ -757,10 +824,8 @@ final class ChannelIDsTests: XCTestCase {
             var model = ScopeModel()
             var starScope: [String: Int] = [:] // saved ID → scope in `model`
             var steps: [String] = []
-            // Apart from the model: stars on each account, and the logins this device has seen.
+            // Apart from the model: stars on each account.
             var starsOn: [UUID: Set<String>] = [:]
-            var loginOf: [UUID: String] = [:]
-            var seen: Set<String> = []
             for _ in 0..<9 {
                 let login = ["a", "b", "c"][random.next(3)]
                 let account = manager.providers.isEmpty ? nil : manager.providers[random.next(manager.providers.count)]
@@ -785,9 +850,9 @@ final class ChannelIDsTests: XCTestCase {
                     guard !unstarred.isEmpty else { continue }
                     let channel = unstarred[random.next(unstarred.count)]
                     await manager.toggleFavorite(channel)
-                    if await favorites().contains(channel.id) {
-                        starScope[channel.id] = model.scopes[Self.login(channel)]
-                        if let account = channel.providerID { starsOn[account, default: []].insert(channel.id) }
+                    if await favorites().contains(channel.id), let account = channel.providerID {
+                        starScope[channel.id] = model.held[account]
+                        starsOn[account, default: []].insert(channel.id)
                     }
                     steps.append("star \(channel.name)")
                 case 5:
@@ -803,34 +868,24 @@ final class ChannelIDsTests: XCTestCase {
                     steps.append("restore")
                 }
                 model.update(manager.providers.map { ($0.id, Self.login($0)) })
-                for account in manager.providers {
-                    let login = Self.login(account)
-                    guard let old = loginOf[account.id], old != login else { continue }
-                    let oldStays = manager.providers.contains { $0.id != account.id && Self.login($0) == old }
-                    if seen.contains(login) || oldStays { starsOn[account.id] = nil }
-                }
                 starsOn = starsOn.filter { id, _ in manager.providers.contains { $0.id == id } }
-                loginOf = Dictionary(uniqueKeysWithValues: manager.providers.map { ($0.id, Self.login($0)) })
-                seen.formUnion(loginOf.values)
                 let context = "run \(run): \(steps)"
-                var loginOfScope: [String: String] = [:]
+                var accountOfScope: [String: UUID?] = [:]
                 for channel in manager.channels {
                     let scope = String(channel.id.dropLast(channel.sourceID.count))
-                    let known = loginOfScope.updateValue(Self.login(channel), forKey: scope)
-                    XCTAssertTrue(known == nil || known == Self.login(channel), context)
+                    let known = accountOfScope.updateValue(channel.providerID, forKey: scope)
+                    XCTAssertTrue(known == nil || known == channel.providerID, context)
                 }
-                let present = Set(manager.providers.map(Self.login))
                 for (id, scope) in starScope {
-                    let holder = model.scopes.first { $0.value == scope }?.key
+                    let holder = model.held.first { $0.value == scope }?.key
                     let shown = manager.channel(savedAs: id)
-                    if let shown { XCTAssertEqual(Self.login(shown), holder, "\(context) \(id)") }
-                    if let holder, present.contains(holder) { XCTAssertNotNil(shown, "\(context) \(id) on \(holder)") }
+                    if let shown { XCTAssertEqual(shown.providerID, holder, "\(context) \(id)") }
+                    if let holder { XCTAssertNotNil(shown, "\(context) \(id) on \(holder)") }
                 }
-                // A star on an account shows its channel while the account is there, unless an
-                // edit gave it a login seen before, or another account kept its old login.
+                // A star on an account shows its channel while the account is there.
                 for account in manager.providers {
                     for id in starsOn[account.id] ?? [] {
-                        XCTAssertEqual(manager.channel(savedAs: id).map(Self.login), Self.login(account), "\(context) \(id) on \(account.id)")
+                        XCTAssertEqual(manager.channel(savedAs: id)?.providerID, account.id, "\(context) \(id) on \(account.id)")
                     }
                 }
                 for shown in manager.favoriteChannels {
@@ -843,29 +898,30 @@ final class ChannelIDsTests: XCTestCase {
 
     /// What the rules say about scopes, written out apart from the app's code.
     private struct ScopeModel {
-        var scopes: [String: Int] = [:] // login → scope
-        var accounts: [UUID: String] = [:] // account → its login at the last load
+        var held: [UUID: Int] = [:] // account → its scope
+        private var loginOf: [Int: String] = [:] // scope → its login at the last load
         private var made = 0
         private var plain: Int? // the scope of the unprefixed IDs: the first one made
-        /// The record is made again: only the plain scope's login keeps it, if an account has it.
+        /// The record is made again: only the plain scope's account keeps it, if it is there.
         mutating func restore() {
-            let owner = scopes.first { $0.value == plain && accounts.values.contains($0.key) }
-            scopes = owner.map { [$0.key: $0.value] } ?? [:]
-            accounts = [:]
-            plain = owner?.value ?? 0 // without an owner, no login gets the plain IDs again
+            let owner = held.first { $0.value == plain }
+            held = owner.map { [$0.key: $0.value] } ?? [:]
+            loginOf = loginOf.filter { $0.key == owner?.value }
+            plain = owner?.value ?? 0 // without an owner, no account gets the plain IDs again
         }
         mutating func update(_ current: [(id: UUID, login: String)]) {
+            held = held.filter { id, _ in current.contains { $0.id == id } }
             for (id, login) in current {
-                if let old = accounts[id], old != login, scopes[login] == nil, let scope = scopes[old],
-                   !current.contains(where: { $0.id != id && $0.login == old }) {
-                    scopes[login] = scope // edited: the account keeps its scope
-                    scopes[old] = nil
-                } else if scopes[login] == nil {
+                if let scope = held[id] {
+                    loginOf[scope] = login // edited or not: the account keeps its scope
+                } else if let free = loginOf.filter({ $0.value == login && !held.values.contains($0.key) }).keys.min() {
+                    held[id] = free // the earliest free scope of the login
+                } else {
                     made += 1
-                    scopes[login] = made // any new value
+                    loginOf[made] = login
+                    held[id] = made
                     if plain == nil { plain = made }
                 }
-                accounts[id] = login
             }
         }
     }
@@ -907,6 +963,25 @@ final class ChannelIDsTests: XCTestCase {
         manager.providers = accounts
         await manager.loadChannels()
         return manager
+    }
+
+    /// Turns the record into one stored before beads_mobilemusic-00um: one scope per login.
+    /// `sharing`: account → the account whose login, and so scope, it shares.
+    private func makeRecordOlder(sharing: [UUID: UUID]) async throws {
+        let url = await persistence.baseDirectoryURL().appendingPathComponent(recordFile)
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let scopes = try XCTUnwrap(record.removeValue(forKey: "scopes") as? [[String: Any]])
+        var logins: [String: Any] = [:]
+        var loginOf: [String: String] = [:]
+        for scope in scopes {
+            let login = try XCTUnwrap(scope["login"] as? String)
+            logins[login] = scope["scope"].map { ["scope": $0] } ?? [:]
+            if let account = scope["account"] as? String { loginOf[account] = login }
+        }
+        for (account, sharer) in sharing { loginOf[account.uuidString] = loginOf[sharer.uuidString] }
+        record["logins"] = logins
+        record["accounts"] = loginOf.flatMap { [$0.key, $0.value] } // how JSONEncoder stores [UUID: String]
+        try JSONSerialization.data(withJSONObject: record).write(to: url)
     }
 
     private func settings(startup: String, station: String, _ account: String) -> AppSettings {

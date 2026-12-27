@@ -1174,9 +1174,9 @@ public final class ProviderManager: ObservableObject {
     /// The ID of the channel a saved ID stands for; `id` itself when there is none.
     func channelID(savedAs saved: String) -> String {
         let id = movedIDs[saved] ?? saved
-        if channelIndex.contains(id) { return channelIndex.shownID(id) }
+        if channelIndex.contains(id) { return id }
         guard idRecord.olderIDs.contains(id) else { return id }
-        return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID).map(channelIndex.shownID) ?? id
+        return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID) ?? id
     }
 
     func channel(savedAs id: String) -> Channel? {
