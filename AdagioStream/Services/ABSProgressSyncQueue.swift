@@ -130,8 +130,9 @@ public actor ABSProgressSyncQueue {
 
     // MARK: - Queue ops
 
-    /// Delete All My Data.
-    func deleteAll() {
+    /// Delete All My Data. False when the file is still there (parity-nhb).
+    @discardableResult
+    func deleteAll() -> Bool {
         pending = []
         sent = [:]
         itemsThere = []
@@ -140,6 +141,7 @@ public actor ABSProgressSyncQueue {
         deletedAt = Int64(Date().timeIntervalSince1970 * 1000)
         isLoaded = true
         persist()
+        return !FileManager.default.fileExists(atPath: fileURL.path)
     }
 
     /// Adds (or supersedes) a book's progress, played with `api`'s account, and persists it.
