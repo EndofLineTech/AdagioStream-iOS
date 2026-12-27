@@ -47,7 +47,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         nowPlaying != nil || currentAudiobook != nil
     }
 
-    /// Plays the station set to start with the car (only there: vk0a). The accounts may
+    /// Plays the station set to start with the app or the car. The accounts may
     /// have taken a while to load, so this is where it's checked that nothing
     /// is loaded by now, paused or not, or waiting for a call to end.
     @discardableResult

@@ -9,6 +9,7 @@ struct ContentView: View {
     @EnvironmentObject var sxmService: SXMMetadataService
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
+    @State private var hasAttemptedStartupStream = false
     @State private var splashOpacity: Double = 1
     @State private var sharedURLEntry: SharedURLEntry?
     @State private var showingSetup = false
@@ -53,6 +54,7 @@ struct ContentView: View {
                 .allowsHitTesting(splashOpacity > 0)
         }
         .task { await dismissSplashWhenReady() }
+        .task { await performStartupStream() }
         .onChange(of: scenePhase) { _, newValue in
             if newValue == .active {
                 checkForSharedURLs()
@@ -203,6 +205,31 @@ struct ContentView: View {
             showingSetup = true
         } else if settingsViewModel.hasLoadedSettings, !settingsViewModel.settings.hasSeenTabReorgTip {
             showingTabReorgTip = true
+        }
+    }
+
+    private func performStartupStream() async {
+        guard !hasAttemptedStartupStream else { return }
+        hasAttemptedStartupStream = true
+
+        await settingsViewModel.loadSettings()
+        guard let startupID = settingsViewModel.settings.startupStreamID else { return }
+
+        // If channels are already loaded, play immediately
+        let visible = providerManager.visibleChannels
+        if let channel = providerManager.channel(savedAs: startupID) {
+            audioPlayer.playStartupStation(channel, in: visible)
+            return
+        }
+
+        // Wait for channels to load
+        for await _ in providerManager.$channels.values {
+            let vis = providerManager.visibleChannels
+            guard !vis.isEmpty else { continue }
+            if let channel = providerManager.channel(savedAs: startupID) {
+                audioPlayer.playStartupStation(channel, in: vis)
+            }
+            return
         }
     }
 }
