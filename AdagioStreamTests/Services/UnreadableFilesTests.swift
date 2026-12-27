@@ -174,21 +174,26 @@ final class UnreadableFilesTests: XCTestCase {
         XCTAssertEqual(songs.saveError?.hasPrefix("Failed to save loved songs: "), true)
     }
 
-    /// The groups of playlists read late are not new: what the user hid stays hidden.
+    /// The groups of playlists read late are not new: the provider group the user hid stays
+    /// hidden; only the custom channels of that name show (parity-t68.49).
     func testHiddenPlaylistGroupStaysHiddenAfterALockedStart() async throws {
         try await persistence.save(["Shown"], to: Keys.enabledGroups)
         let stored = [CustomPlaylist(name: "P", groups: ["Shown", "Hidden"].map(group))]
         try await persistence.save(stored, to: Keys.customPlaylists)
         try await setReadable(false, Keys.customPlaylists)
         let manager = makeManager(playlists: CustomPlaylistManager())
-        manager.providers = []
+        manager.providerChannelLoader = { _ in
+            [Channel(id: "h", name: "h", streamURL: URL(string: "https://example.com/h")!, group: "Hidden")]
+        }
         await manager.loadPersistedSettings()
-        await manager.loadChannelsWithoutProviders()
+        await manager.loadChannels()
         XCTAssertFalse(manager.hasLoadedCompleteRawChannelGroupInventory)
 
         try await setReadable(true, Keys.customPlaylists)
         await manager.loadChannels()
-        XCTAssertEqual(manager.channels.map(\.group), ["Shown"])
+        XCTAssertEqual(manager.channels.map(\.group), ["Shown", "Hidden"])
+        XCTAssertEqual(manager.channels.map(\.isCustomPlaylist), [true, true])
+        XCTAssertFalse(manager.isGroupEnabled("Hidden"))
         XCTAssertTrue(manager.hasLoadedCompleteRawChannelGroupInventory)
     }
 
@@ -511,6 +516,7 @@ final class UnreadableFilesTests: XCTestCase {
             MockURLProtocolHandler.reset()
             addTeardownBlock { MockURLProtocolHandler.reset() }
             MockURLProtocolHandler.responder = { request in
+                if request.httpMethod == "GET" { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }  // the item is there
                 sent += Self.body(of: request).map(\.libraryItemId)
                 return .init(json: "{}")
             }
@@ -542,6 +548,7 @@ final class UnreadableFilesTests: XCTestCase {
         MockURLProtocolHandler.reset()
         addTeardownBlock { MockURLProtocolHandler.reset() }
         MockURLProtocolHandler.responder = { request in
+            if request.httpMethod == "GET" { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }  // the item is there
             sent += Self.body(of: request).map(\.libraryItemId)
             return .init(json: "{}")
         }

@@ -248,8 +248,7 @@ struct ChannelListView: View {
                                 systemImage: group.isFavorite ? "star.slash" : "star"
                             )
                         }
-                        // The other modes show account names here, which can't be hidden as groups.
-                        if providerManager.channelGroupingMode == .allGroups {
+                        if providerManager.offersHideGroup(group.name) {
                             Button {
                                 Task { await providerManager.toggleGroupEnabled(group.name) }
                             } label: {

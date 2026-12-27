@@ -89,6 +89,8 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var channelCountByProvider: [UUID: Int] = [:]
     @Published public private(set) var sortedVisibleGroups: [ChannelGroup] = []
     @Published public private(set) var allGroupCounts: [String: Int] = [:]
+    /// Provider channels per group: the ones hiding the group hides.
+    @Published public private(set) var providerGroupCounts: [String: Int] = [:]
     /// Exact group names from the last complete provider + custom playlist
     /// channel inventory. Set identity preserves case and whitespace.
     @Published public private(set) var availableRawChannelGroupNames: Set<String> = []
@@ -646,6 +648,7 @@ public final class ProviderManager: ObservableObject {
             rawChannels = []
             channels = []
             allGroupCounts = [:]
+            providerGroupCounts = [:]
             error = nil
             await loadChannelsWithoutProviders()
         }
@@ -1229,9 +1232,9 @@ public final class ProviderManager: ObservableObject {
     /// The ID of the channel a saved ID stands for; `id` itself when there is none.
     func channelID(savedAs saved: String) -> String {
         let id = movedIDs[saved] ?? saved
-        if channelIndex.contains(id) { return channelIndex.shownID(id) }
+        if channelIndex.contains(id) { return id }
         guard idRecord.olderIDs.contains(id) else { return id }
-        return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID).map(channelIndex.shownID) ?? id
+        return channelIndex.otherAccountsIDs(for: id).first(where: idRecord.mayShowOlderID) ?? id
     }
 
     func channel(savedAs id: String) -> Channel? {
@@ -1504,12 +1507,15 @@ public final class ProviderManager: ObservableObject {
         // Compute all group counts (including disabled groups) for management UI
         let grouped = Dictionary(grouping: rawChannels, by: \.group)
         allGroupCounts = grouped.mapValues(\.count)
+        providerGroupCounts = Dictionary(grouping: providerRawChannels, by: \.group).mapValues(\.count)
 
         // Show groups the user just created. The first list seen is the stored one:
         // a group hidden there stays hidden. Playlists that can't be read yet don't count.
         if customPlaylistManager.problem == nil {
             let names = Set(playlists.flatMap(\.groups).map(\.name))
-            if let known = knownCustomGroups { newCustomGroups.formUnion(names.subtracting(known)) }
+            if let known = knownCustomGroups {
+                newCustomGroups.formUnion(names.subtracting(known).subtracting(providerGroupCounts.keys))
+            }
             knownCustomGroups = names
         }
         savedEnabledGroups?.formUnion(newCustomGroups)
@@ -1566,7 +1572,7 @@ public final class ProviderManager: ObservableObject {
         if newValue {
             if !favoriteOrder.contains(where: { channelID(savedAs: $0) == channel.id }) { favoriteOrder.append(channel.id) }
         } else {
-            // Exact copies share one Favorites row: remove them all, or the row comes back.
+            // Copies in the row (same account or custom playlist) go too, or the row comes back.
             let ids = favoriteRows().first { $0.ids.contains { channelID(savedAs: $0) == channel.id } }?.ids ?? [channel.id]
             for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
             favoriteOrder.removeAll(where: ids.contains)
@@ -1578,21 +1584,25 @@ public final class ProviderManager: ObservableObject {
     public var favoriteChannels: [Channel] { favoriteRows().map(\.channel) }
 
     /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that
-    /// collapsed into the row (same stream URL), in `favoriteOrder` order.
+    /// collapsed into the row (same stream URL), in `favoriteOrder` order. Copies
+    /// within one account and custom-playlist copies collapse; channels of two
+    /// accounts never do, so each account keeps its own star (beads_mobilemusic-00um).
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         // Deduplicate by stream URL — account channels take priority over custom playlist channels
-        var urlToIndex: [URL: Int] = [:]
         var rows: [(channel: Channel, ids: [String])] = []
         for id in favoriteOrder {
             guard let channel = channelMap[channelID(savedAs: id)] else { continue }
-            if let idx = urlToIndex[channel.streamURL] {
+            // ponytail: linear scan, Favorites lists are short
+            if let idx = rows.firstIndex(where: { row in
+                row.channel.streamURL == channel.streamURL && (row.channel.isCustomPlaylist || channel.isCustomPlaylist
+                    || row.channel.providerID == channel.providerID)
+            }) {
                 rows[idx].ids.append(id)
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
                     rows[idx].channel = channel
                 }
             } else {
-                urlToIndex[channel.streamURL] = rows.count
                 rows.append((channel, [id]))
             }
         }
@@ -1676,7 +1686,8 @@ public final class ProviderManager: ObservableObject {
         let present = savedEnabledGroups?.intersection(allGroupCounts.keys)
         if enabledGroups != present { enabledGroups = present }
         if let enabled = enabledGroups {
-            channels = rawChannels.filter { enabled.contains($0.group) }
+            // Hiding hides only the provider's channels, never the user's own (parity-t68.49, as on Android).
+            channels = rawChannels.filter { $0.isCustomPlaylist || enabled.contains($0.group) }
         } else {
             channels = rawChannels
         }
@@ -1694,16 +1705,8 @@ public final class ProviderManager: ObservableObject {
             groupKeyPath = \.sourceGroupKey
         }
         let grouped = Dictionary(grouping: channels, by: { $0[keyPath: groupKeyPath] })
-        let favOrder = favoriteGroupOrder
         let chanSort = channelSortOrder
-        let grpSort = groupSortOrder
-
-        // Build first-seen index for provider order of groups
-        var groupFirstIndex: [String: Int] = [:]
-        for (index, channel) in channels.enumerated() {
-            let name = channel[keyPath: groupKeyPath]
-            if groupFirstIndex[name] == nil { groupFirstIndex[name] = index }
-        }
+        let order = groupOrder(for: channels, by: groupKeyPath)
 
         sortedVisibleGroups = grouped.map { name, chans in
             let sortedChans: [Channel]
@@ -1719,11 +1722,32 @@ public final class ProviderManager: ObservableObject {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
             }
-            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favOrder.contains(name))
+            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favoriteGroupOrder.contains(name))
         }
-        .sorted { a, b in
-            let aFav = favOrder.firstIndex(of: a.name)
-            let bFav = favOrder.firstIndex(of: b.name)
+        .sorted { order($0.name, $1.name) }
+    }
+
+    /// Group order of the channel list, the Guide and CarPlay: favourites first, then `groupSortOrder`.
+    /// As on Android, a hidden group shown for its custom channels goes after every other group,
+    /// favourite or not, in playlist order.
+    func groupOrder(for channels: [Channel], by key: KeyPath<Channel, String> = \.group) -> (String, String) -> Bool {
+        let hidden = key == \Channel.group ? enabledGroups.map { Set(providerGroupCounts.keys).subtracting($0) } ?? [] : []
+        let favOrder = favoriteGroupOrder
+        let grpSort = groupSortOrder
+        // Build first-seen index for provider order of groups
+        var groupFirstIndex: [String: Int] = [:]
+        for (index, channel) in channels.enumerated() where groupFirstIndex[channel[keyPath: key]] == nil {
+            groupFirstIndex[channel[keyPath: key]] = index
+        }
+        return { a, b in
+            switch (hidden.contains(a), hidden.contains(b)) {
+            case (true, true): return (groupFirstIndex[a] ?? Int.max) < (groupFirstIndex[b] ?? Int.max)
+            case (true, false): return false
+            case (false, true): return true
+            case (false, false): break
+            }
+            let aFav = favOrder.firstIndex(of: a)
+            let bFav = favOrder.firstIndex(of: b)
             switch (aFav, bFav) {
             case let (.some(ai), .some(bi)): return ai < bi
             case (.some, .none): return true
@@ -1731,14 +1755,25 @@ public final class ProviderManager: ObservableObject {
             case (.none, .none):
                 switch grpSort {
                 case .providerOrder:
-                    return (groupFirstIndex[a.name] ?? Int.max) < (groupFirstIndex[b.name] ?? Int.max)
+                    return (groupFirstIndex[a] ?? Int.max) < (groupFirstIndex[b] ?? Int.max)
                 case .natural:
-                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                    return a.localizedStandardCompare(b) == .orderedAscending
                 case .alphabetical:
-                    return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                    return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
                 }
             }
         }
+    }
+
+    /// False for a group with only custom channels: hiding never hides the user's own channels.
+    public func canHideGroup(_ group: String) -> Bool {
+        providerGroupCounts[group] != nil
+    }
+
+    /// Hide Group in the channel list's menu: only for real groups whose provider channels are
+    /// shown. A hidden group's custom part has no Hide, as on Android: it would show the group again.
+    public func offersHideGroup(_ group: String) -> Bool {
+        channelGroupingMode == .allGroups && canHideGroup(group) && isGroupEnabled(group)
     }
 
     public func isGroupEnabled(_ group: String) -> Bool {
@@ -1856,7 +1891,7 @@ public final class ProviderManager: ObservableObject {
     /// group may just be missing, and would come back visible.
     @discardableResult
     private func collapseEnabledGroupsIfAll() -> Bool {
-        let groups = Set(allGroupCounts.keys)
+        let groups = Set(providerGroupCounts.keys) // the only groups that can be hidden
         guard let saved = savedEnabledGroups, !groups.isEmpty, saved.isSuperset(of: groups),
               areAllChannelAccountsLoaded else { return false }
         savedEnabledGroups = nil

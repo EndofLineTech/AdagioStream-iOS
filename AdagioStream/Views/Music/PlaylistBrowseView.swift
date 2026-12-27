@@ -13,6 +13,9 @@
 //
 //   PlaylistDetailView:
 //     • Toolbar "Rename" → rename alert
+//     • Toolbar "Delete Playlist" → confirm → deletePlaylist; a busy bar shows
+//       while it is sent and the screen leaves once the server deleted it
+//       (Android #123, beads_mobilemusic-ro03)
 //     • Edit mode → swipe-to-delete on track rows → removeTracksFromPlaylist (row + song ID)
 //     • Track context menu → "Add to Playlist" → NavidromeAddToPlaylistSheet
 //
@@ -104,7 +107,7 @@ struct PlaylistListView: View {
                     set: { if !$0 { viewModel.clearPlaylistEditError() } }
                 )
             ) {
-                Button("OK") { viewModel.clearPlaylistEditError() }
+                Button("OK") {}  // the binding clears it; clearing here too would skip the next queued error
             } message: {
                 Text(viewModel.playlistEditError ?? "")
             }
@@ -208,9 +211,34 @@ struct PlaylistDetailView: View {
     @State private var showRenameAlert = false
     @State private var renameText = ""
     @State private var trackForAddToPlaylist: Track?
+    @State private var showDeleteConfirm = false
+
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        content
+        VStack(spacing: 0) {
+            if viewModel.isDeletingPlaylist {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("Deleting playlist")
+            }
+            content
+        }
+            .onChange(of: viewModel.deletedPlaylistID) { _, id in
+                if id == playlist.id { dismiss() }
+            }
+            .confirmationDialog(
+                "Delete \"\(viewModel.selectedPlaylist?.name ?? playlist.name)\"?",
+                isPresented: $showDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Playlist", role: .destructive) {
+                    Task { await viewModel.deletePlaylist(id: playlist.id) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This action cannot be undone.")
+            }
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -244,7 +272,7 @@ struct PlaylistDetailView: View {
                     set: { if !$0 { viewModel.clearPlaylistEditError() } }
                 )
             ) {
-                Button("OK") { viewModel.clearPlaylistEditError() }
+                Button("OK") {}  // the binding clears it; clearing here too would skip the next queued error
             } message: {
                 Text(viewModel.playlistEditError ?? "")
             }
@@ -299,6 +327,15 @@ struct PlaylistDetailView: View {
                 Label("Rename Playlist", systemImage: "pencil")
             }
             .accessibilityLabel("Rename playlist")
+            .disabled(viewModel.isDeletingPlaylist)
+
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Label("Delete Playlist", systemImage: "trash")
+            }
+            .accessibilityLabel("Delete playlist")
+            .disabled(viewModel.isDeletingPlaylist)
 
             if case .loaded = viewModel.playlistTracksState,
                !viewModel.playlistTracks.isEmpty {

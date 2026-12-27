@@ -88,6 +88,9 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if path.contains("slow") { usleep(500_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if let range = path.range(of: "/api/items/"), !path[range.upperBound...].contains("/") {  // the queue's item check
+                return connection.reply(Data(#"{"id":"\#(path[range.upperBound...])"}"#.utf8), type: "application/json")
+            }
             if path.hasSuffix("/batch/update"), takesBatches.withLock({ $0 }) { return _ = connection.head("200 OK", ["Content-Length: 0"]) }
             if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
@@ -2323,7 +2326,9 @@ final class SleepTimerPlayerTests: XCTestCase {
         defer { takesBatches.withLock { $0 = false } }
         service.stopFromUser()
         try await wait(0.5, "for the last place, at once") { syncs(of: "held-last").count == before + 2 }
-        MockURLProtocolHandler.responder = { _ in .init(json: "{}") }
+        MockURLProtocolHandler.responder = { request in  // the item is there
+            request.httpMethod == "GET" ? .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) : .init(json: "{}")
+        }
         defer { MockURLProtocolHandler.reset() }
         let flushed = await queue.flush(via: account)  // the library opens: the last place goes, out of the queue
         XCTAssertTrue(flushed)

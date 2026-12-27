@@ -28,13 +28,23 @@ extension CarPlayTemplateManager {
     nonisolated static func carDownloadRows(_ records: [AudiobookDownloadRecord], accounts: [Provider]?) -> [CarPlayDownloadRow] {
         records.compactMap { record in
             guard record.status == .completed, let accountID = record.accountID else { return nil }
-            let removed = accounts != nil && accounts?.contains { $0.id.uuidString == accountID } == false
-            let account = removed ? "Removed account" : accounts?.first { $0.id.uuidString == accountID }.map(downloadAccountLabel)
-            let author = record.author?.isEmpty == false ? record.author : nil
-            let detail = [account, author].compactMap { $0 }.joined(separator: " · ")
             return CarPlayDownloadRow(recordID: record.id, accountID: accountID, title: record.title,
-                                      detail: detail.isEmpty ? nil : detail)
+                                      detail: storageSubtitle(record.author, account: downloadAccountName(accountID, accounts: accounts)))
         }
+    }
+
+    /// Whose copy a download is, for CarPlay and the Storage screen (Android #173, beads_mobilemusic-5md7):
+    /// its account's `downloadAccountLabel`; "Removed account" only when the accounts were read and it isn't
+    /// among them; nil when ownerless or the accounts aren't read, so no live account's copy is called removed.
+    nonisolated static func downloadAccountName(_ accountID: String?, accounts: [Provider]?) -> String? {
+        guard let accountID, let accounts else { return nil }
+        return accounts.first { $0.id.uuidString == accountID }.map(downloadAccountLabel) ?? "Removed account"
+    }
+
+    /// A download row's second line: the account first, so truncation never hides it, then the author or show.
+    nonisolated static func storageSubtitle(_ author: String?, account: String?) -> String? {
+        let detail = [account, author?.isEmpty == false ? author : nil].compactMap { $0 }.joined(separator: " · ")
+        return detail.isEmpty ? nil : detail
     }
 
     /// An account's name, or "Audiobookshelf" when it is empty or could show its address or login:
@@ -46,11 +56,11 @@ extension CarPlayTemplateManager {
         let name = provider.name.trimmingCharacters(in: .whitespaces)
         var tokens: [String] = []
         var hostName = ""
-        if case .audiobookshelf(let host, let username, _) = provider.type {
+        if case .audiobookshelf(let host, let username, let password) = provider.type {
             hostName = host.host ?? ""
             tokens = host.absoluteString.split(whereSeparator: { "/?&=#:@;".contains($0) }).map(String.init).filter { $0.count >= 3 }
             tokens += tokens.compactMap { $0.removingPercentEncoding }
-            if !username.isEmpty { tokens.append(username) }
+            tokens += [username, password].filter { !$0.isEmpty }   // its password too, as exportedAccountName
         }
         let holdsLogin = (["://", "@"] + tokens).contains { name.localizedCaseInsensitiveContains($0) }
         let partOfHost = name.count >= 3 && hostName.localizedCaseInsensitiveContains(name)
