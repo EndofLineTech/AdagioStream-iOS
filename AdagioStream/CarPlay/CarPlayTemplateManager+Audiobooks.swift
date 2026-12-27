@@ -89,12 +89,12 @@ extension CarPlayTemplateManager {
     private func audiobookRowItem(_ book: Audiobook, coverURL: URL?, api: AudiobookshelfAPI) -> CPListItem {
         let item = CPListItem(text: book.title, detailText: Self.audiobookRowDetail(book))
         item.handler = { [weak self] _, completion in
-            guard let self else { completion(); return }
+            defer { completion() }
+            guard let self, let api = self.tapAccount(of: api) else { return }
             self.log.log("Audiobooks: play \"\(book.title)\" (resume)", category: .carplay)
             // Resumes from server/local position — playAudiobook seeds the start.
             self.audioPlayer.playAudiobook(book, via: api)
             self.pushNowPlaying()
-            completion()
         }
         if let coverURL {
             loadAudiobookCover(url: coverURL, into: item)
@@ -102,6 +102,17 @@ extension CarPlayTemplateManager {
             item.setImage(audiobookPlaceholderImage())
         }
         return item
+    }
+
+    /// The account a tapped book or episode row was listed from, as it is now. Removed since: the car says so and
+    /// nothing plays (beads_mobilemusic-zw8l, Android #171 `tellCarAccountGone`).
+    func tapAccount(of api: AudiobookshelfAPI) -> AudiobookshelfAPI? {
+        let current = providerManager.audiobookshelfAPI(accountID: api.auth.providerID)
+        if let refusal = Self.downloadTapRefusal(hasAccount: current != nil) {
+            log.log("Audiobookshelf tap: its account is gone", category: .carplay)
+            presentPlaybackErrorAlert(refusal)
+        }
+        return current
     }
 
     /// Row detail text: author plus a progress hint. Extracted static so the

@@ -6,6 +6,7 @@ struct ProviderManagementView: View {
     @State private var providerToEdit: Provider?
     @State private var providerToDelete: Provider?
     @State private var changeError: String?
+    @State private var confirmingStartOver = false
 
     var body: some View {
         Group {
@@ -14,14 +15,20 @@ struct ProviderManagementView: View {
             // this screen rendered nothing but the toolbar "+". Mirrors the
             // (now-deleted) dead ProviderListView's EmptyStateView usage.
             if providerManager.serverProviders.isEmpty {
-                EmptyStateView(
-                    title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
-                    systemImage: "server.rack",
-                    description: providerManager.accountsProblem?.message(for: "saved accounts")
-                        ?? "Add a Navidrome, Audiobookshelf, or Xtream Codes account to get started.",
-                    actionLabel: "Add Account"
-                ) {
-                    showAddProvider = true
+                VStack {
+                    EmptyStateView(
+                        title: providerManager.accountsProblem == nil ? "No Accounts" : "Can't Read Accounts",
+                        systemImage: "server.rack",
+                        description: providerManager.accountsMessage
+                            ?? "Add a Navidrome, Audiobookshelf, or Xtream Codes account to get started.",
+                        actionLabel: "Add Account"
+                    ) {
+                        showAddProvider = true
+                    }
+                    // parity-t68.67: only for accounts no version can read, see offersStartOver.
+                    if providerManager.offersStartOver {
+                        Button("Start over with accounts only") { confirmingStartOver = true }
+                    }
                 }
             } else {
                 List {
@@ -107,6 +114,17 @@ struct ProviderManagementView: View {
             if let provider = providerToDelete {
                 Text(deleteConfirmationMessage(for: provider))
             }
+        }
+        .alert("Start over with accounts only?", isPresented: $confirmingStartOver) {
+            Button("Start Over", role: .destructive) {
+                Task {
+                    if await !providerManager.startOverWithAccountsOnly() { changeError = providerManager.error }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your saved accounts will be removed, and you can add them again. "
+                + "Your favorites, loved songs, playlists, settings and downloads stay.")
         }
         .messageAlert("Account Not Changed", $changeError)
     }
