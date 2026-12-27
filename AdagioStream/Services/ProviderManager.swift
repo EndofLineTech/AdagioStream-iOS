@@ -1184,6 +1184,12 @@ public final class ProviderManager: ObservableObject {
         return visibleChannels.first { $0.id == channelID }
     }
 
+    /// As `channel(savedAs:)`, in hidden groups too: for the export.
+    func loadedChannel(savedAs id: String) -> Channel? {
+        let channelID = channelID(savedAs: id)
+        return rawChannels.first { $0.id == channelID }
+    }
+
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs saved: String, account name: String?) -> Channel? {
         let id = movedIDs[saved] ?? saved
