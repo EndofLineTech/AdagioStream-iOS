@@ -965,8 +965,8 @@ final class SleepTimerPlayerTests: XCTestCase {
             XCTAssertTrue(service.isPlaying || service.isBuffering, "plays or opens: \(item)")
             speaker.clear()
             unplug()
-            // The pause is a main-actor hop away: until then the episode's last second, still
-            // queued, goes on as it was. Only "slow" has nothing playing, so all of it counts there.
+            // The output is held from the unplug until its pause has run (beads_mobilemusic-v6u1).
+            // Only "slow" has nothing playing before it, so all of it counts there.
             try await wait { !service.isPlaying && !service.isBuffering }
             if item == "slow" { XCTAssertEqual(speaker.seconds, 0, "nothing starts before the pause") }
             try await assertSilent(for: 1.5, item)
@@ -977,6 +977,21 @@ final class SleepTimerPlayerTests: XCTestCase {
         unplug()
         try await wait { !service.isPlaying }
         try await assertSilent(for: 1.5, "music")
+    }
+
+    /// What starts after the unplug is told but before its pause gets the main actor isn't heard on the
+    /// speaker either, and the place stays (beads_mobilemusic-v6u1).
+    func testAStartBeforeTheUnplugsPauseIsNotHeard() async throws {
+        service.onSpeakerOverride = true
+        defer { service.onSpeakerOverride = nil }
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try openBook([], at: 0)  // a local file: it starts on this turn, ahead of the pause
+        Thread.sleep(forTimeInterval: 1)  // the main actor is busy, the player and the speaker aren't
+        try await wait { !service.isPlaying && !service.isBuffering }
+        XCTAssertEqual(speaker.seconds, 0, "nothing is heard before the pause")
+        try await assertSilent(for: 1, "after the pause")
+        XCTAssertEqual(service.audiobookGlobalTime, 0, accuracy: 0.05, "the place stays")
     }
 
     /// The headphones go during a call: its end resumes nothing, music or book (beads_mobilemusic-oe4u).

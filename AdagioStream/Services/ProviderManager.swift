@@ -20,6 +20,11 @@ struct ProviderStore {
     var save: @MainActor (Data) throws -> Void = {
         try KeychainService.save($0, for: Constants.StorageKeys.providers)
     }
+    /// Sets aside each stored account list that is not a list, keeping a copy; see
+    /// `KeychainService.setAside`. One that is a list stays.
+    var setAside: @MainActor () throws -> Void = {
+        try KeychainService.setAside(Constants.StorageKeys.providers) { AccountList.decode($0) != nil }
+    }
 }
 
 public typealias StoredAccountsProblem = StoredDataProblem
@@ -91,6 +96,9 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var availableRawChannelGroupCounts: [String: Int] = [:]
     /// Distinguishes the initial empty inventory from an error-free load.
     @Published public private(set) var hasLoadedCompleteRawChannelGroupInventory = false
+    /// A channel load has ended, whatever came of it: failed accounts or locked playlists included, as Android's
+    /// `awaitLoaded`. Set before `channels` publishes (beads_mobilemusic-zwct).
+    private(set) var didFinishChannelLoad = false
     /// Runtime copy of the persisted exact raw-name selection used for matching.
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
@@ -361,6 +369,52 @@ public final class ProviderManager: ObservableObject {
         }
     }
 
+    /// parity-t68.67: stored accounts no version can read, a list that is not one or a damaged
+    /// old file. Never locked ones, which the unlock makes readable, nor a newer version's.
+    var offersStartOver: Bool { accountsProblem == .undecodable && undecodableProviders.isEmpty }
+
+    /// Why the stored accounts can't be used, nil when they can.
+    var accountsMessage: String? {
+        #if os(tvOS) // no start over there, as no Delete All My Data
+        accountsProblem?.message(for: "saved accounts")
+        #else
+        offersStartOver
+            ? "Your saved accounts can't be read right now. Restart your phone and try again. "
+                + "If this keeps happening, start over with accounts only."
+            : accountsProblem?.message(for: "saved accounts")
+        #endif
+    }
+
+    /// parity-t68.67, only after the user confirms: stored accounts no version can read are set
+    /// aside as a copy nothing reads, and the app starts with none. Nothing else changes, and
+    /// accounts that can be read by now stay. False, with `error` set and nothing changed, when
+    /// they can't be set aside.
+    @discardableResult
+    func startOverWithAccountsOnly() async -> Bool {
+        await startup?.value
+        do {
+            if let data = try await store.read() {
+                // Read again right here: a list synced meanwhile is never set aside.
+                if AccountList.decode(data) == nil { try store.setAside() }
+            } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
+                let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
+                try persistence.setAsideFile(at: url)
+            }
+        } catch {
+            DebugLogger.shared.log("startOverWithAccountsOnly: FAILED — \(error.redactedForLog)", category: .providers)
+            guard error is KeychainService.PartlySetAside else {
+                self.error = "Your saved accounts could not be set aside, so nothing was changed. Try again."
+                return false
+            }
+            await loadProviders()
+            self.error = "Some of your saved accounts were set aside, but not all of them. Try again."
+            return false
+        }
+        await loadProviders()
+        if accountsProblem == nil { error = nil }
+        return true
+    }
+
     private func rereadLockedData() async {
         await startup?.value
         guard accountsProblem != nil || unreadable.values.contains(.locked) else { return }
@@ -377,7 +431,7 @@ public final class ProviderManager: ObservableObject {
         if accountsProblem != nil { await loadProviders() }
         // Accounts this version doesn't know are written back by every save.
         guard let accountsProblem, undecodableProviders.isEmpty || accountsProblem == .locked else { return true }
-        error = accountsProblem.message(for: "saved accounts")
+        error = accountsMessage
         return false
     }
 
@@ -737,7 +791,7 @@ public final class ProviderManager: ObservableObject {
         providers.first { $0.id.uuidString == accountID }.flatMap(Self.audiobookshelfAPI(for:))
     }
 
-    private static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
+    static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
         guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
         let auth = AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
         return AudiobookshelfAPI(host: host, auth: auth)
@@ -759,7 +813,7 @@ public final class ProviderManager: ObservableObject {
                 await loadProviders()
                 error = "This account was deleted, so nothing was changed."
             case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
-            case .notAList: error = StoredAccountsProblem.undecodable.message(for: "saved accounts")
+            case .notAList: error = accountsMessage ?? StoredAccountsProblem.undecodable.message(for: "saved accounts")
             }
             return false
         } catch {
@@ -1048,6 +1102,7 @@ public final class ProviderManager: ObservableObject {
         // their independent startup load finishes after provider hydration.
         await customPlaylistManager.waitUntilHydrated()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        didFinishChannelLoad = true
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
             loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
@@ -1184,6 +1239,12 @@ public final class ProviderManager: ObservableObject {
         return visibleChannels.first { $0.id == channelID }
     }
 
+    /// As `channel(savedAs:)`, in hidden groups too: for the export.
+    func loadedChannel(savedAs id: String) -> Channel? {
+        let channelID = channelID(savedAs: id)
+        return rawChannels.first { $0.id == channelID }
+    }
+
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs saved: String, account name: String?) -> Channel? {
         let id = movedIDs[saved] ?? saved
@@ -1264,6 +1325,8 @@ public final class ProviderManager: ObservableObject {
         await customPlaylistManager.waitUntilHydrated()
         await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        // Locked before the first unlock: the accounts' channels load after it, so this is no channel load yet.
+        if accountsProblem != .locked { didFinishChannelLoad = true }
         // Accounts that can't be read still have groups: an empty list would not be complete.
         updateRawChannelGroupInventory(
             providerChannels: [],

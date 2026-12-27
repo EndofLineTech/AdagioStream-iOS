@@ -1,5 +1,6 @@
 // beads_mobilemusic-pat9 (parity-3c0, Android #182): the CarPlay Downloads list.
 #if os(iOS)
+import CarPlay
 import Combine
 import XCTest
 @testable import AdagioStream
@@ -83,6 +84,27 @@ final class CarPlayDownloadsTests: XCTestCase {
     func testATapWithNoAccountSaysItWasRemoved() {
         XCTAssertEqual(CarPlayTemplateManager.downloadTapRefusal(hasAccount: false), "This account was removed.")
         XCTAssertNil(CarPlayTemplateManager.downloadTapRefusal(hasAccount: true))
+    }
+
+    /// A book or episode row tapped after its account was removed says so, as Android #171 (beads_mobilemusic-zw8l).
+    func testATappedRowWhoseAccountWasRemovedPlaysNothing() async throws {
+        let providers = ProviderManager(
+            automaticallyLoad: false,
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: .inMemory()
+        )
+        providers.providers = [home]
+        let type: NSObject.Type = CPInterfaceController.self
+        let controller: CPInterfaceController = try XCTUnwrap(type.init() as? CPInterfaceController)
+        let manager = CarPlayTemplateManager(interfaceController: controller, audioPlayer: .shared, providerManager: providers)
+        var alerts: [String] = []
+        manager.carAlertHook = { alerts.append($0) }
+        let listedWith = try XCTUnwrap(providers.audiobookshelfAPI)
+        XCTAssertNotNil(manager.tapAccount(of: listedWith))
+        XCTAssertEqual(alerts, [])
+        providers.providers = []
+        XCTAssertNil(manager.tapAccount(of: listedWith))
+        XCTAssertEqual(alerts, ["This account was removed."])
     }
 
     private func label(_ name: String, _ host: String, user: String = "bob") -> String {
