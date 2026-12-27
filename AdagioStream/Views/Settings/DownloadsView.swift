@@ -51,6 +51,13 @@ struct DownloadsView: View {
         downloadManager.audiobookDownloads.filter { $0.status == .completed && $0.isEpisodeDownload }
     }
 
+    /// Whose copy each book or episode is (5md7, Android #173). Every account's copies are listed;
+    /// the accounts count as known only once read, as CarPlay's list, so none is called removed early.
+    private func accountName(_ record: AudiobookDownloadRecord) -> String? {
+        let known = providerManager.didHydrateProviders && providerManager.accountsProblem == nil
+        return CarPlayTemplateManager.downloadAccountName(record.accountID, accounts: known ? providerManager.providers : nil)
+    }
+
     var body: some View {
         List {
             // Offline mode toggle (l31.3)
@@ -105,7 +112,7 @@ struct DownloadsView: View {
             if !completedBookDownloads.isEmpty {
                 Section {
                     ForEach(completedBookDownloads, id: \.downloadKey) { record in
-                        DownloadedAudiobookRow(record: record) {
+                        DownloadedAudiobookRow(record: record, account: accountName(record)) {
                             downloadManager.deleteDownload(record)
                         }
                     }
@@ -119,7 +126,7 @@ struct DownloadsView: View {
             if !completedEpisodeDownloads.isEmpty {
                 Section {
                     ForEach(completedEpisodeDownloads, id: \.downloadKey) { record in
-                        DownloadedEpisodeRow(record: record) {
+                        DownloadedEpisodeRow(record: record, account: accountName(record)) {
                             downloadManager.deleteDownload(record)
                         }
                     }
@@ -320,7 +327,11 @@ private struct DownloadedTrackRow: View {
 /// manage/delete only, matching the storage-management scope of this view.
 private struct DownloadedAudiobookRow: View {
     let record: AudiobookDownloadRecord
+    let account: String?
     let onDelete: () -> Void
+
+    /// Title and account: two accounts' copies of one book share a title.
+    private var name: String { [record.title, account].compactMap { $0 }.joined(separator: ", ") }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -329,8 +340,8 @@ private struct DownloadedAudiobookRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.title).font(.body).foregroundStyle(.primary).lineLimit(1)
-                if let author = record.author, !author.isEmpty {
-                    Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let subtitle = CarPlayTemplateManager.storageSubtitle(record.author, account: account) {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer()
@@ -340,11 +351,11 @@ private struct DownloadedAudiobookRow: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Delete \(record.title)")
+            .accessibilityLabel("Delete \(name)")
             .accessibilityHint("Removes this audiobook from your device")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(record.title), downloaded audiobook")
+        .accessibilityLabel("\(name), downloaded audiobook")
         .accessibilityAction(named: "Delete", onDelete)
     }
 }
@@ -354,7 +365,10 @@ private struct DownloadedAudiobookRow: View {
 /// episode title, so it reads distinctly from an audiobook row at a glance.
 private struct DownloadedEpisodeRow: View {
     let record: AudiobookDownloadRecord
+    let account: String?
     let onDelete: () -> Void
+
+    private var name: String { [record.title, account].compactMap { $0 }.joined(separator: ", ") }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -362,8 +376,8 @@ private struct DownloadedEpisodeRow: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                if let showTitle = record.author, !showTitle.isEmpty {
-                    Text(showTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let subtitle = CarPlayTemplateManager.storageSubtitle(record.author, account: account) {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(record.title).font(.body).foregroundStyle(.primary).lineLimit(2)
             }
@@ -374,11 +388,11 @@ private struct DownloadedEpisodeRow: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Delete \(record.title)")
+            .accessibilityLabel("Delete \(name)")
             .accessibilityHint("Removes this episode from your device")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(record.title), downloaded episode\(record.author.map { " of \($0)" } ?? "")")
+        .accessibilityLabel("\(name), downloaded episode\(record.author.map { " of \($0)" } ?? "")")
         .accessibilityAction(named: "Delete", onDelete)
     }
 }

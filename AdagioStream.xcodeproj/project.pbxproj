@@ -283,6 +283,7 @@
 		B74EB17BFEF731D811F512C0 /* XtreamShortEPGTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5C04388EFD0D63697C9B07 /* XtreamShortEPGTests.swift */; };
 		B7ABCC9D20383E044FEE8A8C /* RemoteCommandConfigurator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B483419770005B5912E95D49 /* RemoteCommandConfigurator.swift */; };
 		B7F16B6671D32F58982BFA80 /* AudiobookshelfModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43C66A4A44F9BEBEFA86130 /* AudiobookshelfModelsTests.swift */; };
+		B7F9387C26A105D7D5C1C655 /* StorageAccountLabelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFAFAEFBA45CD883B372F33A /* StorageAccountLabelTests.swift */; };
 		B85CD5D3FA9E52A5886DA1D7 /* AudiobookDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 188A697C919A8089B5C4C6AA /* AudiobookDownload.swift */; };
 		B87BC6F49DF0702DA8B0E033 /* ChannelListViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48F7855554D238CE0CCF1A92 /* ChannelListViewModel.swift */; };
 		B87CF90DEAD314B5F366FFB2 /* BrowsePaginationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B274F5E12FEA8FE769865E4 /* BrowsePaginationTests.swift */; };
@@ -637,6 +638,7 @@
 		ACE7833DFC62218883E5E276 /* AudiobookshelfOIDCProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookshelfOIDCProviderTests.swift; sourceTree = "<group>"; };
 		ADAB79854EF16906B0C6713E /* ChannelRowTVView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelRowTVView.swift; sourceTree = "<group>"; };
 		AEC539C865BA9166312B9890 /* ReconnectGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconnectGuardTests.swift; sourceTree = "<group>"; };
+		AFAFAEFBA45CD883B372F33A /* StorageAccountLabelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageAccountLabelTests.swift; sourceTree = "<group>"; };
 		B05C304E9E5B1EDA4411458F /* NavidromeViewModelWriteGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeViewModelWriteGuardTests.swift; sourceTree = "<group>"; };
 		B0B4133A4000B648727D372D /* NavidromeLibraryViewModel+GenreDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NavidromeLibraryViewModel+GenreDetail.swift"; sourceTree = "<group>"; };
 		B0BB535512A631AD5647281C /* TestSpeaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSpeaker.swift; sourceTree = "<group>"; };
@@ -998,6 +1000,7 @@
 				43AA12E2DAEBA402214A0046 /* ChannelRowViewAccessibilityTests.swift */,
 				A7F2FC260A03A5CD82B43413 /* GuideSelectionTests.swift */,
 				D7331940FD77C36CB210DB33 /* MusicServiceSearchURLTests.swift */,
+				AFAFAEFBA45CD883B372F33A /* StorageAccountLabelTests.swift */,
 				5C264750549FF1F8269553E3 /* YouTubeMusicSearchURLTests.swift */,
 			);
 			path = Views;
@@ -1666,6 +1669,7 @@
 				E62056C0CF622A340D8C58C6 /* SleepTimerPlayerTests.swift in Sources */,
 				0202F10B3EEB11EF30258708 /* SleepTimerTests.swift in Sources */,
 				8461E560C0C931A864585018 /* StellarTunerLogModelsTests.swift in Sources */,
+				B7F9387C26A105D7D5C1C655 /* StorageAccountLabelTests.swift in Sources */,
 				71D3CCAB3DCB5F3740CEA887 /* StorageLocationTests.swift in Sources */,
 				0C3CFC899CA04DDF16C865C9 /* StubVLCPlayer.swift in Sources */,
 				ACD0D3D11F441CE56CC8982A /* SubsonicAuthTests.swift in Sources */,
@@ -2004,7 +2008,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -2035,7 +2039,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -2133,7 +2137,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -2163,7 +2167,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -2191,7 +2195,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2213,7 +2217,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 347;
+				CURRENT_PROJECT_VERSION = 348;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
