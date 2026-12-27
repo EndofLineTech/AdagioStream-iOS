@@ -107,7 +107,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
         ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
         MockURLProtocolHandler.responder = { [sent, holdAnswers, answer, progress] request in
-            if holdAnswers.value { answer.wait() }
+            if holdAnswers.value, request.httpMethod == "PATCH" { answer.wait() }  // the send, not the checks before it
             let path = request.url?.path ?? ""
             sent.update { $0.append("\(request.httpMethod ?? "") \(path)") }
             if path.hasPrefix("/api/items/") { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }

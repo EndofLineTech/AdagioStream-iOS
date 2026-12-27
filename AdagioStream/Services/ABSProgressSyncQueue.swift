@@ -400,6 +400,8 @@ public actor ABSProgressSyncQueue {
                 if !queuedThisRun.contains(place.runKey), try await api.progressLastUpdate(for: key) ?? 0 > place.lastUpdate { continue }
                 newest.append(place)
             }
+            // A Delete All during the checks: nothing more is sent.
+            guard deletedAt == run else { return false }
             let status = newest.isEmpty ? 200 : try await api.batchUpdateProgress(newest)
             // A Delete All during the request: nothing of it is kept.
             guard deletedAt == run, (200...299).contains(status) else { return false }
