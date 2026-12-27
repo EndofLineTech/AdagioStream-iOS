@@ -32,6 +32,10 @@ final class SleepTimerPlayerTests: XCTestCase {
     private struct Checks { var count = 0, held = 0..<0 }
     private let checks = OSAllocatedUnfairLock(initialState: Checks())
     private let defaultsName = "sleep-timer-tests"
+    /// The waits before each try to open the next episode, and the try that is due.
+    private var retryWaits: [TimeInterval] = []
+    private var nextTry: (@MainActor () -> Void)?
+    private var previousRetry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)?
 
     override func setUp() async throws {
         ABSPlaceSalt.useFixedForTests()
@@ -42,6 +46,15 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.lastTeardownTime = .distantPast
         service.otherAudioPlayingOverride = false
         service.applyQueuePreferences(repeatMode: .off, shuffleEnabled: false)
+        retryWaits = []
+        nextTry = nil
+        previousRetry = service.retryNextAfter
+        service.retryNextAfter = { [unowned self] wait, run in
+            MainActor.assumeIsolated {
+                retryWaits.append(wait)
+                nextTry = run
+            }
+        }
         previousBuffer = service.bufferDuration
         service.updateBufferDuration(1)
         speaker = TestSpeaker()
@@ -106,6 +119,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     override func tearDown() async throws {
         defer { ABSPlaceSalt.restoreForTests() }
         service.stopFromUser()
+        if let previousRetry { service.retryNextAfter = previousRetry }
         service.releaseReconnectGuard()
         service.error = nil
         service.otherAudioPlayingOverride = nil
@@ -1021,7 +1035,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// No signal when an episode, or a file of a book, ends.
     func testWhatFollowsCannotBeOpened() async throws {
         for isBook in [false, true] {
-            for way in ["play", "network", "pause", "call"] {
+            // After 5 minutes of tries the network no longer opens the next episode.
+            for way in isBook ? ["play", "network", "pause", "call"] : ["play", "pause", "call"] {
                 let what = "\(isBook ? "book" : "episode"), \(way)"
                 let followed = { [unowned self] in
                     isBook ? service.audiobookSession?.currentFile.index == 1 : service.audiobookSession?.book.id == "next"
@@ -1037,6 +1052,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 }
                 noSignal.withLock { $0 = true }
                 defer { noSignal.withLock { $0 = false } }
+                if !isBook { try await giveUpOnTheNext(what) }
                 try await wait(15, "for the error, \(what)") { service.error != nil && !service.isPlaying }
                 try await wait(5, "paused, \(what)") { !service.isActiveSession && !service.isBuffering }
                 XCTAssertNotNil(service.error, what)
@@ -1341,18 +1357,63 @@ final class SleepTimerPlayerTests: XCTestCase {
         }
     }
 
-    /// Not on the speaker in the evening, or after the car or headphones are gone.
+    /// The try to open the next episode that is due, once one is.
+    private func dueTry(_ what: String = "", line: UInt = #line) async throws -> @MainActor () -> Void {
+        try await wait(15, "for a try to be due, \(what)", line: line) { nextTry != nil }
+        defer { nextTry = nil }
+        return try XCTUnwrap(nextTry, line: line)
+    }
+
+    /// The next episode is tried until 5 minutes have passed.
+    private func giveUpOnTheNext(_ what: String = "", line: UInt = #line) async throws {
+        let run = try await dueTry(what, line: line)
+        service.movingOnSince = service.movingOnSince?.addingTimeInterval(-301)
+        run()
+    }
+
+    /// The next episode can't be opened: Buffering, and it is tried again after
+    /// 2, 4, 8 and then every 15 s, as on Android (beads_mobilemusic-d56f).
+    func testTheNextEpisodeIsTriedAgain() async throws {
+        try await playLastSeconds(ofEpisodeIn: "item")
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        for index in 0...5 {
+            let run = try await dueTry("\(index)")
+            XCTAssertTrue(service.isBuffering, "\(index)")
+            XCTAssertTrue(service.buttonPauses, "\(index)")
+            XCTAssertNil(service.error, "\(index)")
+            XCTAssertEqual(service.audiobookSession?.book.id, "b", "\(index)")
+            XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.01, "\(index)")
+            XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, length, accuracy: 0.01, "\(index)")
+            if index == 5 { noSignal.withLock { $0 = false } }
+            run()
+        }
+        XCTAssertEqual(retryWaits, [2, 4, 8, 15, 15, 15])
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "next")
+        XCTAssertNil(service.error)
+    }
+
+    /// Not after 5 minutes, nor once the listener has paused, stopped or chosen
+    /// something else, nor after the sleep timer or the headphones are gone.
     func testTheNextEpisodeStartsByItselfOnlyForAWhile() async throws {
-        for way in ["later", "unplugged", "in a call", "after a seek"] {
+        let opens = { [unowned self] in server.requests.filter { $0.path.contains("/play") }.count }
+        for way in ["later", "pause", "stop", "station", "timer", "unplugged", "in a call", "after a seek"] {
             service.stopFromUser()
             service.error = nil
+            service.lastTeardownTime = .distantPast
             try await playLastSeconds(ofEpisodeIn: "item")
             noSignal.withLock { $0 = true }
             defer { noSignal.withLock { $0 = false } }
-            try await wait(15, "for the error, \(way)") { service.error != nil && !service.isActiveSession }
+            let run = try await dueTry(way)
             noSignal.withLock { $0 = false }
+            let opened = opens()
             switch way {
             case "later": service.movingOnSince = service.movingOnSince?.addingTimeInterval(-301)
+            case "pause": service.togglePlayPause()
+            case "stop": service.stopFromUser()
+            case "station": service.play(channel: Channel(id: "live", name: "Live", streamURL: server.url("/live")))
+            case "timer": service.sleepPause(.minutes(5))
             case "in a call": service.sessionAvailableOverride = false
             case "after a seek": service.seekAudiobook(toGlobal: 5)
             default:
@@ -1360,12 +1421,31 @@ final class SleepTimerPlayerTests: XCTestCase {
                     AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
                 try await Task.sleep(nanoseconds: 200_000_000)
             }
-            service.networkPathMonitor.onTransition?("test")
+            run()
+            if way == "station" || way == "after a seek" {
+                try await waitForSound()
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                XCTAssertEqual(service.currentChannel?.id, way == "station" ? "live" : nil, way)
+                XCTAssertEqual(service.audiobookSession?.book.id, way == "station" ? nil : "b", way)
+                continue
+            }
             try await assertSilent(for: 1.5, way)
+            XCTAssertFalse(service.isBuffering, way)
+            XCTAssertNil(nextTry, way)
+            if way == "stop" {
+                XCTAssertNil(service.audiobookSession, way)
+                continue
+            }
+            if way != "in a call" {  // which opens it, and holds it there
+                XCTAssertEqual(opens(), opened, way)
+                XCTAssertEqual(service.audiobookSession?.book.id, "b", way)
+                XCTAssertEqual(service.audiobookGlobalTime, length, accuracy: 0.01, way)
+            }
+            XCTAssertEqual(service.error, way == "later" ? "Couldn't open the next item" : nil, way)
             service.sessionAvailableOverride = nil
             service.resume()
             try await waitForSound()
-            XCTAssertEqual(service.audiobookSession?.book.id, way == "after a seek" ? "b" : "next", way)
+            XCTAssertEqual(service.audiobookSession?.book.id, "next", way)
         }
         service.movingOnSince = Date()
         service.lastTeardownTime = .distantPast
@@ -1859,6 +1939,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             service.lastTeardownTime = .distantPast
             service.updateBufferDuration(1)
             let opened = server.requests.filter { $0.path.contains("/play") }.count
+            var due: (@MainActor () -> Void)?  // the next try to open the next episode
             switch way {
             case "file loading":
                 holdChecks()
@@ -1877,7 +1958,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 try await playLastSeconds(ofEpisodeIn: "item")
                 noSignal.withLock { $0 = true }
                 defer { noSignal.withLock { $0 = false } }
-                try await wait(15, "for the error") { service.error != nil && !service.isActiveSession }
+                due = try await dueTry(way)
                 XCTAssertNotNil(service.movingOnSince)
             default:
                 try await playBook([], at: 5)
@@ -1892,6 +1973,7 @@ final class SleepTimerPlayerTests: XCTestCase {
             release()
             service.lastPathReconnectTime = .distantPast
             service.networkPathMonitor.onTransition?("test")
+            due?()
             service.syncState()
             try await assertSilent(for: 2, way)
             XCTAssertNil(service.audiobookSession, way)
