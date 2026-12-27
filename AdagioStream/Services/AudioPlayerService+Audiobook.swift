@@ -578,21 +578,25 @@ extension AudioPlayerService {
     /// for 5 minutes, as on Android (beads_mobilemusic-d56f). Pause, Stop, a
     /// choice or the sleep timer change `playbackGeneration`, which ends that.
     /// So is the listener's own choice once an episode has ended, as on Android
-    /// (beads_mobilemusic-afgv). Offline nothing is tried again.
+    /// (beads_mobilemusic-afgv). Offline nothing is tried again, but the
+    /// choice still comes next, as on Android.
     private func openingFailed(_ message: String, tryAgain: Bool = true) {
         openingGeneration = nil
         let chosen = openingChoice
         openingChoice = nil
-        if tryAgain, !(settingsViewModel?.settings.offlineMode ?? false),
-           let session = audiobookSession, session.phase == .ended, case .podcast = session.kind,
-           let since = movingOnSince ?? chosen.map({ _ in Date() }) {
-            if let chosen {
-                if movingOnSince == nil { nextTries = 0 }  // a new choice: its own 5 minutes
-                chosenNext = chosen
+        guard let session = audiobookSession, session.phase == .ended, case .podcast = session.kind else { return failed(message) }
+        if let chosen { chosenNext = chosen }
+        if tryAgain, !(settingsViewModel?.settings.offlineMode ?? false), let since = movingOnSince ?? chosen.map({ _ in Date() }) {
+            if chosen != nil, movingOnSince == nil {  // a new choice: its own 5 minutes
+                nextTries = 0
                 movingOnSince = since
             }
             return tryNextAgain(since: since)
         }
+        failed(message)
+    }
+
+    private func failed(_ message: String) {
         if let session = audiobookSession, session.phase != .ready {
             let since = movingOnSince
             pause(bufferingRadio: false)
@@ -869,6 +873,7 @@ extension AudioPlayerService {
                     self.playPodcastEpisode(next, via: api, context: context)
                     self.movingOnSince = since  // not the listener's choice
                     self.openingChoice = nil
+                    self.chosenNext = nil  // nor if it failed at once
                 } else {
                     self.log.log("podcast: reached end of show \"\(context.showTitle ?? context.libraryItemId)\"", category: .player)
                     self.stopAudiobook()
@@ -991,6 +996,7 @@ extension AudioPlayerService {
     public func seekAudiobook(toGlobal t: Double) {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
         movingOnSince = nil
+        chosenNext = nil  // back into this item, instead of what comes next
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
         audiobookTarget = .init(position: audiobookGlobalTime, armedAt: soundHeard)
         currentChapter = session.timeline.chapter(at: audiobookGlobalTime)

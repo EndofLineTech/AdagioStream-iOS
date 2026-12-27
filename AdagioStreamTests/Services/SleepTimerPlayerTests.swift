@@ -1490,12 +1490,15 @@ final class SleepTimerPlayerTests: XCTestCase {
             service.stopFromUser()
             service.error = nil
             service.lastTeardownTime = .distantPast
+            retryWaits = []
             try await playLastSeconds(ofEpisodeIn: "item")
             noSignal.withLock { $0 = true }
             defer { noSignal.withLock { $0 = false } }
-            let stale = try await dueTry(what)  // the next episode's
+            for _ in 0..<2 { try await dueTry(what)() }  // the next episode's tries
+            let stale = try await dueTry(what)
+            XCTAssertEqual(retryWaits, [2, 4, 8], what)
             retryWaits = []
-            try choose("chosen", book: isBook)
+            try choose("chosen", book: isBook)  // its own tries, from 2 s
             for index in 0...4 {
                 let run = try await dueTry("\(what) \(index)")
                 XCTAssertTrue(service.isBuffering, "\(what) \(index)")
@@ -1561,6 +1564,47 @@ final class SleepTimerPlayerTests: XCTestCase {
         }
     }
 
+    /// Seeking back into the ended episode: its end then opens the next episode,
+    /// not the failed choice, as on Android.
+    func testSeekingBackDropsAFailedChoice() async throws {
+        try await playLastSeconds(ofEpisodeIn: "item")
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        _ = try await dueTry()  // the next episode's
+        try choose("chosen")
+        let run = try await dueTry()
+        noSignal.withLock { $0 = false }
+        service.seekAudiobook(toGlobal: length - 3)
+        run()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "b")
+        try await wait(15, "for the end") { service.audiobookSession?.book.id != "b" }
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "next")
+    }
+
+    /// A pause while the choice is being opened again: Play opens it, not the
+    /// episode after the ended one.
+    func testPausingWhileAChoiceIsOpenedAgain() async throws {
+        try await playLastSeconds(ofEpisodeIn: "item")
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        _ = try await dueTry()  // the next episode's
+        try choose("slow-chosen")  // half a second to open
+        let run = try await dueTry()
+        noSignal.withLock { $0 = false }
+        let opens = { [unowned self] in server.requests.filter { $0.path.contains("/play/slow-chosen") }.count }
+        let opened = opens()
+        run()
+        try await wait { opens() > opened }
+        service.togglePlayPause()
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(service.audiobookSession?.book.id, "b")
+        service.resume()
+        try await waitForSound()
+        XCTAssertEqual(service.audiobookSession?.book.id, "slow-chosen")
+    }
+
     /// Offline a choice that isn't downloaded stops at once (PO decision krt),
     /// and one while an episode plays fails as before: neither is tried again.
     func testAChoiceIsNotTriedAgainOfflineOrWhilePlaying() async throws {
@@ -1594,6 +1638,13 @@ final class SleepTimerPlayerTests: XCTestCase {
             if way == "offline" {
                 XCTAssertEqual(service.error, "This episode isn't downloaded for offline listening.")
                 XCTAssertFalse(service.isBuffering)
+                // It still comes next, as on Android: Play opens it, not the episode after "b".
+                service.error = nil
+                LastPlayedItem.clear()
+                service.resume()
+                try await wait(8, "for the error again") { service.error != nil }
+                XCTAssertEqual(service.error, "This episode isn't downloaded for offline listening.")
+                XCTAssertEqual(LastPlayedItem.load(), .podcastEpisode(showId: "item", episodeId: "chosen"))
             }
             if way == "playing" {
                 // Its end opens the next episode, not the failed choice.
