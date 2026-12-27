@@ -266,7 +266,7 @@ final class ChannelIDsTests: XCTestCase {
     // MARK: - Custom-playlist copies (beads_mobilemusic-srbr: tied to their channel, as on Android)
 
     /// Both accounts' channel 5 and a playlist copy of `copied`'s are starred, `first`'s first.
-    private func starCopy(of copied: (ProviderManager) -> Channel?, recordSource: Bool = true,
+    private func starCopy(of copied: (ProviderManager) -> Channel?, recordSource: Bool = true, copyFirst: Bool = false,
                           _ accounts: [Provider]) async throws -> (ProviderManager, copy: Channel) {
         let before = await load(accounts)
         let source = try XCTUnwrap(copied(before))
@@ -274,11 +274,12 @@ final class ChannelIDsTests: XCTestCase {
                                         sourceChannelID: recordSource ? source.id : nil)
         playlists = [CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "Mine", entries: [entry])])]
         let manager = await load(accounts)
+        let copy = try XCTUnwrap(manager.channels.first { $0.id == entry.id.uuidString })
+        if copyFirst { await manager.toggleFavorite(copy) }
         for account in accounts {
             await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.providerID == account.id && $0.sourceID == "5" }))
         }
-        let copy = try XCTUnwrap(manager.channels.first { $0.id == entry.id.uuidString })
-        await manager.toggleFavorite(copy)
+        if !copyFirst { await manager.toggleFavorite(copy) }
         return (manager, copy)
     }
 
@@ -307,6 +308,17 @@ final class ChannelIDsTests: XCTestCase {
         // Un-starring its own channel un-stars it, as on Android, where they are one favourite.
         await manager.toggleFavorite(try XCTUnwrap(manager.channels.first { $0.id == twinFive.id }))
         await assertFavorites([])
+    }
+
+    /// Starred first, the copy's row never takes the other account's channel by address.
+    func testAPlaylistCopyStarredFirstKeepsToItsAccount() async throws {
+        let twin = Provider(name: "Again", type: first.type)
+        servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
+        let (manager, copy) = try await starCopy(of: five(of: twin), copyFirst: true, [first, twin])
+        let twinFive = try XCTUnwrap(five(of: twin)(manager))
+        await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
+        await assertFavorites([copy.id, twinFive.id])
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [twinFive.id])
     }
 
     /// A copy saved without its channel goes with the first channel with its address, as before.
