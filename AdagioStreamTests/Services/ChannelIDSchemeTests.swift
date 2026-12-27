@@ -221,7 +221,7 @@ final class ChannelIDSchemeTests: XCTestCase {
         try await persistence.save([Self.old1, "unknown"], to: Keys.favorites)
         let manager = await load([account])
         let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
-        XCTAssertEqual(data.favorites, ["unknown"])
+        XCTAssertEqual(data.favorites.map(\.channelName), ["unknown"])
         await assertFavorites([Self.old1, "unknown"])
     }
 

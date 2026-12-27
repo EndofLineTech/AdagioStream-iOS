@@ -91,6 +91,9 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var availableRawChannelGroupCounts: [String: Int] = [:]
     /// Distinguishes the initial empty inventory from an error-free load.
     @Published public private(set) var hasLoadedCompleteRawChannelGroupInventory = false
+    /// A channel load has ended, whatever came of it: failed accounts or locked playlists included, as Android's
+    /// `awaitLoaded`. Set before `channels` publishes (beads_mobilemusic-zwct).
+    private(set) var didFinishChannelLoad = false
     /// Runtime copy of the persisted exact raw-name selection used for matching.
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
@@ -737,7 +740,7 @@ public final class ProviderManager: ObservableObject {
         providers.first { $0.id.uuidString == accountID }.flatMap(Self.audiobookshelfAPI(for:))
     }
 
-    private static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
+    static func audiobookshelfAPI(for provider: Provider) -> AudiobookshelfAPI? {
         guard case .audiobookshelf(let host, let username, let password) = provider.type else { return nil }
         let auth = AudiobookshelfAuth(host: host, username: username, password: password, providerID: provider.id.uuidString)
         return AudiobookshelfAPI(host: host, auth: auth)
@@ -1048,6 +1051,7 @@ public final class ProviderManager: ObservableObject {
         // their independent startup load finishes after provider hydration.
         await customPlaylistManager.waitUntilHydrated()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        didFinishChannelLoad = true
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
             loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
@@ -1184,6 +1188,12 @@ public final class ProviderManager: ObservableObject {
         return visibleChannels.first { $0.id == channelID }
     }
 
+    /// As `channel(savedAs:)`, in hidden groups too: for the export.
+    func loadedChannel(savedAs id: String) -> Channel? {
+        let channelID = channelID(savedAs: id)
+        return rawChannels.first { $0.id == channelID }
+    }
+
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs saved: String, account name: String?) -> Channel? {
         let id = movedIDs[saved] ?? saved
@@ -1264,6 +1274,8 @@ public final class ProviderManager: ObservableObject {
         await customPlaylistManager.waitUntilHydrated()
         await loadFavoriteOrder()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
+        // Locked before the first unlock: the accounts' channels load after it, so this is no channel load yet.
+        if accountsProblem != .locked { didFinishChannelLoad = true }
         // Accounts that can't be read still have groups: an empty list would not be complete.
         updateRawChannelGroupInventory(
             providerChannels: [],
