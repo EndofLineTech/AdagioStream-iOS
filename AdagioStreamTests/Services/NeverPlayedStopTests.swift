@@ -455,5 +455,19 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertNil(service.deferredReconnectWorkItem)
         XCTAssertFalse(service.buttonPauses)
     }
+
+    /// beads_mobilemusic-zwct (as Android #147): next or previous after a book that ended plays no station.
+    func testNextOrPreviousAfterAnEndedBookPlaysNoStation() {
+        service.channels = [radioChannel]
+        for skip in [service.playNext, service.playPrevious] {
+            activateRadio(decodedSoFar: 500)
+            service.stop()  // the station is the last played
+            // A book starts without stop() and ends in stopAudiobook(), which clears only the source.
+            service.playbackSource = .audiobook(Audiobook(id: "b", libraryItemId: "b", libraryId: "l", title: "B", updatedAt: 0))
+            service.playbackSource = nil
+            skip()
+            XCTAssertNil(service.currentChannel)
+        }
+    }
 }
 #endif

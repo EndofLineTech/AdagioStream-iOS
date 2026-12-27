@@ -69,7 +69,9 @@ struct ContentView: View {
                 routeToTabForOnboardedProviders()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .didDeleteAllData)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .didDeleteAllData)) { note in
+            // A failed step leaves the user on Settings with its Retry, as Android (parity-nhb).
+            guard note.userInfo?[DataDeletionService.incompleteKey] == nil else { return }
             selectedTab = 0
             showingSetup = true
         }

@@ -11,6 +11,10 @@ final class ProviderStartupTests: XCTestCase {
         var data: Data?
         var isReadable = true
         var isWritable = true
+        /// Thrown by `setAside`, which then changes nothing.
+        var setAsideError: Error?
+        /// What `setAside` kept, in order.
+        var setAside: [Data] = []
         let readStarted = XCTestExpectation(description: "read started")
         private var continuation: CheckedContinuation<Void, Never>?
         private var wasRead = false
@@ -24,6 +28,10 @@ final class ProviderStartupTests: XCTestCase {
             ProviderStore(read: { try await self.read() }, save: { data in
                 guard self.isWritable else { throw KeychainService.KeychainError.saveFailed(-25308) }
                 self.data = data
+            }, setAside: {
+                if let error = self.setAsideError { throw error }
+                if let data = self.data { self.setAside.append(data) }
+                self.data = nil
             })
         }
 
@@ -98,7 +106,7 @@ final class ProviderStartupTests: XCTestCase {
         await manager.deleteProvider(old)
         XCTAssertEqual(store.names, ["Old"])
         XCTAssertTrue(manager.providers.isEmpty)
-        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        XCTAssertEqual(manager.error, lockedAccounts)
 
         store.isReadable = true
         await manager.addProvider(account("New"))
@@ -154,9 +162,7 @@ final class ProviderStartupTests: XCTestCase {
             await manager.addProvider(account("New"))
             XCTAssertEqual(store.data, data)
             XCTAssertTrue(manager.providers.isEmpty)
-            let expected = "Your saved accounts can't be read by this version of the app. Update the app, "
-                + "or start over with Settings → Advanced → Delete All My Data."
-            XCTAssertEqual(manager.error, expected)
+            XCTAssertEqual(manager.error, startOverText)
 
             // Delete All Data, then the steps AdvancedSettingsView takes.
             store.data = nil
@@ -184,6 +190,232 @@ final class ProviderStartupTests: XCTestCase {
         await manager.deleteProvider(added)
         XCTAssertEqual(manager.accountsProblem, .undecodable)
         XCTAssertEqual(try storedNames(), ["Future"])
+    }
+
+    // MARK: - Start over with accounts only (parity-t68.67, beads_mobilemusic-h7ul)
+
+    private let lockedAccounts = "Your saved accounts can't be read right now. Restart your phone and try again. "
+        + "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
+    private let startOverText = "Your saved accounts can't be read right now. Restart your phone and try again. "
+        + "If this keeps happening, start over with accounts only."
+
+    /// Stored accounts that are not a list: no version of the app can read them, whatever it is.
+    func testAccountsNoVersionCanReadAreSetAsideAfterAskingAndNothingElseChanges() async throws {
+        for data in [Data(), Data("not json".utf8), Data("{}".utf8), Data("[{\"id\":".utf8)] {
+            let store = SlowStore()
+            store.data = data
+            let manager = await loadedManager(store)
+            XCTAssertTrue(manager.offersStartOver)
+            XCTAssertEqual(manager.accountsMessage, startOverText)
+            let enabledGroups = await PersistenceService.shared.fileExists(Constants.StorageKeys.enabledGroups)
+
+            let started = await manager.startOverWithAccountsOnly()
+
+            XCTAssertTrue(started)
+            XCTAssertEqual(store.setAside, [data], "kept as a copy, never deleted")
+            XCTAssertNil(manager.accountsProblem)
+            XCTAssertFalse(manager.offersStartOver)
+            XCTAssertNil(manager.accountsMessage)
+            XCTAssertNil(manager.error)
+            let enabledGroupsAfter = await PersistenceService.shared.fileExists(Constants.StorageKeys.enabledGroups)
+            XCTAssertEqual(enabledGroupsAfter, enabledGroups)
+            await manager.addProvider(account("New"))
+            XCTAssertNil(manager.error)
+            XCTAssertEqual(store.names, ["New"])
+        }
+    }
+
+    /// The old file from before the Keychain, damaged: the same, as a copy next to it.
+    func testADamagedOldAccountsFileIsSetAsideAfterAsking() async throws {
+        let url = await PersistenceService.shared.baseDirectoryURL().appendingPathComponent(oldFile)
+        try Data("not json".utf8).write(to: url)
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.offersStartOver)
+
+        let started = await manager.startOverWithAccountsOnly()
+
+        XCTAssertTrue(started)
+        let fileIsThere = await PersistenceService.shared.fileExists(oldFile)
+        XCTAssertFalse(fileIsThere)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+            .filter { $0.hasPrefix(oldFile + ".") && $0.hasSuffix(".unreadable") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertNil(manager.accountsProblem)
+        await PersistenceService.shared.deleteSetAsideFiles()
+    }
+
+    /// Locked ones can be read after the unlock; a newer version's, after an update.
+    func testStartOverIsNeverOfferedForAccountsThatCanBeReadLater() async throws {
+        let lockedStore = SlowStore()
+        lockedStore.data = try encoded(["A"])
+        lockedStore.isReadable = false
+        let locked = await loadedManager(lockedStore)
+        XCTAssertFalse(locked.offersStartOver)
+        XCTAssertEqual(locked.accountsMessage, lockedAccounts)
+        await locked.startOverWithAccountsOnly()
+        XCTAssertEqual(lockedStore.setAside, [])
+        XCTAssertEqual(lockedStore.names, ["A"])
+
+        let newerStore = SlowStore()
+        newerStore.data = Data("[\(unknownAccount)]".utf8)
+        let newer = await loadedManager(newerStore)
+        XCTAssertEqual(newer.accountsProblem, .undecodable)
+        XCTAssertFalse(newer.offersStartOver)
+        XCTAssertEqual(newer.accountsMessage, "Your saved accounts can't be read by this version of the app. Update the app, "
+            + "or start over with Settings → Advanced → Delete All My Data.")
+        await newer.startOverWithAccountsOnly()
+        XCTAssertEqual(newerStore.setAside, [])
+    }
+
+    /// Readable by now, say synced from another device after the button was shown: left alone.
+    func testAccountsThatCanBeReadByNowAreLeftAlone() async throws {
+        store.data = Data("not json".utf8)
+        let manager = await loadedManager(store)
+        XCTAssertTrue(manager.offersStartOver)
+        store.data = try encoded(["A"])
+
+        let started = await manager.startOverWithAccountsOnly()
+
+        XCTAssertTrue(started)
+        XCTAssertEqual(store.setAside, [])
+        XCTAssertEqual(store.names, ["A"])
+        XCTAssertEqual(manager.providers.map(\.name), ["A"])
+    }
+
+    func testStartingOverThatCannotSetTheAccountsAsideChangesNothing() async throws {
+        let data = Data("not json".utf8)
+        store.data = data
+        store.setAsideError = KeychainService.KeychainError.deleteFailed(-25308)
+        let manager = await loadedManager(store)
+
+        let started = await manager.startOverWithAccountsOnly()
+
+        XCTAssertFalse(started)
+        XCTAssertEqual(manager.error, "Your saved accounts could not be set aside, so nothing was changed. Try again.")
+        XCTAssertEqual(store.data, data)
+        XCTAssertTrue(manager.offersStartOver)
+    }
+
+    /// Review of PR #104: one item was set aside before the other failed, so something did change.
+    func testStartingOverThatSetsOnlySomeAsideSaysSo() async throws {
+        store.data = Data("not json".utf8)
+        store.setAsideError = KeychainService.PartlySetAside(underlying: KeychainService.KeychainError.deleteFailed(-25308))
+        let manager = await loadedManager(store)
+
+        let started = await manager.startOverWithAccountsOnly()
+
+        XCTAssertFalse(started)
+        XCTAssertEqual(manager.error, "Some of your saved accounts were set aside, but not all of them. Try again.")
+    }
+
+    /// The Keychain store: the copy stays on this device, nothing reads it, Delete All removes it.
+    func testTheKeychainKeepsTheAccountsAsideUntilDeleteAll() throws {
+        let key = Constants.StorageKeys.providers
+        let data = Data("not json".utf8)
+        KeychainService.deleteAll()
+        addTeardownBlock { KeychainService.deleteAll() }
+        do {
+            try KeychainService.save(data, for: key)
+        } catch {
+            throw XCTSkip("Keychain unavailable in host environment: \(error)") // CI: CODE_SIGNING_ALLOWED=NO
+        }
+
+        try ProviderStore().setAside()
+
+        XCTAssertNil(try KeychainService.read(for: key))
+        let copies = keychainItems().filter { $0.key != key }
+        XCTAssertEqual(copies.map(\.value), [data])
+        XCTAssertTrue(copies.allSatisfy { $0.key.hasPrefix(key + ".") && $0.key.hasSuffix(".unreadable") })
+        XCTAssertEqual(accessibility(of: copies.keys.first ?? ""), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        KeychainService.deleteAll()
+        XCTAssertTrue(keychainItems().isEmpty)
+    }
+
+    /// Review of PR #104 (P1): an item from before 9nl.1, on this device only, can sit next to the
+    /// synced one, and a read gets either. Only the one that is not a list goes, as a copy.
+    func testStartingOverKeepsAnOlderListNextToASyncedItemThatIsNotOne() async throws {
+        let key = Constants.StorageKeys.providers
+        let good = try encoded(["Old"]), bad = Data("not json".utf8)
+        KeychainService.deleteAll()
+        addTeardownBlock { KeychainService.deleteAll() }
+        do {
+            try addItem(good, synced: false)
+            try addItem(bad, synced: true)
+        } catch {
+            throw XCTSkip("Keychain unavailable in host environment: \(error)") // CI: CODE_SIGNING_ALLOWED=NO
+        }
+
+        try ProviderStore().setAside()
+
+        XCTAssertEqual(item(synced: false), good, "the readable list stays")
+        XCTAssertNil(item(synced: true))
+        let copies = keychainItems().filter { $0.key != key }
+        XCTAssertEqual(copies.map(\.value), [bad])
+        XCTAssertEqual(accessibility(of: copies.keys.first ?? ""), kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        let manager = ProviderManager(automaticallyLoad: false, store: ProviderStore())
+        await manager.loadProviders()
+        XCTAssertEqual(manager.providers.map(\.name), ["Old"])
+        XCTAssertNil(manager.accountsProblem)
+        KeychainService.deleteAll()
+    }
+
+    private func addItem(_ data: Data, synced: Bool) throws {
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: Constants.StorageKeys.providers,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: synced ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable as String: synced,
+        ]
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainService.KeychainError.saveFailed(status) }
+    }
+
+    private func accessibility(of account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return (result as? [String: Any])?[kSecAttrAccessible as String] as? String
+    }
+
+    /// The accounts item that is synced, or the one that is not.
+    private func item(synced: Bool) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: Constants.StorageKeys.providers,
+            kSecAttrSynchronizable as String: synced,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnData as String: true,
+        ]
+        var result: AnyObject?
+        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess ? result as? Data : nil
+    }
+
+    /// Every item of the test service, by account.
+    private func keychainItems() -> [String: Data] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return [:] }
+        let items = result as? [[String: Any]] ?? []
+        return Dictionary(items.compactMap { item in
+            (item[kSecAttrAccount as String] as? String).map { ($0, item[kSecValueData as String] as? Data ?? Data()) }
+        }) { first, _ in first }
     }
 
     // MARK: - Another device changed the accounts (beads_mobilemusic-itzz)
@@ -251,7 +483,7 @@ final class ProviderStartupTests: XCTestCase {
         let before = store.data
         store.isReadable = false
         await manager.addProvider(account("New"))
-        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        XCTAssertEqual(manager.error, lockedAccounts)
         XCTAssertEqual(store.data, before)
         XCTAssertEqual(manager.providers.map(\.name), ["A"])
     }
@@ -303,7 +535,7 @@ final class ProviderStartupTests: XCTestCase {
         store.isReadable = false
         let manager = await loadedManager(store)
         XCTAssertTrue(manager.providers.isEmpty)
-        XCTAssertEqual(manager.error, "Your saved accounts can't be read right now. Unlock the device and try again.")
+        XCTAssertEqual(manager.error, lockedAccounts)
         // An empty list must not count as "this user has no groups".
         XCTAssertFalse(manager.hasLoadedCompleteRawChannelGroupInventory)
 

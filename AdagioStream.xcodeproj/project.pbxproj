@@ -357,9 +357,11 @@
 		E0640199D5A5C11EE9A2BC20 /* AudiobookshelfAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEE08083D11C9AA6AC229258 /* AudiobookshelfAPITests.swift */; };
 		E153C8AB763555936BA09454 /* ChannelIDs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A726C72DE6A3D7976A51B10 /* ChannelIDs.swift */; };
 		E193A822D334FD2152AE2796 /* LosslessPauseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE69988876D5820C638A0A2B /* LosslessPauseTests.swift */; };
+		E1FDCA585526AF1E39D7B800 /* CarStartStopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F3200C25BACCA7134558F66 /* CarStartStopTests.swift */; };
 		E30B9AAD862A214E0956261F /* ExtensionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F942349F00AAF310CADA2F8 /* ExtensionsTests.swift */; };
 		E40E1A508B2A6F9BFB8BC421 /* LoginRedactionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D3F2A717CBD87703836B9D7 /* LoginRedactionTests.swift */; };
 		E48AEF35EE680D18631E4571 /* AudioOutputRestartPredicateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A307E5EA37C9E962AF478812 /* AudioOutputRestartPredicateTests.swift */; };
+		E4B0B6DEDCBF269476398928 /* DataDeletionErrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4C9C3E8D6C7D9CC319D04D6 /* DataDeletionErrorTests.swift */; };
 		E58E85C5EE28042C379F39D4 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B4DC5538BB2F2E94AFFFA2 /* EmptyStateView.swift */; };
 		E5FD11CBC01B3A045B7273B7 /* TrackDownloadButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F8559DFD52269DF97E1E63 /* TrackDownloadButton.swift */; };
 		E60AF4EE2F52234311F791E2 /* NowPlayingQueueUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8290153DA6AE230673CBD774 /* NowPlayingQueueUITests.swift */; };
@@ -515,6 +517,7 @@
 		3C723F88333584F3B4656328 /* CarPlayTemplateManager+Audiobooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CarPlayTemplateManager+Audiobooks.swift"; sourceTree = "<group>"; };
 		3CDF66CB2ED9CA8F2749FD17 /* ProviderFormValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderFormValidation.swift; sourceTree = "<group>"; };
 		3D7C59149B29024BDC757646 /* NavidromeServerTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeServerTextTests.swift; sourceTree = "<group>"; };
+		3F3200C25BACCA7134558F66 /* CarStartStopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarStartStopTests.swift; sourceTree = "<group>"; };
 		4253D682909B25CB052AED9C /* Provider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Provider.swift; sourceTree = "<group>"; };
 		42DA1B728F3A7A2016DE712B /* SXMMetadataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SXMMetadataService.swift; sourceTree = "<group>"; };
 		43AA12E2DAEBA402214A0046 /* ChannelRowViewAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelRowViewAccessibilityTests.swift; sourceTree = "<group>"; };
@@ -683,6 +686,7 @@
 		D27383F186EB3DC4FC9B8C0C /* MaskedTextField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskedTextField.swift; sourceTree = "<group>"; };
 		D292EB2856F819A576B56777 /* NavidromeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeModels.swift; sourceTree = "<group>"; };
 		D317808303BD060CB0340505 /* DataExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataExportService.swift; sourceTree = "<group>"; };
+		D4C9C3E8D6C7D9CC319D04D6 /* DataDeletionErrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDeletionErrorTests.swift; sourceTree = "<group>"; };
 		D663E9B0E8D477B2AB96374E /* BrowseAlbumsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseAlbumsView.swift; sourceTree = "<group>"; };
 		D6DF8068974307878A687DB0 /* KeychainServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainServiceTests.swift; sourceTree = "<group>"; };
 		D7331940FD77C36CB210DB33 /* MusicServiceSearchURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServiceSearchURLTests.swift; sourceTree = "<group>"; };
@@ -803,6 +807,7 @@
 				7A252DEDD94B95656C291AB0 /* ConnectionTesterTests.swift */,
 				8FFE8AF8EFC6EF6F9C94E9C3 /* CustomPlaylistLoginNameTests.swift */,
 				8C61629B678D7D286DB0523A /* CustomPlaylistSaveTests.swift */,
+				D4C9C3E8D6C7D9CC319D04D6 /* DataDeletionErrorTests.swift */,
 				F0F21126A70815530E0FE905 /* DataDeletionServiceTests.swift */,
 				6CA8FF9C9BC78DC4782EF6BD /* DataExportServiceTests.swift */,
 				275533EFCFE43202F2ADCCA7 /* DebugLoggerTests.swift */,
@@ -1097,6 +1102,7 @@
 				D745754F18FA2018BD379BFC /* CarPlayPlaybackErrorAlertTests.swift */,
 				0A71671036E90C90C379917B /* CarPlayReconnectResumeTests.swift */,
 				ECF5F6DC6104E653393E0C67 /* CarPlaySearchRowTests.swift */,
+				3F3200C25BACCA7134558F66 /* CarStartStopTests.swift */,
 				2F942349F00AAF310CADA2F8 /* ExtensionsTests.swift */,
 				85D7BA1D5F0EA085C843775B /* StorageLocationTests.swift */,
 			);
@@ -1590,12 +1596,14 @@
 				637CE1E01C7571BEC28DD80F /* CarPlayPlaybackErrorAlertTests.swift in Sources */,
 				36582D50EF221996C8213D11 /* CarPlayReconnectResumeTests.swift in Sources */,
 				5FE9F1E478C95B88B7BB8BA8 /* CarPlaySearchRowTests.swift in Sources */,
+				E1FDCA585526AF1E39D7B800 /* CarStartStopTests.swift in Sources */,
 				D8ACAE10CA9D86E088C1F18C /* ChannelIDSchemeTests.swift in Sources */,
 				0C304F6290E5352F97D0B25E /* ChannelIDsTests.swift in Sources */,
 				DE397536EE64988C60602A30 /* ChannelRowViewAccessibilityTests.swift in Sources */,
 				0B37CB5608AFF58B8BDEF056 /* ConnectionTesterTests.swift in Sources */,
 				D07D9B7B7A0885336315AFD9 /* CustomPlaylistLoginNameTests.swift in Sources */,
 				D027657C59D576DC3622C115 /* CustomPlaylistSaveTests.swift in Sources */,
+				E4B0B6DEDCBF269476398928 /* DataDeletionErrorTests.swift in Sources */,
 				50039755CB4A6E710A2FFA9A /* DataDeletionServiceTests.swift in Sources */,
 				D0E5D11E4DBCC08E4DF16281 /* DataExportServiceTests.swift in Sources */,
 				C33682D5D1ABB2E9969E7F39 /* DebugLoggerTests.swift in Sources */,

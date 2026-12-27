@@ -13,7 +13,12 @@ final class CarPlayCallTests: XCTestCase {
     private let station = Channel(id: "a", name: "A", streamURL: URL(string: "http://127.0.0.1:9/a")!, providerName: "P")
     private var started: [String] = []
 
+    private let lastPlayedSuite = "CarPlayCallTests"
+
     override func setUp() async throws {
+        await clearChannelFiles()
+        UserDefaults(suiteName: lastPlayedSuite)?.removePersistentDomain(forName: lastPlayedSuite)
+        LastPlayedItem.defaults = UserDefaults(suiteName: lastPlayedSuite)!
         player.stopFromUser()
         AudioOutput.shared.noteInterruptionEnded()  // the call has to come from CallKit alone
         started = []
@@ -22,6 +27,16 @@ final class CarPlayCallTests: XCTestCase {
     override func tearDown() async throws {
         player.callActiveOverride = nil
         await PersistenceService.shared.delete(Constants.StorageKeys.settings)
+        await clearChannelFiles()
+        LastPlayedItem.defaults = .standard
+        UserDefaults(suiteName: lastPlayedSuite)?.removePersistentDomain(forName: lastPlayedSuite)
+    }
+
+    /// As GroupPreferenceTests: another test's channel IDs or hidden groups would be taken for these.
+    private func clearChannelFiles() async {
+        await PersistenceService.shared.delete(Constants.StorageKeys.enabledGroups)
+        await PersistenceService.shared.delete(Constants.StorageKeys.channelIDs)
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
     }
 
     func testNoStartupStationDuringACallAndNotWhenItEnds() async throws {
@@ -58,8 +73,94 @@ final class CarPlayCallTests: XCTestCase {
         XCTAssertEqual(started, ["a"])
     }
 
+    // MARK: - Startup station: soon or not at all (beads_mobilemusic-zwct, as Android #147)
+
+    func testTheStartupStationDoesNotStartFrom20SecondsOn() async throws {
+        let manager = try await connect(startup: true, resume: false, connectedAt: .now - CarPlayTemplateManager.carPlayResumeLimit)
+        player.callActiveOverride = false
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "the channels came too late")
+    }
+
+    /// No network in the car: the channel load fails and lists nothing. A station that can't play doesn't hold up
+    /// the book, as on Android, where a failed load counts as loaded.
+    func testAFailedChannelLoadLetsALastPlayedBookResume() async throws {
+        let manager = try await connect(startup: true, resume: false, channels: [])
+        try await saveSettings(startup: "a", resume: .lastPlayed)
+        LastPlayedItem.audiobook(id: "b").save()
+        var books: [String] = []
+        manager.carBookStartHook = { books.append($0) }
+        player.callActiveOverride = false
+
+        await manager.loadSettings()
+        XCTAssertTrue(manager.startupStationCounts, "the channels may still come")
+        XCTAssertEqual(books, [], "it waits for them")
+
+        let providers = manager.providerManager
+        providers.providers = [Self.account]
+        providers.providerChannelLoader = { _ in throw URLError(.notConnectedToInternet) }
+        await providers.loadChannels()
+        XCTAssertNotNil(providers.channelLoadError)
+        XCTAssertEqual(providers.visibleChannels, [])
+        XCTAssertFalse(manager.startupStationCounts)
+        await manager.loadSettings()  // as the $channels sink, which the load publishes to
+        XCTAssertEqual(books, ["b"])
+        XCTAssertEqual(started, [])
+    }
+
+    /// Before the first unlock the accounts can't be read: the load that lists only the custom playlists is no
+    /// channel load, and the station may still come once they can (review of #103).
+    func testALockedStartDoesNotCountAsLoaded() async throws {
+        struct Locked: Error {}
+        let manager = try await connect(
+            startup: true, resume: false, channels: [], store: ProviderStore(read: { throw Locked() }, save: { _ in })
+        )
+        XCTAssertEqual(manager.providerManager.accountsProblem, .locked)
+        await manager.providerManager.loadChannelsWithoutProviders()
+        await manager.loadSettings()
+        XCTAssertTrue(manager.startupStationCounts)
+    }
+
+    /// Hidden (its group is off) and missing (not in the list at all) are both none once the channels are in.
+    func testAHiddenAndAMissingStartupStationBothCountAsNone() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let providers = manager.providerManager
+        providers.providers = [Self.account]
+        providers.providerChannelLoader = { _ in
+            ["A", "B"].map { Channel(id: $0, name: $0, streamURL: URL(string: "http://127.0.0.1:9/\($0)")!, group: $0) }
+        }
+        await providers.loadChannels()
+        let listed = try XCTUnwrap(providers.visibleChannels.first { $0.group == "A" }).id
+
+        try await saveSettings(startup: listed, resume: .off)
+        await manager.loadSettings()
+        XCTAssertTrue(manager.startupStationCounts, "listed")
+
+        await providers.toggleGroupEnabled("A")
+        XCTAssertNil(providers.channel(savedAs: listed))
+        XCTAssertFalse(providers.visibleChannels.isEmpty)
+        XCTAssertFalse(manager.startupStationCounts, "hidden")
+
+        await providers.toggleGroupEnabled("A")
+        try await saveSettings(startup: "missing", resume: .off)
+        await manager.loadSettings()
+        XCTAssertFalse(manager.startupStationCounts, "missing")
+    }
+
+    private static let account = Provider(name: "P", type: .m3u(url: URL(string: "https://example.com/p.m3u")!, epgURL: nil))
+
+    private func saveSettings(startup: String?, resume: CarPlayReconnectResume) async throws {
+        var settings = AppSettings.default
+        settings.startupStreamID = startup
+        settings.carPlayReconnectResume = resume
+        try await PersistenceService.shared.save(settings, to: Constants.StorageKeys.settings)
+    }
+
     /// A manager as a car connects, with the accounts and channels loaded. The class has no public initializer.
-    private func connect(startup: Bool, resume: Bool) async throws -> CarPlayTemplateManager {
+    private func connect(
+        startup: Bool, resume: Bool, channels: [Channel]? = nil, connectedAt: ContinuousClock.Instant = .now,
+        store: ProviderStore? = nil
+    ) async throws -> CarPlayTemplateManager {
         var settings = AppSettings.default
         settings.startupStreamID = startup ? station.id : nil
         settings.carPlayReconnectResume = resume ? .specific : .off
@@ -68,13 +169,15 @@ final class CarPlayCallTests: XCTestCase {
         let providers = ProviderManager(
             automaticallyLoad: false,
             customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
-            store: .inMemory()
+            store: store ?? .inMemory()
         )
         await providers.loadProviders()
-        providers.channels = [station]
+        providers.channels = channels ?? [station]
         let type: NSObject.Type = CPInterfaceController.self
         let controller: CPInterfaceController = try XCTUnwrap(type.init() as? CPInterfaceController)
-        let manager = CarPlayTemplateManager(interfaceController: controller, audioPlayer: player, providerManager: providers)
+        let manager = CarPlayTemplateManager(
+            interfaceController: controller, audioPlayer: player, providerManager: providers, connectedAt: connectedAt
+        )
         manager.carStartHook = { [weak self] in self?.started.append($0.id) }
         return manager
     }

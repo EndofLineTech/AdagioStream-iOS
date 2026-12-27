@@ -14,6 +14,7 @@ struct AdvancedSettingsView: View {
     @State private var showClearImageCacheAlert = false
     @State private var showDeleteWarning = false
     @State private var showDeleteConfirmation = false
+    @State private var deleteError: String?
     @State private var logSize = DebugLogger.shared.logFileSize()
 
     var body: some View {
@@ -157,22 +158,19 @@ struct AdvancedSettingsView: View {
             Text("This will permanently erase all your accounts, favorites, loved songs, playlists, downloads, settings, cached images, and logs. This cannot be undone.")
         }
         .alert("Are you sure?", isPresented: $showDeleteConfirmation) {
-            Button("Delete Everything", role: .destructive) {
-                Task {
-                    await DataDeletionService.deleteAllData(
-                        settingsViewModel: viewModel,
-                        providerManager: providerManager
-                    )
-                    await providerManager.loadProviders()
-                    await providerManager.loadChannels()
-                    NotificationCenter.default.post(name: .didDeleteAllData, object: nil)
-                }
-            }
+            Button("Delete Everything", role: .destructive, action: deleteAllData)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This is your last chance. All data will be permanently deleted and the app will reset to its initial state.")
         }
         .messageAlert("Data Not Exported", $exportError)
+        // parity-nhb: Android's copy, with its Retry, which runs every step again.
+        .alert("Data Not Deleted", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button("Retry", action: deleteAllData)
+            Button("Dismiss", role: .cancel) {}
+        } message: {
+            Text(deleteError ?? "")
+        }
         .sheet(isPresented: $showExportSheet, onDismiss: {
             if let url = exportFileURL {
                 try? FileManager.default.removeItem(at: url)
@@ -183,6 +181,20 @@ struct AdvancedSettingsView: View {
                 ShareSheet(activityItems: [url])
                     .presentationDetents([.medium, .large])
             }
+        }
+    }
+
+    private func deleteAllData() {
+        Task {
+            let deleted = await DataDeletionService.deleteAllData(
+                settingsViewModel: viewModel,
+                providerManager: providerManager
+            )
+            await providerManager.loadProviders()
+            await providerManager.loadChannels()
+            NotificationCenter.default.post(name: .didDeleteAllData, object: nil,
+                                            userInfo: deleted ? nil : [DataDeletionService.incompleteKey: true])
+            if !deleted { deleteError = "Some of your data could not be deleted. Try again." }
         }
     }
 
