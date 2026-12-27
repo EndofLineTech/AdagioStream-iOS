@@ -516,6 +516,7 @@ final class UnreadableFilesTests: XCTestCase {
             MockURLProtocolHandler.reset()
             addTeardownBlock { MockURLProtocolHandler.reset() }
             MockURLProtocolHandler.responder = { request in
+                if request.httpMethod == "GET" { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }  // the item is there
                 sent += Self.body(of: request).map(\.libraryItemId)
                 return .init(json: "{}")
             }
@@ -547,6 +548,7 @@ final class UnreadableFilesTests: XCTestCase {
         MockURLProtocolHandler.reset()
         addTeardownBlock { MockURLProtocolHandler.reset() }
         MockURLProtocolHandler.responder = { request in
+            if request.httpMethod == "GET" { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }  // the item is there
             sent += Self.body(of: request).map(\.libraryItemId)
             return .init(json: "{}")
         }
