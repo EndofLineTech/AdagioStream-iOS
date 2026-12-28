@@ -164,6 +164,21 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         XCTAssertEqual(manager.providers.map(\.name).sorted(), ["A", "B"])
     }
 
+    /// Review of #136: an account edited elsewhere after the list came back keeps that edit,
+    /// and this device's accounts missing from the list are still added back.
+    func testKeepKeepsAnEditMadeElsewhereAndAddsTheMissingAccounts() async throws {
+        let a = account("A"), b = account("B")
+        copy = try list([a, b])
+        let manager = await launch()
+        var edited = a
+        edited.type = .xtreamCodes(host: URL(string: "https://a.example")!, username: "demo-user", password: "new-pass")
+        synced = try list([edited])
+        await manager.keepAccountsGoneFromICloud()
+        let stored = try XCTUnwrap(synced.flatMap(AccountList.decode)?.known)
+        XCTAssertEqual(stored.map(\.name).sorted(), ["A", "B"])
+        XCTAssertEqual(stored.first { $0.id == a.id }?.type, edited.type, "the newer edit stays")
+    }
+
     // MARK: - Remove
 
     /// Review of #136: sign-ins are synced, so Remove, which is for this device only, keeps them.

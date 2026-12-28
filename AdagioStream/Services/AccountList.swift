@@ -70,9 +70,12 @@ enum AccountList {
             guard keepIfGone || (base.isEmpty && unknown.isEmpty) else { throw SaveError.goneFromICloud }
             stored = try base.map(encoded) + unknown
         }
-        // Keep: every account here counts as added, so none is taken as deleted elsewhere
-        // when the list came back meanwhile; one stored too is merged by ID (review of #136).
-        let data = try JSONSerialization.data(withJSONObject: merge(local, base: keepIfGone ? [] : base, stored: stored))
+        // Keep: an account here missing from a list that came back meanwhile counts as added,
+        // never as deleted elsewhere; one on both sides gets the usual three-way merge, so an
+        // edit made elsewhere since stays (review of #136).
+        let storedIDs = Set(stored.compactMap { (($0 as? [String: Any])?["id"] as? String).flatMap(UUID.init(uuidString:)) })
+        let mergeBase = keepIfGone ? base.filter { storedIDs.contains($0.id) } : base
+        let data = try JSONSerialization.data(withJSONObject: merge(local, base: mergeBase, stored: stored))
         try write(data)
         return decode(data) ?? ([], [])
     }
