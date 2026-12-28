@@ -27,6 +27,7 @@ public actor ImageCacheService {
         let appSupport = StorageLocation.applicationSupport
         cacheDir = appSupport.appendingPathComponent("AdagioStream/image-cache", isDirectory: true)
         manifestURL = cacheDir.appendingPathComponent("image-cache-manifest.json")
+        Self.purgeTokenCachesOnce(cacheDir: cacheDir)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: manifestURL) {
             manifest = (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? []
@@ -36,7 +37,7 @@ public actor ImageCacheService {
 
     /// Persistent cache (disk + memory) for stable images like channel logos.
     public func image(for url: URL) async -> UIImage? {
-        let key = cacheKey(for: url)
+        let key = Self.cacheKey(for: url)
         let nsKey = key as NSString
 
         // 1. In-memory hit — no disk I/O needed.
@@ -68,7 +69,7 @@ public actor ImageCacheService {
         // by the fallback paths — the generation check guards that.
         let generation = clearGeneration
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            let data = try await Self.fetchData(url)
 
             guard let img = UIImage(data: data) else {
                 logger.log("MISS (invalid data) \(url.redactedForLog)", category: .imageCache)
@@ -102,14 +103,14 @@ public actor ImageCacheService {
     /// Memory-only cache for ephemeral images like album art that rotate frequently.
     /// Avoids unbounded disk growth from track artwork that won't be viewed again.
     public func ephemeralImage(for url: URL) async -> UIImage? {
-        let nsKey = cacheKey(for: url) as NSString
+        let nsKey = Self.cacheKey(for: url) as NSString
 
         if let memImage = memoryCache.object(forKey: nsKey) {
             return memImage
         }
 
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            let data = try await Self.fetchData(url)
             guard let img = UIImage(data: data) else { return nil }
             memoryCache.setObject(img, forKey: nsKey)
             return img
@@ -181,7 +182,7 @@ public actor ImageCacheService {
 
         // 3. Cache miss — fetch with the authed URL; store under the stable key
         do {
-            let (data, _) = try await URLSession.shared.data(from: fetchURL)
+            let data = try await Self.fetchData(fetchURL)
             guard let img = UIImage(data: data) else {
                 logger.log("MISS (coverArt invalid data) \(stableKey.prefix(8))…", category: .imageCache)
                 return nil
@@ -222,10 +223,50 @@ public actor ImageCacheService {
         return diskImage
     }
 
+    // MARK: - Fetching without leaving a login on disk (2vs3)
+
+    /// Every image fetch: no URLCache, so no URL (Subsonic `t`/`s`, anything) lands in Cache.db.
+    /// This service keeps its own cache.
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
+    /// An Audiobookshelf cover goes through its account's auth: token in the header, refreshed on
+    /// a 401, never in the URL. Anything else is a plain GET.
+    static func fetchData(_ url: URL) async throws -> Data {
+        guard let auth = ABSCoverAccounts.auth(for: url) else {
+            return try await session.data(from: url).0
+        }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = nil
+        guard let sent = components?.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: sent)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, http) = try await auth.authorizedData(for: request)
+        guard (200...299).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    /// Before 2vs3, cover URLs held the sign-in token: Cache.db kept them, and this cache's
+    /// files were named by hashes of them. Both are emptied once; logos are fetched again.
+    static func purgeTokenCachesOnce(defaults: UserDefaults = .standard, urlCache: URLCache = .shared, cacheDir: URL) {
+        let key = "imageCache.tokenPurge.2vs3"
+        guard !defaults.bool(forKey: key) else { return }
+        urlCache.removeAllCachedResponses()
+        try? FileManager.default.removeItem(at: cacheDir)
+        defaults.set(true, forKey: key)
+    }
+
     // MARK: - Private
 
-    private func cacheKey(for url: URL) -> String {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+    /// Query order doesn't matter: ABS builds its query from a dictionary, whose order changes per launch.
+    static func cacheKey(for url: URL) -> String {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let sorted = components?.percentEncodedQueryItems?.sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        components?.percentEncodedQueryItems = sorted
+        let digest = SHA256.hash(data: Data((components?.url ?? url).absoluteString.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 

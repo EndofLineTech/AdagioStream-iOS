@@ -34,6 +34,35 @@ final class DataDeletionErrorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: favorites.path))
     }
 
+    /// beads_mobilemusic-d5wz (as Android): a download that can't be deleted is a failed step; the retry finishes.
+    func testADownloadThatCanNotBeDeletedIsReportedAndTheRetryFinishes() async throws {
+        let locked = DownloadManager.downloadsDirectory().appendingPathComponent("d5wz-locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: locked.appendingPathComponent("track.mp3"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: locked)
+        }
+        let setAside = await persistence.baseDirectoryURL().appendingPathComponent("d5wz.unreadable")
+        try Data("x".utf8).write(to: setAside)
+
+        let deleted = await deleteAll()
+        XCTAssertFalse(deleted, "a download left behind is never reported as done")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: setAside.path), "the later steps still ran")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        let retried = await deleteAll()
+        XCTAssertTrue(retried)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: locked.path))
+    }
+
+    /// No downloads folder at all is nothing to delete: done, not a failure.
+    func testAMissingDownloadsFolderCountsAsDeleted() {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("d5wz-\(UUID().uuidString)")
+        XCTAssertTrue(DownloadManager.empty(missing))
+    }
+
     /// The progress queue's file that can't be removed is a failed step too.
     func testTheProgressQueueReportsAFileItCouldNotRemove() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("parity-nhb-\(UUID().uuidString)")

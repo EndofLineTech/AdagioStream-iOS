@@ -96,6 +96,49 @@ final class CustomPlaylistSaveTests: XCTestCase {
         XCTAssertEqual(manager.playlists, [old])
     }
 
+    // MARK: - Add to Playlist (8hl5, Android z1na)
+
+    private let channel = Channel(id: "c1", name: "BBC", streamURL: URL(string: "https://a.example/bbc")!)
+
+    func testAddingAChannelThatFailsToSaveChangesNothing() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        disk.full = true
+
+        let reason = await manager.addChannel(channel, to: old.groups[0].id, in: old.id)
+
+        XCTAssertEqual(reason, failed)
+        XCTAssertEqual(manager.playlists, [old])
+        XCTAssertEqual(disk.stored, [old])
+        XCTAssertNil(manager.saveError)
+    }
+
+    func testAddingAChannelIsShownOnceStored() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let disk = Disk([old])
+        let manager = await manager(disk)
+
+        let reason = await manager.addChannel(channel, to: old.groups[0].id, in: old.id)
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(disk.stored[0].groups[0].entries.map(\.sourceChannelID), ["c1"])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    func testAddingAChannelToWhatIsGoneSaysSo() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let disk = Disk([old])
+        let manager = await manager(disk)
+
+        let noPlaylist = await manager.addChannel(channel, to: old.groups[0].id, in: UUID())
+        let noGroup = await manager.addChannel(channel, to: UUID(), in: old.id)
+
+        XCTAssertEqual([noPlaylist, noGroup], [gone, gone])
+        XCTAssertEqual(disk.saves, 0)
+        XCTAssertEqual(manager.playlists, [old])
+    }
+
     /// Renaming what is gone has nothing left to change: closes, stores nothing (Android p624).
     func testRenamingWhatIsGoneStoresNothing() async {
         let disk = Disk([])

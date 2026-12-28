@@ -35,7 +35,7 @@ struct DataDeletionService {
         await settingsViewModel.waitUntilPersisted()
 
         // 0c. Downloads: music, books and episodes, in flight too, and what no row names (Android awjr, gmq0).
-        await DownloadManager.shared.deleteAll()
+        if !(await DownloadManager.shared.deleteAll()) { failed = true }
 
         // 1. Keychain — provider credentials and Audiobookshelf tokens, also of accounts
         // deleted earlier or that can't be read

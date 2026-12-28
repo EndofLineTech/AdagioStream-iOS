@@ -93,9 +93,7 @@ struct PodcastShowDetailTVView: View {
 
     @ViewBuilder private var cover: some View {
         if let url = viewModel.showCoverURLs[show.id] {
-            AsyncImage(url: url) { image in
-                image.resizable().scaledToFit()
-            } placeholder: {
+            CoverImage(url: url) {
                 placeholder
             }
         } else {

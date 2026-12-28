@@ -98,15 +98,20 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
     private let sent = NSLockedBox<[String]>([])
     private let holdAnswers = NSLockedBox(false)
     private let answer = DispatchSemaphore(value: 0)
+    /// The server's progress for the item: none.
+    private let progress = NSLockedBox(MockURLProtocolHandler.Response(json: "{}", statusCode: 404))
     private let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
 
     override func setUp() {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("pzaz-\(UUID().uuidString).json")
         ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
-        MockURLProtocolHandler.responder = { [sent, holdAnswers, answer] request in
-            if holdAnswers.value { answer.wait() }
-            sent.update { $0.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")") }
+        MockURLProtocolHandler.responder = { [sent, holdAnswers, answer, progress] request in
+            if holdAnswers.value, request.httpMethod == "PATCH" { answer.wait() }  // the send, not the checks before it
+            let path = request.url?.path ?? ""
+            sent.update { $0.append("\(request.httpMethod ?? "") \(path)") }
+            if path.hasPrefix("/api/items/") { return .init(json: #"{"id":"\#(request.url!.lastPathComponent)"}"#) }
+            if path.hasPrefix("/api/me/progress/"), request.httpMethod == "GET" { return progress.value }
             return .init(json: "{}")
         }
     }
@@ -134,8 +139,23 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
 
         await DataDeletionService.sendQueuedPlaces(via: [ann], queue: queue)
 
-        XCTAssertEqual(sent.value, ["PATCH /api/me/progress/batch/update"])
+        XCTAssertEqual(sent.value, ["GET /api/items/b", "PATCH /api/me/progress/batch/update"])
         let left = await queue.isEmpty
+        XCTAssertTrue(left)
+    }
+
+    /// A place left from an earlier run is sent first only when the server has nothing newer, as on Android:
+    /// Delete All sends through the same flush (beads_mobilemusic-7vac).
+    func testAPlaceFromAnEarlierRunIsCheckedFirst() async {
+        let account = annAccount
+        _ = await queue { [account] }
+        let nextRun = ABSProgressSyncQueue(fileURL: file, accounts: { [account] })
+        progress.update { $0 = .init(json: #"{"lastUpdate":\#(Int64.max)}"#) }
+
+        await DataDeletionService.sendQueuedPlaces(via: [ann], queue: nextRun)
+
+        XCTAssertEqual(sent.value, ["GET /api/items/b", "GET /api/me/progress/b"], "the server's is newer: not sent")
+        let left = await nextRun.isEmpty
         XCTAssertTrue(left)
     }
 
@@ -252,7 +272,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
 
         await DataDeletionService.sendQueuedPlaces(via: [ann, bob], queue: queue)
 
-        XCTAssertEqual(sent.value, Array(repeating: "PATCH /api/me/progress/batch/update", count: 2))
+        XCTAssertEqual(sent.value.filter { $0.hasPrefix("PATCH") }, Array(repeating: "PATCH /api/me/progress/batch/update", count: 2))
         let left = await queue.isEmpty
         XCTAssertTrue(left)
     }
