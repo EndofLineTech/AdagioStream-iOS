@@ -1587,26 +1587,40 @@ public final class ProviderManager: ObservableObject {
     /// collapsed into the row (same stream URL), in `favoriteOrder` order. Copies
     /// within one account and custom-playlist copies collapse; channels of two
     /// accounts never do, so each account keeps its own star (beads_mobilemusic-00um).
+    /// A custom-playlist copy that knows the channel it was copied from goes only with that
+    /// channel, as on Android (beads_mobilemusic-srbr); one saved without it goes by address.
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        // Deduplicate by stream URL — account channels take priority over custom playlist channels
-        var rows: [(channel: Channel, ids: [String])] = []
+        let sources = Dictionary(
+            customPlaylistManager.playlists.flatMap(\.groups).flatMap(\.entries).compactMap { entry in
+                entry.sourceChannelID.map { (entry.id.uuidString, channelID(savedAs: $0)) }
+            }, uniquingKeysWith: { first, _ in first })
+        // Deduplicate by stream URL — account channels take priority over custom playlist channels.
+        // `keys`: what the row's channels are favourites of, as Android's favoriteKey: a copy's
+        // channel, else the channel itself. `bySource`: it holds a copy that knows its channel.
+        var rows: [(channel: Channel, ids: [String], keys: Set<String>, bySource: Bool)] = []
         for id in favoriteOrder {
             guard let channel = channelMap[channelID(savedAs: id)] else { continue }
+            let source = channel.isCustomPlaylist ? sources[channel.id] : nil
+            let key = source ?? channel.id
             // ponytail: linear scan, Favorites lists are short
             if let idx = rows.firstIndex(where: { row in
-                row.channel.streamURL == channel.streamURL && (row.channel.isCustomPlaylist || channel.isCustomPlaylist
-                    || row.channel.providerID == channel.providerID)
+                if row.keys.contains(key) { return true }
+                guard source == nil, row.channel.streamURL == channel.streamURL else { return false }
+                if channel.isCustomPlaylist { return true } // saved without its channel: by address, as before
+                return row.channel.isCustomPlaylist ? !row.bySource : row.channel.providerID == channel.providerID
             }) {
                 rows[idx].ids.append(id)
+                rows[idx].keys.insert(key)
+                rows[idx].bySource = rows[idx].bySource || source != nil
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
                     rows[idx].channel = channel
                 }
             } else {
-                rows.append((channel, [id]))
+                rows.append((channel, [id], [key], source != nil))
             }
         }
-        return rows
+        return rows.map { ($0.channel, $0.ids) }
     }
 
     public func clearFavorites() async {
