@@ -165,6 +165,17 @@ public final class CustomPlaylistManager: ObservableObject {
         }
     }
 
+    /// Which step of New Group in an add sheet failed, and why.
+    enum NewGroupFailure: Equatable { case group(String), entry(String) }
+
+    /// New Group in Add to Playlist or share-in: the group, then the item in it (7g2q, as Android z1na).
+    /// A stored group is kept if the add fails, so adding again goes into it rather than making a second.
+    func saveNewGroup(_ group: CustomPlaylistGroup, adding entry: CustomPlaylistEntry, in playlistID: UUID) async -> NewGroupFailure? {
+        if let why = await saveNewGroup(group, in: playlistID) { return .group(why) }
+        if let why = await saveNewEntry(entry, to: group.id, in: playlistID) { return .entry(why) }
+        return nil
+    }
+
     /// Add to Playlist (8hl5, Android z1na).
     func addChannel(_ channel: Channel, to groupID: UUID, in playlistID: UUID) async -> String? {
         await saveNewEntry(CustomPlaylistEntry(channel: channel), to: groupID, in: playlistID)
