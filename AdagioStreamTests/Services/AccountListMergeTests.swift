@@ -286,29 +286,60 @@ final class AccountListMergeTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
-    /// Review of PR #65: the Keychain may drop the item, and that can't be told from a
-    /// Delete All on another device. This device's accounts stay, with its own changes.
-    func testNothingStoredAfterAReadKeepsThisDevicesAccounts() async throws {
-        let a = account("A"), b = account("B"), n = account("N")
-        try put([a, b])
+    /// parity-373: nothing stored although this device read accounts. Another device's Delete All
+    /// or iCloud Keychain dropping the item look the same, so the user decides: nothing is written.
+    func testNothingStoredAfterAReadIsRefusedUntilTheUserDecides() async throws {
+        let a = account("A")
+        try put([a])
         var device = try launch()
         stored = nil
-        try await save([a, b, n], on: &device)
-        XCTAssertEqual(storedNames, ["A", "B", "N"])
-
-        stored = nil
-        try await save([b, n], on: &device)
-        XCTAssertEqual(storedNames, ["B", "N"], "a delete here still counts")
+        do {
+            try await save([a, account("N")], on: &device)
+            XCTFail("saved over a list gone from iCloud without asking")
+        } catch {
+            XCTAssertEqual(error as? AccountList.SaveError, .goneFromICloud)
+        }
+        XCTAssertEqual(writes, 0)
+        XCTAssertNil(stored)
     }
 
-    func testUnknownEntriesSurviveANilRead() async throws {
+    /// parity-373 Keep: this device's accounts are written back, with its own changes.
+    func testKeepWritesThisDevicesAccountsBack() async throws {
+        let a = account("A"), b = account("B"), n = account("N")
+        try put([a, b])
+        let device = try launch()
+        stored = nil
+        let saved = try await AccountList.save(
+            [a, b, n], base: device.base, unknown: device.unknown, keepIfGone: true,
+            read: { self.stored }, write: { self.stored = $0; self.writes += 1 }
+        )
+        XCTAssertEqual(saved.known.map(\.name), ["A", "B", "N"])
+        XCTAssertEqual(storedNames, ["A", "B", "N"])
+    }
+
+    /// parity-373 Keep, when the list came back meanwhile: merged by ID, so no account twice.
+    func testKeepAfterTheListCameBackAddsNoAccountTwice() async throws {
+        let a = account("A"), b = account("B")
+        try put([a, b])
+        let device = try launch()
+        _ = try await AccountList.save(
+            [a, b], base: device.base, unknown: [], keepIfGone: true,
+            read: { self.stored }, write: { self.stored = $0 }
+        )
+        XCTAssertEqual(storedNames, ["A", "B"])
+    }
+
+    func testUnknownEntriesSurviveKeep() async throws {
         let a = account("A")
         let known = try XCTUnwrap(String(bytes: JSONEncoder().encode(a), encoding: .utf8))
         stored = Data("[\(known),{\"id\":\"\(UUID().uuidString)\",\"name\":\"Future\",\"type\":{\"plex\":{}}}]".utf8)
-        var device = try launch()
+        let device = try launch()
         XCTAssertEqual(device.unknown.count, 1)
         stored = nil
-        try await save([a, account("N")], on: &device)
+        _ = try await AccountList.save(
+            [a, account("N")], base: device.base, unknown: device.unknown, keepIfGone: true,
+            read: { self.stored }, write: { self.stored = $0 }
+        )
         let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(stored)) as? [[String: Any]])
         XCTAssertEqual(entries.compactMap { $0["name"] as? String }, ["A", "Future", "N"])
     }

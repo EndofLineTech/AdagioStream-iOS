@@ -14,15 +14,47 @@ public struct NewProviderInfo: Identifiable {
 
 /// Where the account list is stored: the Keychain, or a stand-in in tests.
 struct ProviderStore {
-    var read: @MainActor () async throws -> Data? = {
-        try KeychainService.read(for: Constants.StorageKeys.providers)
-    }
-    var save: @MainActor (Data) throws -> Void = {
-        try KeychainService.save($0, for: Constants.StorageKeys.providers)
-    }
+    var read: @MainActor () async throws -> Data?
+    var save: @MainActor (Data) throws -> Void
     /// Sets aside each stored account list that is not a list, keeping a copy; see
     /// `KeychainService.setAside`. One that is a list stays.
-    var setAside: @MainActor () throws -> Void = {
+    var setAside: @MainActor () throws -> Void
+    /// parity-373: this device's own copy of the list as last read or saved, which iCloud never
+    /// syncs or removes, so a list gone from iCloud can be told from no accounts. Nil deletes it.
+    var readCopy: @MainActor () throws -> Data?
+    var saveCopy: @MainActor (Data?) throws -> Void
+
+    /// The Keychain.
+    init() {
+        read = { try KeychainService.read(for: Constants.StorageKeys.providers) }
+        save = { try KeychainService.save($0, for: Constants.StorageKeys.providers) }
+        setAside = Self.keychainSetAside
+        readCopy = { try KeychainService.read(for: Constants.StorageKeys.providersOnThisDevice) }
+        saveCopy = { data in
+            guard let data else { return KeychainService.delete(for: Constants.StorageKeys.providersOnThisDevice) }
+            try KeychainService.save(data, for: Constants.StorageKeys.providersOnThisDevice, deviceOnly: true)
+        }
+    }
+
+    /// A stand-in. Without `readCopy` and `saveCopy` its copy is kept in memory.
+    init(
+        read: @escaping @MainActor () async throws -> Data?,
+        save: @escaping @MainActor (Data) throws -> Void,
+        setAside: @escaping @MainActor () throws -> Void = Self.keychainSetAside,
+        readCopy: (@MainActor () throws -> Data?)? = nil,
+        saveCopy: (@MainActor (Data?) throws -> Void)? = nil
+    ) {
+        self.read = read
+        self.save = save
+        self.setAside = setAside
+        let memory = Memory()
+        self.readCopy = readCopy ?? { memory.data }
+        self.saveCopy = saveCopy ?? { memory.data = $0 }
+    }
+
+    private final class Memory { var data: Data? }
+
+    static let keychainSetAside: @MainActor () throws -> Void = {
         try KeychainService.setAside(Constants.StorageKeys.providers) { AccountList.decode($0) != nil }
     }
 }
@@ -138,6 +170,10 @@ public final class ProviderManager: ObservableObject {
     /// Set while `providers` is empty although accounts are stored. Adding one is still
     /// possible if the others are in `undecodableProviders`.
     @Published public private(set) var accountsProblem: StoredAccountsProblem?
+    /// parity-373: the account list is gone from iCloud Keychain while this device still has
+    /// accounts. Ask whether to keep them here (`keepAccountsGoneFromICloud`) or remove them here
+    /// too (`removeAccountsGoneFromICloud`). Dismissing it asks again at the next launch.
+    @Published public var accountsGoneFromICloud = false
     /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
     /// A save keeps them as stored; see `AccountList`.
     private var undecodableProviders: [Any] = []
@@ -342,11 +378,25 @@ public final class ProviderManager: ObservableObject {
         }
         undecodableProviders = []
         savedProviders = []
+        accountsGoneFromICloud = false
         guard let data else {
+            // A read that worked and found no list. Only then does this device's copy count.
+            if let copy = (try? store.readCopy()).flatMap(AccountList.decode),
+               !copy.known.isEmpty || !copy.unknown.isEmpty {
+                DebugLogger.shared.log("loadProviders: the account list is gone from iCloud, asking", category: .providers)
+                providers = copy.known
+                undecodableProviders = copy.unknown
+                savedProviders = copy.known
+                accountsProblem = copy.known.isEmpty ? .undecodable : nil
+                accountsGoneFromICloud = true
+                giveOwnerlessDownloadsToTheOnlyABSAccount()
+                return
+            }
             await loadProvidersFromOldFile()
             return
         }
         let stored = AccountList.decode(data)
+        if stored != nil { keepCopy(data) }
         let decoded = stored?.known ?? []
         undecodableProviders = stored?.unknown ?? []
         savedProviders = decoded
@@ -397,7 +447,10 @@ public final class ProviderManager: ObservableObject {
         do {
             if let data = try await store.read() {
                 // Read again right here: a list synced meanwhile is never set aside.
-                if AccountList.decode(data) == nil { try store.setAside() }
+                if AccountList.decode(data) == nil {
+                    try store.setAside()
+                    try? store.saveCopy(nil)   // starting over: no question about an older list
+                }
             } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
                 let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
                 try persistence.setAsideFile(at: url)
@@ -641,8 +694,16 @@ public final class ProviderManager: ObservableObject {
     public func deleteProvider(_ provider: Provider) async -> Bool {
         guard await canChangeProviders(),
               await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
-        removeEPG(for: provider.id)
-        await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
+        await forget([provider])
+        return true
+    }
+
+    /// What a delete removes besides the account itself: its guide and its sign-in.
+    private func forget(_ deleted: [Provider]) async {
+        for provider in deleted {
+            removeEPG(for: provider.id)
+            await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
+        }
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
@@ -652,7 +713,6 @@ public final class ProviderManager: ObservableObject {
             error = nil
             await loadChannelsWithoutProviders()
         }
-        return true
     }
 
     /// See `addProvider` for the result.
@@ -804,9 +864,9 @@ public final class ProviderManager: ObservableObject {
     /// makes the result the list in memory. False, with `error` set and nothing stored, when
     /// the stored accounts can't be read or saved, or when an account changed here was deleted
     /// on another device; see `AccountList`.
-    private func saveProviders(_ changed: [Provider]) async -> Bool {
+    private func saveProviders(_ changed: [Provider], keepIfGone: Bool = false) async -> Bool {
         do {
-            try await storeProviders(changed)
+            try await storeProviders(changed, keepIfGone: keepIfGone)
             giveOwnerlessDownloadsToTheOnlyABSAccount()   // the first ABS account may just have come
             return true
         } catch let refused as AccountList.SaveError {
@@ -815,6 +875,9 @@ public final class ProviderManager: ObservableObject {
             case .deletedElsewhere:
                 await loadProviders()
                 error = "This account was deleted, so nothing was changed."
+            case .goneFromICloud:
+                accountsGoneFromICloud = true
+                error = "Your accounts are gone from iCloud, so nothing was changed."
             case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
             case .notAList: error = accountsMessage ?? StoredAccountsProblem.undecodable.message(for: "saved accounts")
             }
@@ -838,12 +901,69 @@ public final class ProviderManager: ObservableObject {
         giveOwnerlessDownloads(abs[0].id.uuidString)
     }
 
-    private func storeProviders(_ changed: [Provider]) async throws {
-        let saved = try await AccountList.save(changed, base: savedProviders, unknown: undecodableProviders, read: store.read, write: store.save)
+    private func storeProviders(_ changed: [Provider], keepIfGone: Bool = false) async throws {
+        let store = store
+        let saved = try await AccountList.save(
+            changed, base: savedProviders, unknown: undecodableProviders, keepIfGone: keepIfGone,
+            read: store.read, write: { try store.save($0); self.keepCopy($0) }
+        )
+        accountsGoneFromICloud = false
         providers = saved.known
         undecodableProviders = saved.unknown
         savedProviders = saved.known
         accountsProblem = saved.known.isEmpty && !saved.unknown.isEmpty ? .undecodable : nil
+    }
+
+    /// parity-373: the list stored or read is this device's copy now. A failure only means no
+    /// question if the list goes later, as before parity-373, so it is logged and ignored.
+    private func keepCopy(_ data: Data) {
+        guard (try? store.readCopy()) != data else { return }
+        do { try store.saveCopy(data) } catch {
+            DebugLogger.shared.log("keepCopy: FAILED — \(error.redactedForLog)", category: .providers)
+        }
+    }
+
+    /// parity-373 Keep: this device's accounts are written back to iCloud. Merged by ID with
+    /// whatever is stored by now, so no account is there twice. False, with `error` set, when not saved.
+    @discardableResult
+    func keepAccountsGoneFromICloud() async -> Bool {
+        await startup?.value
+        return await saveProviders(providers, keepIfGone: true)
+    }
+
+    /// parity-373 Remove: the accounts are removed here too, as a delete of each removes them.
+    /// Nothing is written to iCloud, where the list is gone already. A list that came back
+    /// meanwhile is read instead. False, with `error` set and nothing changed, when it can't be read.
+    @discardableResult
+    func removeAccountsGoneFromICloud() async -> Bool {
+        await startup?.value
+        let data: Data?
+        do { data = try await store.read() } catch {
+            self.error = StoredAccountsProblem.locked.message(for: "saved accounts")
+            return false
+        }
+        guard data == nil else {
+            await loadProviders()
+            return true
+        }
+        do { try store.saveCopy(nil) } catch {
+            DebugLogger.shared.log("removeAccountsGoneFromICloud: FAILED — \(error.redactedForLog)", category: .providers)
+            self.error = "Your accounts could not be removed, so nothing was changed. Try again."
+            return false
+        }
+        let gone = providers
+        providers = []
+        savedProviders = []
+        undecodableProviders = []
+        accountsProblem = nil
+        accountsGoneFromICloud = false
+        await forget(gone)
+        return true
+    }
+
+    /// The question's message, naming this device ("this iPhone", "this iPad").
+    var accountsGoneMessage: String {
+        "Keep them on this \(UIDevice.current.model), or remove them here too?"
     }
 
     nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)

@@ -74,6 +74,13 @@ struct AdagioStreamApp: App {
                 .environmentObject(SavedSongsManager.shared)
                 .environmentObject(customPlaylistManager)
                 .environmentObject(downloadManager)
+                // parity-373: the account list is gone from iCloud Keychain, this device still has it.
+                .alert("Your accounts are gone from iCloud", isPresented: $providerManager.accountsGoneFromICloud) {
+                    Button("Keep") { Task { await providerManager.keepAccountsGoneFromICloud() } }
+                    Button("Remove", role: .destructive) { Task { await providerManager.removeAccountsGoneFromICloud() } }
+                } message: {
+                    Text(providerManager.accountsGoneMessage)
+                }
                 .preferredColorScheme(settingsViewModel.settings.appearanceMode.colorScheme)
                 .applyTextSize(settingsViewModel.settings.textSizeMode)
         }
