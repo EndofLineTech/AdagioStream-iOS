@@ -288,6 +288,7 @@ extension AudioPlayerService {
                     if self.isActiveSession || session.isLoading {
                         let source = self.playbackSource
                         self.pause(bufferingRadio: false)
+                        self.heldChoice = nil  // not the listener's pause: as on Android, it holds nothing
                         self.interruptedSource = source
                         return
                     }
@@ -742,6 +743,7 @@ extension AudioPlayerService {
     /// The listener chose what is being loaded: in a call it starts once the call is over, instead of what
     /// the call interrupted. Only the last choice does.
     internal func markChoice() {
+        heldChoice = nil
         startsAfterCall = callHolds
         guard startsAfterCall else { return }
         callLastSeenAt = callClock()

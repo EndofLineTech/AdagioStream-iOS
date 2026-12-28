@@ -400,12 +400,24 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     nonisolated static let nextRetryWaits: [TimeInterval] = [2, 4, 8, 15]
     /// Tries since the next episode was first asked for.
     internal var nextTries = 0
-    /// Opens the book or episode the listener chose last, while it is being opened.
-    internal var openingChoice: (@MainActor () -> Void)?
+    /// A book or episode the listener chose: Android's `Choice`.
+    internal struct ListenerChoice {
+        let account: String
+        /// A pause holds it until then, Android's `heldUntil`.
+        var heldUntil = Date().addingTimeInterval(300)
+        let open: @MainActor () -> Void
+    }
+    /// The book or episode the listener chose last, while it is being opened.
+    internal var openingChoice: ListenerChoice?
     /// The listener's choice that couldn't be opened after an episode ended: it
     /// comes next, not the episode after the ended one. Android's `chosenNext`
     /// (beads_mobilemusic-afgv).
-    internal var chosenNext: (@MainActor () -> Void)?
+    internal var chosenNext: ListenerChoice?
+    /// The listener's choice their pause kept from opening: their next Play opens it,
+    /// if it comes soon. Android's `held` (beads_mobilemusic-vlda).
+    internal var heldChoice: ListenerChoice?
+    /// Whether the account is still there. Test seam.
+    internal var accountExists: @MainActor (String) -> Bool = { id in ProviderManager.shared.providers.contains { $0.id.uuidString == id } }
     /// Test seam: runs a try to open the next episode after the wait.
     internal var retryNextAfter: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { wait, run in
         Task { @MainActor in
@@ -1184,6 +1196,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// - Parameter bufferingRadio: false pauses radio without recording it, so
     ///   the next play is live (sleep timer, spec §5). Ignored for other sources.
     public func pause(bufferingRadio: Bool) {
+        // A choice still opening waits for the listener's Play, as on Android (beads_mobilemusic-vlda).
+        if openingGeneration == playbackGeneration, let choice = openingChoice { heldChoice = choice }
         // beads_mobilemusic-crr: pause = playback intent withdrawn — cancels
         // any scheduled post-interruption restart (same as stop()).
         playbackGeneration += 1
@@ -1244,6 +1258,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public func resume() {
         // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
         if callHolds { return log.log("resume() held back — in a call", category: .player) }
+        if let held = heldChoice {
+            heldChoice = nil
+            if Date() < held.heldUntil, accountExists(held.account) {
+                log.log("resume(): opening the choice a pause held", category: .player)
+                return held.open()
+            }
+        }
         if resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
@@ -1355,6 +1376,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // resume blocks scheduled before this stop — they compare against
         // the generation they captured at scheduling time.
         playbackGeneration += 1
+        heldChoice = nil
         endCallWait()
         log.log("stop() channel=\"\(currentChannel?.name ?? "nil")\"", category: .player)
         // Audiobookshelf E2: close the server session (releases transcode

@@ -30,6 +30,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let takesBatches = OSAllocatedUnfairLock(initialState: false)
     /// It holds back the failed open of "broken" while this is set.
     private let holdsBroken = OSAllocatedUnfairLock(initialState: false)
+    /// It holds back the open of "waiting" while this is set, then opens it.
+    private let holdsWaiting = OSAllocatedUnfairLock(initialState: false)
     /// Token checks, counted from 0. It keeps those in `held` waiting.
     private struct Checks { var count = 0, held = 0..<0 }
     private let checks = OSAllocatedUnfairLock(initialState: Checks())
@@ -38,6 +40,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     private var retryWaits: [TimeInterval] = []
     private var nextTry: (@MainActor () -> Void)?
     private var previousRetry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)?
+    private var previousAccountExists: (@MainActor (String) -> Bool)?
 
     override func setUp() async throws {
         ABSPlaceSalt.useFixedForTests()
@@ -51,6 +54,8 @@ final class SleepTimerPlayerTests: XCTestCase {
         retryWaits = []
         nextTry = nil
         previousRetry = service.retryNextAfter
+        previousAccountExists = service.accountExists
+        service.accountExists = { _ in true }
         service.retryNextAfter = { [unowned self] wait, run in
             MainActor.assumeIsolated {
                 retryWaits.append(wait)
@@ -62,7 +67,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks, takesBatches, holdsBroken] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks, takesBatches, holdsBroken, holdsWaiting] connection in
             let path = connection.request.path
             if path.contains("/me/progress/") {
                 let number = checks.withLock { $0.count += 1; return $0.count - 1 }
@@ -91,6 +96,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                     return
                 }
                 if path.contains("slow") { usleep(500_000) }
+                while path.contains("waiting"), holdsWaiting.withLock({ $0 }), !connection.isHungUp { usleep(5_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
             if let range = path.range(of: "/api/items/"), !path[range.upperBound...].contains("/") {  // the queue's item check
@@ -128,6 +134,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         defer { ABSPlaceSalt.restoreForTests() }
         service.stopFromUser()
         if let previousRetry { service.retryNextAfter = previousRetry }
+        if let previousAccountExists { service.accountExists = previousAccountExists }
         service.releaseReconnectGuard()
         service.error = nil
         service.otherAudioPlayingOverride = nil
@@ -964,6 +971,79 @@ final class SleepTimerPlayerTests: XCTestCase {
             try await assertSilent(for: 1.5, item)
             XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
         }
+    }
+
+    /// The listener's choice, paused while it opens. Android's `held`.
+    private func pauseWhileAChoiceOpens() async throws -> AudiobookSession {
+        try await playBook([], at: 2, path: "/file")
+        let old = try XCTUnwrap(service.audiobookSession)
+        let opens = choiceOpens, closes = server.requests.filter { $0.path.contains("/fresh/close") }.count
+        holdsWaiting.withLock { $0 = true }
+        service.playAudiobook(Audiobook(id: "waiting", libraryItemId: "waiting", libraryId: "L", title: "Chosen", updatedAt: 0), via: old.api)
+        try await wait { choiceOpens > opens }
+        service.pause()
+        holdsWaiting.withLock { $0 = false }
+        try await wait(5, "for the unused session to close") { server.requests.filter { $0.path.contains("/fresh/close") }.count > closes }
+        return old
+    }
+
+    private var choiceOpens: Int { server.requests.filter { $0.path.contains("/waiting/play") }.count }
+
+    /// It waits for Play, which opens it, not the paused item, as on Android
+    /// (beads_mobilemusic-vlda). Neither place changes meanwhile.
+    func testAChoicePausedWhileItOpensOpensOnPlay() async throws {
+        let old = try await pauseWhileAChoiceOpens()
+        let place = old.lastSyncedGlobalTime
+        try await assertSilent(for: 1)
+        XCTAssertTrue(service.audiobookSession === old)
+        XCTAssertEqual(service.audiobookGlobalTime, place, accuracy: 0.01)
+        XCTAssertFalse(server.requests.contains { $0.path.contains("/fresh/sync") }, "no place for what didn't open")
+        service.resume()
+        try await wait(5, "for the choice") { service.audiobookSession?.book.id == "waiting" && service.isPlaying }
+        XCTAssertEqual(choiceOpens, 2, "opened again")
+        XCTAssertEqual(old.lastSyncedGlobalTime, place, accuracy: 0.01, "the paused item's place stays")
+    }
+
+    /// Held for 5 minutes from the choice, and not for an account that is gone: Play then goes on with the paused item.
+    func testAHeldChoiceExpiresOrGoesWithItsAccount() async throws {
+        for way in ["expired", "account removed"] {
+            service.stopFromUser()
+            let old = try await pauseWhileAChoiceOpens()
+            let place = old.lastSyncedGlobalTime
+            let opens = choiceOpens
+            if way == "expired" {
+                service.heldChoice?.heldUntil = Date().addingTimeInterval(-1)
+            } else {
+                service.accountExists = { $0 != "pid" }
+            }
+            defer { service.accountExists = { _ in true } }
+            service.resume()
+            try await waitForSound()
+            XCTAssertTrue(service.audiobookSession === old, way)
+            XCTAssertGreaterThanOrEqual(service.audiobookGlobalTime, place, way)
+            XCTAssertEqual(choiceOpens, opens, way)
+            XCTAssertNil(service.heldChoice, way)
+        }
+    }
+
+    /// Only the listener's Play opens it: not a call's end. A call is not the listener's pause, so it holds nothing, as on Android.
+    func testAnInterruptionNeverStartsAHeldChoice() async throws {
+        _ = try await pauseWhileAChoiceOpens()
+        let opens = choiceOpens
+        try await post(.began)
+        try await post(.ended, shouldResume: true)
+        try await assertSilent(for: 1.5)
+        XCTAssertEqual(choiceOpens, opens)
+        XCTAssertNotNil(service.heldChoice)
+
+        service.stopFromUser()
+        try await playBook([], at: 2, path: "/file")
+        holdsWaiting.withLock { $0 = true }
+        defer { holdsWaiting.withLock { $0 = false } }
+        service.playAudiobook(Audiobook(id: "waiting", libraryItemId: "waiting", libraryId: "L", title: "Chosen", updatedAt: 0), via: try XCTUnwrap(service.audiobookSession?.api))
+        try await wait { choiceOpens > opens }
+        try await post(.began)
+        XCTAssertNil(service.heldChoice)
     }
 
     /// The headphones go while the next episode is looked up or opened: it doesn't start on the speaker,
