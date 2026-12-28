@@ -1575,9 +1575,8 @@ public final class ProviderManager: ObservableObject {
         guard await canChangeFavorites() else { return }
         let sources = copySources(in: customPlaylistManager.playlists)
         let key = sources[channel.id] ?? channel.id
-        // A copy's star is its channel's, as on Android; the copy's own ID while that channel isn't loaded.
-        let picked = channelIndex.contains(key) ? key : channel.id
-        if newValue, !(await rememberPicked(picked)) {
+        // A copy's star is its channel's, as on Android, also while that channel isn't loaded.
+        if newValue, !(await rememberPicked(key)) {
             if canSave(Constants.StorageKeys.channelIDs, "favorites") {
                 refusedChange = "Your favorites could not be saved on this device, so nothing was changed. Try again."
             }
@@ -1587,7 +1586,7 @@ public final class ProviderManager: ObservableObject {
         setFavorite(newValue, forChannelID: channel.id)
 
         if newValue {
-            if !favoriteOrder.contains(where: { favoriteKey($0, sources) == key }) { favoriteOrder.append(picked) }
+            if !favoriteOrder.contains(where: { favoriteKey($0, sources) == key }) { favoriteOrder.append(key) }
         } else {
             // Copies in the row (same account or custom playlist) go too, or the row comes back;
             // so does every ID of the favourite, also of an account that is gone.

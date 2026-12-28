@@ -403,6 +403,45 @@ final class ChannelIDsTests: XCTestCase {
         await assertFavorites([firstFive.id])
     }
 
+    /// Starred with its source account gone, the source's ID is saved, as on Android: deleting the copy,
+    /// before or after the account is added again, leaves the source starred.
+    func testACopyStarredWhileItsSourceIsGoneKeepsTheSourcesStarWithoutTheCopy() async throws {
+        for deleteCopyFirst in [false, true] {
+            await clear()
+            let (manager, twin, copy, _) = try await copyOfTwinFive()
+            let firstFive = try XCTUnwrap(five(of: first)(manager))
+            await delete(twin, from: manager)
+            await manager.toggleFavorite(try XCTUnwrap(copy()))
+            var restarted = manager
+            if deleteCopyFirst {
+                playlists = []
+                restarted = await load(manager.providers)
+            }
+            await addAgain(twin, to: restarted)
+            if !deleteCopyFirst {
+                playlists = []
+                restarted = await load(restarted.providers)
+            }
+            let twinFive = restarted.channels.first { $0.providerID != nil && $0.providerID != first.id && $0.sourceID == "5" }
+            XCTAssertEqual(twinFive?.isFavorite, true, "copy deleted first: \(deleteCopyFirst)")
+            XCTAssertEqual(restarted.favoriteChannels.map(\.id), [firstFive.id, twinFive?.id])
+        }
+    }
+
+    /// The copy stands for its gone source: another account's channel with its address is its own row (#116).
+    func testACopyStandingForItsGoneSourceKeepsToItsAccount() async throws {
+        let (manager, twin, copy, _) = try await copyOfTwinFive()
+        let firstFive = try XCTUnwrap(five(of: first)(manager))
+        await manager.toggleFavorite(firstFive)
+        await delete(twin, from: manager)
+        await manager.toggleFavorite(try XCTUnwrap(copy()))
+        await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [copy()?.id, firstFive.id])
+        await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
+        XCTAssertEqual(copy()?.isFavorite, true)
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [copy()?.id])
+    }
+
     /// Saved data with both the copy and its source starred is one row, and one tap removes both.
     func testACopyAndItsSourceBothStarredBeforeAreOneFavourite() async throws {
         let twin = Provider(name: "Again", type: first.type)
