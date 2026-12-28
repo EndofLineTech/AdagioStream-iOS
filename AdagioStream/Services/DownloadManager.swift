@@ -453,12 +453,24 @@ public final class DownloadManager: NSObject, ObservableObject {
     }
 
     nonisolated private static func bytesUsed(in store: NavidromeStore) -> Int64 {
-        let books = ((try? store.allAudiobookDownloads()) ?? []).reduce(Int64(0)) { total, record in
-            let cover = record.accountID.flatMap { coverFileURL(recordID: record.id, accountID: $0) }
-                .flatMap { storedPath(for: $0) }.flatMap(storedFileSize) ?? 0
-            return total + cover + record.files.compactMap(\.localPath).compactMap(storedFileSize).reduce(0, +)
-        }
+        let books = ((try? store.allAudiobookDownloads()) ?? []).map(bytesUsed(by:)).reduce(0, +)
         return ((try? store.totalDownloadedBytes()) ?? 0) + books
+    }
+
+    /// Each book or episode copy's bytes on disk, by `downloadKey`, in any status: the files
+    /// that have landed and the cover, as Android's `sizeOf` (nmco). Read off the main thread.
+    public func audiobookDownloadSizes() async -> [String: Int64] {
+        let store = store
+        return await Task.detached(priority: .utility) {
+            Dictionary(((try? store.allAudiobookDownloads()) ?? []).map { ($0.downloadKey, Self.bytesUsed(by: $0)) },
+                       uniquingKeysWith: { a, _ in a })
+        }.value
+    }
+
+    nonisolated private static func bytesUsed(by record: AudiobookDownloadRecord) -> Int64 {
+        let cover = record.accountID.flatMap { coverFileURL(recordID: record.id, accountID: $0) }
+            .flatMap { storedPath(for: $0) }.flatMap(storedFileSize) ?? 0
+        return cover + record.files.compactMap(\.localPath).compactMap(storedFileSize).reduce(0, +)
     }
 
     /// Deletes all download rows, on-disk files, and resume data blobs. False when a row or resume data is left.
