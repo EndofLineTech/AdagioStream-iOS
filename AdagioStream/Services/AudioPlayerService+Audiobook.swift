@@ -255,10 +255,13 @@ extension AudioPlayerService {
                 // If the flush doesn't land (network), seed the resume from the
                 // still-queued position so the live session can't rewind to an
                 // older server currentTime under last-writer-wins.
+                // A place queued before the flush is newer than `book`'s progress, fetched before it: a
+                // finished book started again offline, which the flush tells the server. Android checks after it.
+                let queuedBefore = unasked ? await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api) : nil
                 await ABSProgressSyncQueue.shared.flush(via: api)
                 let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
                 // The session of a finished book begins at 0, so it doesn't tell; the item's progress does, as Android.
-                if unasked, offlinePending == nil, book.isFinished {
+                if unasked, queuedBefore == nil, offlinePending == nil, book.isFinished {
                     if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
                     return
                 }
@@ -434,6 +437,7 @@ extension AudioPlayerService {
         Task { @MainActor in
             do {
                 // The session of a finished episode begins at 0, so it doesn't tell; its progress does, as Android.
+                // Asked before any flush: a queued place (an episode started again offline) skips the check.
                 if unasked {
                     let pending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api)
                     let progress = pending == nil ? await api.episodeProgress(libraryItemId: context.libraryItemId, episodeId: episode.id) : nil
@@ -612,6 +616,7 @@ extension AudioPlayerService {
     /// One that nobody tapped (`unasked`) stops opening and says nothing, as Android's `resumeUnasked`.
     private func openingFailed(_ message: String, unasked: Bool) {
         guard unasked else { return openingFailed(message) }
+        log.log("Reopen: nothing started (\(message.isEmpty ? "finished" : "failed to open"))", category: .player)
         openingGeneration = nil
         openingChoice = nil
     }

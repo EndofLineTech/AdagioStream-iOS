@@ -16,6 +16,7 @@ final class PlayReopensLastPlayedTests: XCTestCase {
 
     override func setUp() async throws {
         service.stop()
+        service.stop()  // the first can leave the paused station of an earlier class as the last played
         service.audiobookSession = nil
         service.heldChoice = nil
         service.reopenLastHook = nil
@@ -79,6 +80,41 @@ final class PlayReopensLastPlayedTests: XCTestCase {
         service.reopenLastHook = { reopened += 1 }
         service.resume()  // an interruption's end, a reconnect
         XCTAssertEqual(reopened, 0, "no playback starts by itself")
+    }
+
+    // MARK: - The wait for the accounts (Android lastPlayedTarget, PLAY_REQUEST_LIMIT_MS)
+
+    private func reopenWhileTheAccountsLoad(interrupt: () -> Void) async -> String? {
+        let suiteName = "PlayReopensLastPlayedTests"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        LastPlayedItem.defaults = suite
+        defer { LastPlayedItem.defaults = .standard; suite.removePersistentDomain(forName: suiteName) }
+        LastPlayedItem.channel(id: "a", providerName: nil).save()
+        let providers = ProviderManager(automaticallyLoad: false, customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+                                        store: .inMemory())
+        service.reopenLastPlayed(providers: providers)
+        interrupt()
+        await providers.loadProviders()
+        providers.channels = [channel]
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        defer {
+            service.pendingPlayWorkItem?.cancel()  // the stream never starts
+            service.stop()
+        }
+        return service.currentChannel?.id
+    }
+
+    func testTheReopenWaitsForTheAccountsAndChannels() async {
+        let reopened = await reopenWhileTheAccountsLoad {}
+        XCTAssertEqual(reopened, "a")
+    }
+
+    func testAPauseOrStopWhileTheAccountsLoadReopensNothing() async {
+        let afterPause = await reopenWhileTheAccountsLoad { service.pause() }
+        XCTAssertNil(afterPause)
+        let afterStop = await reopenWhileTheAccountsLoad { service.stop() }
+        XCTAssertNil(afterStop)
     }
 
     func testPlayWithSomethingLoadedResumesThatInstead() {
