@@ -21,11 +21,12 @@ enum ShareURLValidation {
 
     /// Each stream link in a share, once: the words of its text that are one, then its URL attachments. More than one
     /// and the share can't say which was meant (parity-2gs, as Android's `UrlSanitizer.sharedStreamUrls`).
-    /// ponytail: a trailing `/` is ignored, as the sending app's attachment and text may differ by one; else as text.
+    /// A text link that is the attachment counts once: compared as `linkKey` reads them.
     static func links(text: String?, urls: [URL]) -> [String] {
-        var found: [String] = []
-        for link in words(text) + urls.map(\.absoluteString) where isStreamLink(link) {
-            if !found.contains(where: { sameLink($0, link) }) { found.append(link) }
+        var found: [String] = [], keys: Set<String> = []
+        for link in words(text).map(trimmingPunctuation) + urls.map(\.absoluteString) {
+            guard let key = linkKey(link), keys.insert(key).inserted else { continue }
+            found.append(link)
         }
         return found
     }
@@ -36,7 +37,8 @@ enum ShareURLValidation {
     /// ponytail: every piece of 4+ characters counts, so `live` from an Xtream path sends `live jazz` to the host; safe side.
     static func sharedName(_ text: String?, url: URL) -> String? {
         let address = url.absoluteString
-        let name = words(text).filter { !sameLink($0, address) }.joined(separator: " ")
+        let key = linkKey(address)
+        let name = words(text).filter { key == nil || linkKey(trimmingPunctuation($0)) != key }.joined(separator: " ")
         let rest = address.range(of: "://").map { String(address[$0.upperBound...]) } ?? ""
         let parts = rest.split(omittingEmptySubsequences: true) { "/?&=#:@".contains($0) }.map(String.init)
             + logins(address).flatMap { [$0.user, $0.password] }
@@ -47,7 +49,8 @@ enum ShareURLValidation {
             return [piece, encoded, encoded.replacingOccurrences(of: "%20", with: "+")]
         })
         guard !forms.contains(where: { holdsWord($0, in: name) }), let usable = usableName(name, url: url) else { return nil }
-        return DebugLogger.redactCredentials(usable)
+        // As Android's MAX_STREAM_NAME_LENGTH.
+        return String(DebugLogger.redactCredentials(usable).prefix(200))
     }
 
     private static let formSafe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-*_")
@@ -73,14 +76,21 @@ enum ShareURLValidation {
         (text ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
-    private static func isStreamLink(_ text: String) -> Bool {
-        guard text.contains("://"), let scheme = URL(string: text)?.scheme?.lowercased() else { return false }
-        return streamSchemes.contains(scheme)
+    /// A stream link as compared with another, or nil when `text` is none: scheme and host lowercased,
+    /// percent-encoding undone, a trailing `/` dropped (the sending app's attachment and text may differ by one).
+    private static func linkKey(_ text: String) -> String? {
+        guard text.contains("://"), var parts = URLComponents(string: text),
+              let scheme = parts.scheme?.lowercased(), streamSchemes.contains(scheme) else { return nil }
+        parts.scheme = scheme
+        parts.percentEncodedHost = parts.percentEncodedHost?.lowercased()
+        let key = parts.string.map { $0.removingPercentEncoding ?? $0 } ?? text
+        return key.hasSuffix("/") ? String(key.dropLast()) : key
     }
 
-    private static func sameLink(_ a: String, _ b: String) -> Bool {
-        func trimmed(_ s: String) -> Substring { s.hasSuffix("/") ? s.dropLast() : Substring(s) }
-        return trimmed(a) == trimmed(b)
+    /// A word without the brackets, quotes and full stop a sender types around a link: `(http://h/x).`
+    /// ponytail: a link that itself ends in `)` (`/Foo_(bar)`) loses it, then reads as another link.
+    private static func trimmingPunctuation(_ word: String) -> String {
+        word.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>\"'“”‘’.,;:!?"))
     }
 
     /// The queue entry for a shared address. A name goes in only when the user typed a usable one: the app

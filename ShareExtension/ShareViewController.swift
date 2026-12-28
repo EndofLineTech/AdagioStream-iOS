@@ -156,7 +156,7 @@ class ShareViewController: SLComposeServiceViewController {
         present(alert, animated: true)
     }
 
-        private func saveSharedURL(_ url: URL) {
+    private func saveSharedURL(_ url: URL) {
         guard let defaults = UserDefaults(suiteName: appGroupID) else { return }
 
         var pending = defaults.array(forKey: pendingURLKey) as? [[String: String]] ?? []
