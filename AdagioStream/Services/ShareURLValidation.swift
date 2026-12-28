@@ -16,6 +16,73 @@ enum ShareURLValidation {
         attachments.contains { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
     }
 
+    /// The schemes a shared stream may have (as Android's `sharableStreamSchemes`).
+    static let streamSchemes: Set<String> = ["http", "https", "rtsp", "rtmp", "mms"]
+
+    /// Each stream link in a share, once: the words of its text that are one, then its URL attachments. More than one
+    /// and the share can't say which was meant (parity-2gs, as Android's `UrlSanitizer.sharedStreamUrls`).
+    /// ponytail: a trailing `/` is ignored, as the sending app's attachment and text may differ by one; else as text.
+    static func links(text: String?, urls: [URL]) -> [String] {
+        var found: [String] = []
+        for link in words(text) + urls.map(\.absoluteString) where isStreamLink(link) {
+            if !found.contains(where: { sameLink($0, link) }) { found.append(link) }
+        }
+        return found
+    }
+
+    /// The name a shared stream starts with: the words shared around `url`, without it, or nil (the app then names it
+    /// by host). As Android's `sharedStreamName` (4uvu): words holding any 4+ character piece of the link (its host,
+    /// path, query, user name or password, raw or decoded) count as none; then `usableName`, then any other login hidden.
+    /// ponytail: every piece of 4+ characters counts, so `live` from an Xtream path sends `live jazz` to the host; safe side.
+    static func sharedName(_ text: String?, url: URL) -> String? {
+        let address = url.absoluteString
+        let name = words(text).filter { !sameLink($0, address) }.joined(separator: " ")
+        let rest = address.range(of: "://").map { String(address[$0.upperBound...]) } ?? ""
+        let parts = rest.split(omittingEmptySubsequences: true) { "/?&=#:@".contains($0) }.map(String.init)
+            + logins(address).flatMap { [$0.user, $0.password] }
+        let pieces = (parts + parts.map(decoded)).filter { $0.count >= 4 }
+        let forms = Set(pieces.flatMap { piece -> [String] in
+            // Java's URLEncoder.encode, with `+` and `%20` for a space.
+            let encoded = piece.addingPercentEncoding(withAllowedCharacters: formSafe) ?? piece
+            return [piece, encoded, encoded.replacingOccurrences(of: "%20", with: "+")]
+        })
+        guard !forms.contains(where: { holdsWord($0, in: name) }), let usable = usableName(name, url: url) else { return nil }
+        return DebugLogger.redactCredentials(usable)
+    }
+
+    private static let formSafe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-*_")
+
+    /// Whether `form` is in `text`, case as typed, not run into an ASCII letter or digit at an end that is a letter or
+    /// digit (Android's `secretAlternation`). ponytail: Android also matches after a JSON escape (`\nhunter2`); not in a share.
+    private static func holdsWord(_ form: String, in text: String) -> Bool {
+        func isWordChar(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+        func isASCIIWordChar(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+        var start = text.startIndex
+        while let found = text.range(of: form, range: start..<text.endIndex) {
+            let before = found.lowerBound > text.startIndex ? text[text.index(before: found.lowerBound)] : nil
+            let after = found.upperBound < text.endIndex ? text[found.upperBound] : nil
+            let startOK = !isWordChar(form.first!) || !(before.map(isASCIIWordChar) ?? false)
+            let endOK = !isWordChar(form.last!) || !(after.map(isASCIIWordChar) ?? false)
+            if startOK && endOK { return true }
+            start = text.index(after: found.lowerBound)
+        }
+        return false
+    }
+
+    private static func words(_ text: String?) -> [String] {
+        (text ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    private static func isStreamLink(_ text: String) -> Bool {
+        guard text.contains("://"), let scheme = URL(string: text)?.scheme?.lowercased() else { return false }
+        return streamSchemes.contains(scheme)
+    }
+
+    private static func sameLink(_ a: String, _ b: String) -> Bool {
+        func trimmed(_ s: String) -> Substring { s.hasSuffix("/") ? s.dropLast() : Substring(s) }
+        return trimmed(a) == trimmed(b)
+    }
+
     /// The queue entry for a shared address. A name goes in only when the user typed a usable one: the app
     /// names the rest (`ProviderFormValidation.sharedEntryName`), as the address can hold a login (lv2d).
     static func pendingEntry(url: URL, typedName: String?) -> [String: String] {
