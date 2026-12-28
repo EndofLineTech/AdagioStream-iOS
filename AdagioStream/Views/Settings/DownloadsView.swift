@@ -29,6 +29,14 @@ struct DownloadsView: View {
     @State private var showClearAllConfirm = false
     @State private var trackTitles: [String: String] = [:]  // trackID → title
     @State private var resolvedTracks: [String: Track] = [:] // trackID → Track (cache or minimal)
+    /// Bytes on disk, worked out off the main thread when what is downloaded changes (gjuk).
+    @State private var storageUsed: Int64 = 0
+
+    /// Changes when a download is added, finishes, fails or goes; not on progress or a saved place.
+    private var storageKey: [String] {
+        downloadManager.downloads.map { "\($0.id) \($0.status)" }
+            + downloadManager.audiobookDownloads.map { "\($0.downloadKey) \($0.status) \($0.files.compactMap(\.localPath).count)" }
+    }
 
     private var completedDownloads: [DownloadRecord] {
         downloadManager.downloads.filter { $0.status == .completed }
@@ -76,9 +84,9 @@ struct DownloadsView: View {
                 HStack {
                     Label("Storage Used", systemImage: "internaldrive")
                     Spacer()
-                    Text(formattedBytes(downloadManager.totalDownloadedBytes()))
+                    Text(formattedBytes(storageUsed))
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("Storage used: \(formattedBytes(downloadManager.totalDownloadedBytes()))")
+                        .accessibilityLabel("Storage used: \(formattedBytes(storageUsed))")
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -167,6 +175,10 @@ struct DownloadsView: View {
         }
         .onChange(of: downloadManager.downloads) { _, _ in
             resolveTrackTitles()
+        }
+        .task(id: storageKey) {
+            let bytes = await downloadManager.totalDownloadedBytes()
+            if !Task.isCancelled { storageUsed = bytes }
         }
     }
 
