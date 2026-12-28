@@ -74,15 +74,6 @@ public final class CustomPlaylistManager: ObservableObject {
 
     // MARK: - Group CRUD
 
-    public func addGroup(named name: String, to playlistID: UUID) -> CustomPlaylistGroup? {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return nil }
-        let group = CustomPlaylistGroup(name: name)
-        playlists[index].groups.append(group)
-        playlists[index].updatedAt = Date()
-        persist()
-        return group
-    }
-
     public func renameGroup(_ groupID: UUID, to name: String, in playlistID: UUID) {
         guard let pi = playlists.firstIndex(where: { $0.id == playlistID }),
               let gi = playlists[pi].groups.firstIndex(where: { $0.id == groupID }) else { return }
@@ -107,14 +98,6 @@ public final class CustomPlaylistManager: ObservableObject {
 
     // MARK: - Entry CRUD
 
-    public func addEntry(_ entry: CustomPlaylistEntry, to groupID: UUID, in playlistID: UUID) {
-        guard let pi = playlists.firstIndex(where: { $0.id == playlistID }),
-              let gi = playlists[pi].groups.firstIndex(where: { $0.id == groupID }) else { return }
-        playlists[pi].groups[gi].entries.append(entry)
-        playlists[pi].updatedAt = Date()
-        persist()
-    }
-
     public func removeEntry(_ entryID: UUID, from groupID: UUID, in playlistID: UUID) {
         guard let pi = playlists.firstIndex(where: { $0.id == playlistID }),
               let gi = playlists[pi].groups.firstIndex(where: { $0.id == groupID }) else { return }
@@ -129,13 +112,6 @@ public final class CustomPlaylistManager: ObservableObject {
         playlists[pi].groups[gi].entries.move(fromOffsets: source, toOffset: destination)
         playlists[pi].updatedAt = Date()
         persist()
-    }
-
-    // MARK: - Convenience
-
-    public func addChannel(_ channel: Channel, to groupID: UUID, in playlistID: UUID) {
-        let entry = CustomPlaylistEntry(channel: channel)
-        addEntry(entry, to: groupID, in: playlistID)
     }
 
     // MARK: - Changes made in a sheet (nnbj, Android p624/70sd)
@@ -187,6 +163,11 @@ public final class CustomPlaylistManager: ObservableObject {
             playlists[pi].updatedAt = Date()
             return true
         }
+    }
+
+    /// Add to Playlist (8hl5, Android z1na).
+    func addChannel(_ channel: Channel, to groupID: UUID, in playlistID: UUID) async -> String? {
+        await saveNewEntry(CustomPlaylistEntry(channel: channel), to: groupID, in: playlistID)
     }
 
     /// `change` answers false when what it adds to is gone. Saved after the saves before it, as

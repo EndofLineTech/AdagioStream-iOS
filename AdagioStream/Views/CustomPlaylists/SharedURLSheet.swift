@@ -14,11 +14,15 @@ struct SharedURLSheet: View {
     @State private var entryName: String
     @State private var selectedPlaylistID: UUID?
     @State private var selectedGroupID: UUID?
-    @State private var refused: String?
     @State private var showingNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var showingNewGroup = false
     @State private var newGroupName = ""
+    /// Why the last save failed, shown here so the shared stream and what was typed are kept (8hl5, as nnbj).
+    @State private var newPlaylistFailure: String?
+    @State private var newGroupFailure: String?
+    @State private var addFailure: String?
+    @State private var isSaving = false
 
     init(entry: SharedURLEntry) {
         self.entry = entry
@@ -49,7 +53,7 @@ struct SharedURLSheet: View {
                     }
                 }
 
-                Section("Playlist") {
+                Section {
                     ForEach(playlistManager.playlists) { playlist in
                         Button {
                             selectedPlaylistID = playlist.id
@@ -71,9 +75,17 @@ struct SharedURLSheet: View {
 
                     Button {
                         newPlaylistName = ""
+                        newPlaylistFailure = nil
                         showingNewPlaylist = true
                     } label: {
                         Label("New Playlist...", systemImage: "plus")
+                    }
+                } header: {
+                    Text("Playlist")
+                } footer: {
+                    if let addFailure {
+                        Text(addFailure)
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -99,6 +111,7 @@ struct SharedURLSheet: View {
 
                         Button {
                             newGroupName = ""
+                            newGroupFailure = nil
                             showingNewGroup = true
                         } label: {
                             Label("New Group...", systemImage: "plus")
@@ -110,43 +123,59 @@ struct SharedURLSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // Not while saving, so a failure always shows here (nnbj).
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
                         addEntry()
                     }
-                    .disabled(selectedPlaylistID == nil || selectedGroupID == nil || entryName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(selectedPlaylistID == nil || selectedGroupID == nil || isSaving
+                              || entryName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
+            // An alert closes when tapped: a failed save opens it again with the name and why.
             .alert("New Playlist", isPresented: $showingNewPlaylist) {
                 TextField("Playlist name", text: $newPlaylistName)
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        if let playlist = playlistManager.createPlaylist(name: name) {
+                    guard !name.isEmpty else { return }
+                    let playlist = CustomPlaylist(name: name)
+                    isSaving = true
+                    Task {
+                        newPlaylistFailure = await playlistManager.saveNewPlaylist(playlist)
+                        isSaving = false
+                        if newPlaylistFailure == nil {
                             selectedPlaylistID = playlist.id
                             selectedGroupID = nil
                         } else {
-                            refused = playlistManager.refusedMessage
+                            showingNewPlaylist = true
                         }
                     }
                 }
+            } message: {
+                if let newPlaylistFailure { Text(newPlaylistFailure) }
             }
-            .messageAlert("Playlist Not Created", $refused)
             .alert("New Group", isPresented: $showingNewGroup) {
                 TextField("Group name", text: $newGroupName)
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty, let playlistID = selectedPlaylistID {
-                        if let group = playlistManager.addGroup(named: name, to: playlistID) {
-                            selectedGroupID = group.id
-                        }
+                    guard !name.isEmpty, let playlistID = selectedPlaylistID else { return }
+                    let group = CustomPlaylistGroup(name: name)
+                    isSaving = true
+                    Task {
+                        newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        isSaving = false
+                        if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
                     }
                 }
+            } message: {
+                if let newGroupFailure { Text(newGroupFailure) }
             }
+            .interactiveDismissDisabled(isSaving)
             .onAppear {
                 selectedPlaylistID = playlistManager.playlists.first?.id
                 selectedGroupID = playlistManager.playlists.first?.groups.first?.id
@@ -154,14 +183,19 @@ struct SharedURLSheet: View {
         }
     }
 
+    /// Closes only once stored; a failure stays here with the shared stream, so it isn't lost (8hl5).
     private func addEntry() {
-        guard let playlistID = selectedPlaylistID, let groupID = selectedGroupID,
+        guard !isSaving, let playlistID = selectedPlaylistID, let groupID = selectedGroupID,
               ProviderFormValidation.isAllowedStreamURL(entry.url) else { return }
         let playlistEntry = CustomPlaylistEntry(
             name: ProviderFormValidation.sharedEntryName(typed: entryName, url: entry.url),
             streamURL: entry.url
         )
-        playlistManager.addEntry(playlistEntry, to: groupID, in: playlistID)
-        dismiss()
+        isSaving = true
+        Task {
+            addFailure = await playlistManager.saveNewEntry(playlistEntry, to: groupID, in: playlistID)
+            isSaving = false
+            if addFailure == nil { dismiss() }
+        }
     }
 }
