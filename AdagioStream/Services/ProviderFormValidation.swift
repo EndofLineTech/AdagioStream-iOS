@@ -90,7 +90,7 @@ enum ProviderFormValidation {
     /// beads_mobilemusic-uxb.3: AddManualEntryView's stream-URL scheme
     /// allowlist is wider than the server forms (custom streams can be RTSP/
     /// RTMP/MMS, not just HTTP/HTTPS) and it rejected a bad scheme silently.
-    static let manualEntryAllowedSchemes: Set<String> = ["http", "https", "rtsp", "rtmp", "mms"]
+    static let manualEntryAllowedSchemes = ShareURLValidation.streamSchemes
 
     /// Stream-URL scheme gate for URLs arriving from outside the forms (Share Extension).
     static func isAllowedStreamURL(_ url: URL) -> Bool {
