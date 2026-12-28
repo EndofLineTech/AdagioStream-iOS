@@ -1247,8 +1247,8 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     // MARK: beads_mobilemusic-7vac: a place from an earlier run goes only when the server has nothing newer
 
     /// The server's progress for an item, last updated at `lastUpdate`.
-    private func serverHas(_ item: String, lastUpdate: Int64) {
-        progress.update { $0[item] = .init(json: #"{"libraryItemId":"\#(item)","currentTime":5,"lastUpdate":\#(lastUpdate)}"#) }
+    private func serverHas(_ item: String, at time: Double = 5, lastUpdate: Int64) {
+        progress.update { $0[item] = .init(json: #"{"libraryItemId":"\#(item)","currentTime":\#(time),"lastUpdate":\#(lastUpdate)}"#) }
     }
 
     /// A place left by an app that was killed, read now from the file: the server has newer progress from
@@ -1313,6 +1313,41 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         XCTAssertTrue(wasSent)
         XCTAssertEqual(sent.value, [], "never sets the server back")
         XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// The server's progress is stamped later but is this app's own older sync that landed late (Android's
+    /// kpl5): the newer place queued after it still goes. The sync's answer was lost (no `removeOutdated`):
+    /// a live place is queued, and so counted as this app's, before its sync is sent.
+    func testAPlaceIsSentWhenTheServersLaterProgressIsThisAppsOwn() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let older = ABSProgressUpdate(libraryItemId: "b", currentTime: 20, duration: 1000, lastUpdate: nowMillis - 1000)
+        await queue.enqueue(older, via: ann)  // a live sync: the server took it, the answer timed out
+        let newer = place("b", at: 50, daysOld: 0)
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 20, lastUpdate: newer.lastUpdate + 5000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(try stored(), [])
+    }
+
+    /// Delete All forgets this app's own places: the server's progress at one of them counts as another device's.
+    func testDeleteAllForgetsThisAppsOwnPlaces() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("b", at: 20, daysOld: 0), via: ann)
+        await queue.deleteAll()
+        let newer = ABSProgressUpdate(libraryItemId: "b", currentTime: 50, duration: 1000, lastUpdate: nowMillis + 60_000)  // after the Delete All
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 20, lastUpdate: newer.lastUpdate + 5000)
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
         XCTAssertEqual(try stored(), [], "dropped")
     }
 
