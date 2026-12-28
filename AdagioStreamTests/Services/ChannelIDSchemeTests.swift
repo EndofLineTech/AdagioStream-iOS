@@ -163,7 +163,8 @@ final class ChannelIDSchemeTests: XCTestCase {
         let favouritesDate = try await modified(Keys.favorites)
         await manager.loadChannels()
         await manager.loadChannels()
-        XCTAssertEqual(manager.favoriteChannels.map(\.id), [Self.new1])
+        // "Other" was copied from the starred "unknown": one favourite, as on Android (beads_mobilemusic-bj26).
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [Self.new1, other.id.uuidString])
         XCTAssertEqual(manager.channel(savedAs: model.settings.startupStreamID ?? "")?.id, Self.new1)
         XCTAssertEqual(manager.channel(savedAs: Self.new1, account: "Mine")?.id, Self.new1)
         XCTAssertEqual(settingsSaves, saves.settings)
