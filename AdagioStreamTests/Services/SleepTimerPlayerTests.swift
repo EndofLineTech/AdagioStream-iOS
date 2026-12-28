@@ -99,6 +99,11 @@ final class SleepTimerPlayerTests: XCTestCase {
                 while path.contains("waiting"), holdsWaiting.withLock({ $0 }), !connection.isHungUp { usleep(5_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if let range = path.range(of: "/api/items/"), path.contains("include=progress") {  // an item, with this user's progress
+                let id = path[range.upperBound...].prefix { $0 != "?" }
+                let reply = #"{"id":"\#(id)","userMediaProgress":{"isFinished":\#(id.contains("finished"))}}"#
+                return connection.reply(Data(reply.utf8), type: "application/json")
+            }
             if let range = path.range(of: "/api/items/"), !path[range.upperBound...].contains("/") {  // the queue's item check
                 return connection.reply(Data(#"{"id":"\#(path[range.upperBound...])"}"#.utf8), type: "application/json")
             }
@@ -2335,6 +2340,28 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.playAudiobook(finishedBook("again"), via: unaskedAPI(), unasked: true)
         try await wait { service.audiobookSession?.book.id == "again" }
         XCTAssertTrue(server.requests.contains { $0.path.hasSuffix("/batch/update") }, "the place was sent")
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    /// Its end place was queued (finished offline), the flush sends it, and the server then says finished:
+    /// nothing starts, though the book's progress, fetched before the flush, didn't say so.
+    func testABookFinishedOfflineStartsNothingOnceTheFlushLands() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "finished-b")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        takesBatches.withLock { $0 = true }
+        defer { takesBatches.withLock { $0 = false } }
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "finished-b", currentTime: 42.12, duration: 42.12, isFinished: true, lastUpdate: justNow), via: account)
+        let book = Audiobook(id: "finished-b", libraryItemId: "finished-b", libraryId: "L", title: "B", duration: 42.12, updatedAt: 0)
+        service.playAudiobook(book, via: unaskedAPI(), unasked: true)
+        try await wait { service.openingGeneration == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(server.requests.contains { $0.path.hasSuffix("/batch/update") }, "the place was sent")
+        XCTAssertNil(service.audiobookSession)
+        XCTAssertNil(service.error)
+        XCTAssertFalse(server.requests.contains { $0.path.contains("/play") })
         await queue.removeOutdated(key, before: Date(), via: account)
     }
 

@@ -97,7 +97,8 @@ final class PlayReopensLastPlayedTests: XCTestCase {
         interrupt()
         await providers.loadProviders()
         providers.channels = [channel]
-        try? await Task.sleep(nanoseconds: 800_000_000)
+        // It looks every 250 ms: once that has passed with everything loaded, it has decided.
+        for _ in 0..<40 where service.currentChannel == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
         defer {
             service.pendingPlayWorkItem?.cancel()  // the stream never starts
             service.stop()

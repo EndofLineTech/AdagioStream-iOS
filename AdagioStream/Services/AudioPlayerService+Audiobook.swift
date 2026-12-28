@@ -255,15 +255,23 @@ extension AudioPlayerService {
                 // If the flush doesn't land (network), seed the resume from the
                 // still-queued position so the live session can't rewind to an
                 // older server currentTime under last-writer-wins.
-                // A place queued before the flush is newer than `book`'s progress, fetched before it: a
-                // finished book started again offline, which the flush tells the server. Android checks after it.
+                // A place queued before the flush is newer than `book`'s progress, fetched before it.
                 let queuedBefore = unasked ? await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api) : nil
                 await ABSProgressSyncQueue.shared.flush(via: api)
                 let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
-                // The session of a finished book begins at 0, so it doesn't tell; the item's progress does, as Android.
-                if unasked, queuedBefore == nil, offlinePending == nil, book.isFinished {
-                    if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
-                    return
+                // The session of a finished book begins at 0, so it doesn't tell; the item's progress does, as Android,
+                // which asks after the flush. One the flush sent (started again, or finished, offline) is asked
+                // again; unanswered, nothing starts. A place the flush didn't send is checked below, as the place.
+                if unasked, offlinePending == nil {
+                    var isFinished = book.isFinished
+                    if queuedBefore != nil {
+                        let item = try? await api.item(id: book.id)
+                        isFinished = item.map { $0.userMediaProgress?.isFinished == true } ?? true
+                    }
+                    if isFinished {
+                        if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
+                        return
+                    }
                 }
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
@@ -438,8 +446,8 @@ extension AudioPlayerService {
             do {
                 // The session of a finished episode begins at 0, so it doesn't tell; its progress does, as Android.
                 // Asked before any flush: a queued place (an episode started again offline) skips the check.
+                let pending = unasked ? await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api) : nil
                 if unasked {
-                    let pending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api)
                     let progress = pending == nil ? await api.episodeProgress(libraryItemId: context.libraryItemId, episodeId: episode.id) : nil
                     if PodcastPlaybackContext.isFinished(progress) {
                         if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
@@ -460,7 +468,7 @@ extension AudioPlayerService {
                     self.openingFailed("This episode has no playable audio.", unasked: unasked)
                     return
                 }
-                if Self.isOver(unasked: unasked, place: here ?? startGlobalTime ?? session.currentTime, total: timeline.totalDuration) {
+                if Self.isOver(unasked: unasked, place: here ?? startGlobalTime ?? AudioPlayerService.maxIgnoringNil(pending, session.currentTime), total: timeline.totalDuration) {
                     await api.closeSession(sessionID: session.id)
                     return self.openingFailed("", unasked: true)
                 }
