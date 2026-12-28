@@ -1091,19 +1091,22 @@ public final class ProviderManager: ObservableObject {
         await moveSavedIDs(moved)
         guard !Task.isCancelled else { return }
 
+        // A complete inventory includes persisted custom playlists, even when
+        // their independent startup load finishes after provider hydration.
+        // First: a starred copy stars the channel it was copied from.
+        await customPlaylistManager.waitUntilHydrated()
+
         // Restore favorites on full channel set
         await loadFavoriteOrder()
         channelIndex = index
-        let favoriteSet = Set(favoriteOrder.map(channelID(savedAs:)))
+        let sources = copySources(in: customPlaylistManager.playlists)
+        let favoriteSet = Set(favoriteOrder.map { favoriteKey($0, sources) })
         providerRawChannels = index.channels.map { channel in
             var c = channel
             c.isFavorite = favoriteSet.contains(c.id)
             return c
         }
 
-        // A complete inventory includes persisted custom playlists, even when
-        // their independent startup load finishes after provider hydration.
-        await customPlaylistManager.waitUntilHydrated()
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
         didFinishChannelLoad = true
         updateRawChannelGroupInventory(
@@ -1486,7 +1489,8 @@ public final class ProviderManager: ObservableObject {
     // MARK: - Custom Playlist Integration
 
     private func appendCustomPlaylistChannels(from playlists: [CustomPlaylist]) {
-        let favoriteSet = Set(favoriteOrder)
+        let sources = copySources(in: playlists)
+        let favoriteSet = Set(favoriteOrder.map { favoriteKey($0, sources) })
         var seenIDs = Set(providerRawChannels.map(\.id))
         var customChannels: [Channel] = []
 
@@ -1496,7 +1500,7 @@ public final class ProviderManager: ObservableObject {
                     let channel = entry.asChannel(groupName: group.name, playlistName: playlist.name)
                     guard seenIDs.insert(channel.id).inserted else { continue }
                     var c = channel
-                    c.isFavorite = favoriteSet.contains(c.id)
+                    c.isFavorite = favoriteSet.contains(sources[c.id] ?? c.id)
                     customChannels.append(c)
                 }
             }
@@ -1537,7 +1541,16 @@ public final class ProviderManager: ObservableObject {
     /// (`channels` / `rawChannels` / `providerRawChannels`) for one channel ID.
     /// Does not touch `favoriteOrder` — callers handle that themselves since
     /// each call site's ordering semantics differ (beads_mobilemusic-t96.10).
-    private func setFavorite(_ isFavorite: Bool, forChannelID id: String) {
+    /// Also every channel that is the same favourite (`favoriteKey`): a copy and its channel.
+    private func setFavorite(_ isFavorite: Bool, forChannelID channelID: String) {
+        let sources = copySources(in: customPlaylistManager.playlists)
+        let key = sources[channelID] ?? channelID
+        for id in [key] + sources.filter({ $0.value == key }).map(\.key) {
+            setFavorite(isFavorite, forOneChannelID: id)
+        }
+    }
+
+    private func setFavorite(_ isFavorite: Bool, forOneChannelID id: String) {
         if let index = channels.firstIndex(where: { $0.id == id }) {
             channels[index].isFavorite = isFavorite
         }
@@ -1560,7 +1573,10 @@ public final class ProviderManager: ObservableObject {
         guard let shown = channels.first(where: { $0.id == channel.id }) else { return }
         let newValue = !shown.isFavorite
         guard await canChangeFavorites() else { return }
-        if newValue, !(await rememberPicked(channel.id)) {
+        let sources = copySources(in: customPlaylistManager.playlists)
+        let key = sources[channel.id] ?? channel.id
+        // A copy's star is its channel's, as on Android, also while that channel isn't loaded.
+        if newValue, !(await rememberPicked(key)) {
             if canSave(Constants.StorageKeys.channelIDs, "favorites") {
                 refusedChange = "Your favorites could not be saved on this device, so nothing was changed. Try again."
             }
@@ -1570,10 +1586,12 @@ public final class ProviderManager: ObservableObject {
         setFavorite(newValue, forChannelID: channel.id)
 
         if newValue {
-            if !favoriteOrder.contains(where: { channelID(savedAs: $0) == channel.id }) { favoriteOrder.append(channel.id) }
+            if !favoriteOrder.contains(where: { favoriteKey($0, sources) == key }) { favoriteOrder.append(key) }
         } else {
-            // Copies in the row (same account or custom playlist) go too, or the row comes back.
-            let ids = favoriteRows().first { $0.ids.contains { channelID(savedAs: $0) == channel.id } }?.ids ?? [channel.id]
+            // Copies in the row (same account or custom playlist) go too, or the row comes back;
+            // so does every ID of the favourite, also of an account that is gone.
+            let row = favoriteRows().first { $0.ids.contains { favoriteKey($0, sources) == key } }?.ids ?? []
+            let ids = Set(row + favoriteOrder.filter { favoriteKey($0, sources) == key })
             for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
             favoriteOrder.removeAll(where: ids.contains)
         }
@@ -1591,16 +1609,18 @@ public final class ProviderManager: ObservableObject {
     /// channel, as on Android (beads_mobilemusic-srbr); one saved without it goes by address.
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let sources = Dictionary(
-            customPlaylistManager.playlists.flatMap(\.groups).flatMap(\.entries).compactMap { entry in
-                entry.sourceChannelID.map { (entry.id.uuidString, channelID(savedAs: $0)) }
-            }, uniquingKeysWith: { first, _ in first })
+        let sources = copySources(in: customPlaylistManager.playlists)
+        let copies = Dictionary(sources.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
         // Deduplicate by stream URL — account channels take priority over custom playlist channels.
         // `keys`: what the row's channels are favourites of, as Android's favoriteKey: a copy's
         // channel, else the channel itself. `bySource`: it holds a copy that knows its channel.
         var rows: [(channel: Channel, ids: [String], keys: Set<String>, bySource: Bool)] = []
         for id in favoriteOrder {
-            guard let channel = channelMap[channelID(savedAs: id)] else { continue }
+            // As on Android: a copy shows as its channel; a starred channel that isn't shown, such as
+            // of a deleted account, as its copy.
+            let saved = channelID(savedAs: id)
+            guard let channel = channelMap[sources[saved] ?? saved] ?? channelMap[saved] ?? copies[saved].flatMap({ channelMap[$0] })
+            else { continue }
             let source = channel.isCustomPlaylist ? sources[channel.id] : nil
             let key = source ?? channel.id
             // ponytail: linear scan, Favorites lists are short
@@ -1621,6 +1641,21 @@ public final class ProviderManager: ObservableObject {
             }
         }
         return rows.map { ($0.channel, $0.ids) }
+    }
+
+    /// Playlist copy ID → the channel it was copied from, for copies that recorded it.
+    private func copySources(in playlists: [CustomPlaylist]) -> [String: String] {
+        Dictionary(
+            playlists.flatMap(\.groups).flatMap(\.entries).compactMap { entry in
+                entry.sourceChannelID.map { (entry.id.uuidString, channelID(savedAs: $0)) }
+            }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// What a saved favourite is a favourite of, as Android's favoriteKey (beads_mobilemusic-bj26):
+    /// a playlist copy's channel, so the two are one star; else the channel itself.
+    private func favoriteKey(_ saved: String, _ sources: [String: String]) -> String {
+        let id = channelID(savedAs: saved)
+        return sources[id] ?? id
     }
 
     public func clearFavorites() async {
