@@ -60,6 +60,10 @@ struct AdagioStreamApp: App {
     @StateObject private var customPlaylistManager = CustomPlaylistManager.shared
     @StateObject private var downloadManager = DownloadManager.shared
 
+    init() {
+        HTTPDiskCache.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -72,6 +76,11 @@ struct AdagioStreamApp: App {
                 .environmentObject(downloadManager)
                 .preferredColorScheme(settingsViewModel.settings.appearanceMode.colorScheme)
                 .applyTextSize(settingsViewModel.settings.textSizeMode)
+        }
+        // gjuk: finished downloads with no cover get it once the store and their account are read,
+        // and a just-finished one whose cover fetch failed gets one more try. One try each per launch.
+        .onChange(of: downloadManager.audiobookDownloads.filter { $0.status == .completed }.count + providerManager.providers.count, initial: true) { _, _ in
+            Task { await downloadManager.backfillCovers(api: providerManager.audiobookshelfAPI(accountID:)) }
         }
         .defaultSize(width: 1024, height: 768)
         .onChange(of: scenePhase) { _, newValue in

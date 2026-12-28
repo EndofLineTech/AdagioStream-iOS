@@ -85,7 +85,16 @@ final class AudiobookshelfAPITests: XCTestCase {
         let url = await api.coverURL(itemID: "abc")
         let comps = URLComponents(url: url!, resolvingAgainstBaseURL: false)!
         XCTAssertEqual(comps.path, "/audiobookshelf/api/items/abc/cover")
-        XCTAssertEqual(comps.queryItems?.first(where: { $0.name == "token" })?.value, "TOK")
+    }
+
+    // MARK: - 2vs3: the cover URL never carries the token
+
+    func testCoverURLCarriesNoTokenButItsAccount() async {
+        let api = makeAPI(host: "https://h")
+        let url = await api.coverURL(itemID: "abc")!
+        XCTAssertFalse(url.absoluteString.contains("TOK"), "the sign-in token must not be in a cover URL")
+        XCTAssertFalse(url.absoluteString.contains("token="))
+        XCTAssertEqual(url.fragment, "abs-account=PID")
     }
 
     // MARK: - 5aj.1: batched progress fetch (GET /api/me)

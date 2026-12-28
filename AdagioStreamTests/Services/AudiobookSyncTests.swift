@@ -225,7 +225,7 @@ final class ABSPlaceOwnerTests: XCTestCase {
         MockURLProtocolHandler.responder = { [sent] request in
             if request.httpMethod == "GET" {  // whether the server has the item: only abs.example has them
                 let item = request.url?.lastPathComponent ?? ""
-                return request.url?.host == "abs.example" ? .init(json: #"{"id":"\#(item)"}"#) : .init(json: "{}", statusCode: 404)
+                return request.url?.host?.hasPrefix("abs.example") == true ? .init(json: #"{"id":"\#(item)"}"#) : .init(json: "{}", statusCode: 404)
             }
             let body = Self.body(of: request)
             sent.update { $0[request.url?.host ?? "", default: []].append(body.map { "\($0["libraryItemId"] ?? "")" }) }
@@ -889,6 +889,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     private let items = NSLockedBox<[String: MockURLProtocolHandler.Response]>([:])
     private let me = NSLockedBox(MockURLProtocolHandler.Response(json: #"{"id":"u"}"#))
     private let batch = NSLockedBox(200)
+    /// The server's progress, by item (404 when none), and the items it was asked for.
+    private let progress = NSLockedBox<[String: MockURLProtocolHandler.Response]>([:])
+    private let progressAsked = NSLockedBox<[String]>([])
     private let day: Int64 = 24 * 60 * 60 * 1000
     private var nowMillis: Int64 { Int64(clock.value.timeIntervalSince1970 * 1000) }
 
@@ -896,9 +899,13 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-nvm4-\(UUID().uuidString).json")
         ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
-        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch] request in
+        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch, progress, progressAsked] request in
             let url = request.url!
             if url.path.hasSuffix("/api/me") { return me.value }
+            if request.httpMethod == "GET", url.path.contains("/api/me/progress/") {
+                progressAsked.update { $0.append(url.lastPathComponent) }
+                return progress.value[url.lastPathComponent] ?? .init(json: "{}", statusCode: 404)
+            }
             if request.httpMethod == "GET" {
                 asked.update { $0.append(url) }
                 let item = url.lastPathComponent
@@ -1235,6 +1242,112 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await queue().deleteAll()
         XCTAssertNil(try? KeychainService.read(for: ABSPlaceSalt.keychainKey))
         XCTAssertNotEqual(ABSPlaceSalt.value(), before, "forgotten in memory too")
+    }
+
+    // MARK: beads_mobilemusic-7vac: a place from an earlier run goes only when the server has nothing newer
+
+    /// The server's progress for an item, last updated at `lastUpdate`.
+    private func serverHas(_ item: String, lastUpdate: Int64) {
+        progress.update { $0[item] = .init(json: #"{"libraryItemId":"\#(item)","currentTime":5,"lastUpdate":\#(lastUpdate)}"#) }
+    }
+
+    /// A place left by an app that was killed, read now from the file: the server has newer progress from
+    /// another device, so it is dropped, not sent (Android's beads_adagio-u5bp).
+    func testAPlaceFromAnEarlierRunIsDroppedWhenTheServerIsNewer() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let left = place("b", daysOld: 2)
+        await queue().enqueue(left, via: ann)
+        serverHas("b", lastUpdate: left.lastUpdate + 1)
+
+        let wasSent = await queue().flush(via: ann)  // a new run
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "never sets the server back")
+        XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// Not older (the same time), or no progress on the server at all (404): sent.
+    func testAPlaceFromAnEarlierRunIsSentWhenTheServerIsNotNewer() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let same = place("same", daysOld: 2)
+        let first = queue()
+        await first.enqueue(same, via: ann)
+        await first.enqueue(place("none", daysOld: 2), via: ann)
+        serverHas("same", lastUpdate: same.lastUpdate)
+
+        let wasSent = await queue().flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value.map { $0.sorted() }, [["none", "same"]])
+        XCTAssertEqual(try stored(), [])
+    }
+
+    /// A check that fails says nothing of the server: the flush stops and every place stays.
+    func testAFailedProgressCheckKeepsEveryPlace() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        await queue().enqueue(place("b", daysOld: 2), via: ann)
+
+        for failure in [MockURLProtocolHandler.Response(json: "{}", statusCode: 503), .init(json: "{}", statusCode: -1),
+                        .init(json: "<html>sign in</html>")] {
+            progress.update { $0["b"] = failure }
+            let wasSent = await queue().flush(via: ann)
+            XCTAssertFalse(wasSent)
+            XCTAssertEqual(sent.value, [])
+            XCTAssertEqual(try stored().map(\.libraryItemId), ["b"])
+        }
+    }
+
+    /// A place queued in this run is not checked: a session sync is stamped with the server's clock, so a
+    /// newer place could look older (Android's kpl5).
+    func testAPlaceQueuedThisRunIsNotChecked() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let now = place("b", daysOld: 0)
+        await queue.enqueue(now, via: ann)
+        serverHas("b", lastUpdate: now.lastUpdate + 1)
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(progressAsked.value, [])
+    }
+
+    // MARK: beads_mobilemusic-jkfw: an owned place's item is checked too
+
+    /// An account's own place for an item it can no longer open (403) or that is gone (404) is held, not
+    /// sent: the batch answers 200 for it anyway. If access comes back, it goes then.
+    func testAnOwnedPlaceForAMissingItemIsHeld() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("revoked", daysOld: 1), via: ann)
+        await queue.enqueue(place("deleted", daysOld: 1), via: ann)
+        items.update { $0 = ["revoked": .init(json: "{}", statusCode: 403), "deleted": .init(json: "{}", statusCode: 404)] }
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId).sorted(), ["deleted", "revoked"], "held")
+
+        items.update { $0 = [:] }  // access is back
+        clock.update { $0 += ABSProgressSyncQueue.askAgainAfter + 1 }
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value.map { $0.sorted() }, [["deleted", "revoked"]])
+    }
+
+    /// An owned place whose item is still missing after 90 days can never be sent: it goes, as on Android.
+    func testAnOldOwnedPlaceForAMissingItemGoes() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("gone", daysOld: 91), via: ann)
+        await queue.enqueue(place("young", daysOld: 89), via: ann)
+        items.update { $0 = ["gone": .init(json: "{}", statusCode: 404), "young": .init(json: "{}", statusCode: 404)] }
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored().map(\.libraryItemId), ["young"])
     }
 
     /// No answer says nothing of the item: the flush stops and nothing goes.
