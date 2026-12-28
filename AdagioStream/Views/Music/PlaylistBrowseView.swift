@@ -9,7 +9,8 @@
 // Editing affordances:
 //   PlaylistListView:
 //     • "+" toolbar button → create new playlist (alert with name field)
-//     • Swipe-to-delete on a row → confirm → deletePlaylist
+//     • Swipe on a row → Rename (rename alert) or Delete (confirm → deletePlaylist)
+//       — same dialogs as the detail screen (Android parity, beads_mobilemusic-yaaf)
 //
 //   PlaylistDetailView:
 //     • Toolbar "Rename" → rename alert
@@ -43,6 +44,9 @@ struct PlaylistListView: View {
     @State private var newPlaylistName = ""
     @State private var playlistToDelete: Playlist?
     @State private var showDeleteConfirm = false
+    @State private var playlistToRename: Playlist?
+    @State private var showRenameAlert = false
+    @State private var renameText = ""
     @State private var isCreating = false
 
     var body: some View {
@@ -85,20 +89,14 @@ struct PlaylistListView: View {
             } message: {
                 Text("Enter a name for the new playlist.")
             }
-            .confirmationDialog(
-                "Delete \"\(playlistToDelete?.name ?? "")\"?",
-                isPresented: $showDeleteConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Delete Playlist", role: .destructive) {
-                    guard let playlist = playlistToDelete else { return }
-                    Task { await viewModel.deletePlaylist(id: playlist.id) }
-                }
-                Button("Cancel", role: .cancel) {
-                    playlistToDelete = nil
-                }
-            } message: {
-                Text("This action cannot be undone.")
+            .serverPlaylistDeleteDialog(name: playlistToDelete?.name ?? "", isPresented: $showDeleteConfirm) {
+                guard let playlist = playlistToDelete else { return }
+                Task { await viewModel.deletePlaylist(id: playlist.id) }
+            }
+            .serverPlaylistRenameAlert(isPresented: $showRenameAlert, text: $renameText,
+                                       current: playlistToRename?.name ?? "") { name in
+                guard let playlist = playlistToRename else { return }
+                Task { await viewModel.renamePlaylist(id: playlist.id, newName: name) }
             }
             .alert(
                 "Error",
@@ -151,11 +149,66 @@ struct PlaylistListView: View {
                     Label("Delete", systemImage: "trash")
                 }
                 .accessibilityLabel("Delete \(playlist.name)")
+
+                Button {
+                    playlistToRename = playlist
+                    renameText = playlist.name
+                    showRenameAlert = true
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .tint(.indigo)
+                .accessibilityLabel("Rename \(playlist.name)")
             }
         }
         .listStyle(.plain)
         .refreshable {
             await viewModel.loadPlaylists()
+        }
+    }
+}
+
+// MARK: - Shared rename / delete dialogs (list and detail; copy matches Android, beads_mobilemusic-yaaf)
+
+enum ServerPlaylistDialogs {
+    static let deleteTitle = "Delete Playlist?"
+
+    static func deleteMessage(for name: String) -> String {
+        "\"\(name)\" will be permanently deleted from Navidrome."
+    }
+
+    /// Rename is offered only for a non-blank name that differs from the current one.
+    static func canRename(_ text: String, from current: String) -> Bool {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && name != current
+    }
+}
+
+extension View {
+    /// Rename alert; `rename` gets the trimmed name.
+    func serverPlaylistRenameAlert(isPresented: Binding<Bool>, text: Binding<String>, current: String,
+                                   rename: @escaping (String) -> Void) -> some View {
+        alert("Rename Playlist", isPresented: isPresented) {
+            TextField("Playlist name", text: text)
+                .autocorrectionDisabled()
+            Button("Rename") {
+                guard ServerPlaylistDialogs.canRename(text.wrappedValue, from: current) else { return }
+                rename(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            .disabled(!ServerPlaylistDialogs.canRename(text.wrappedValue, from: current))
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter a new name for the playlist.")
+        }
+    }
+
+    func serverPlaylistDeleteDialog(name: String, isPresented: Binding<Bool>,
+                                    delete: @escaping () -> Void) -> some View {
+        confirmationDialog(ServerPlaylistDialogs.deleteTitle, isPresented: isPresented, titleVisibility: .visible) {
+            Button("Delete", role: .destructive, action: delete)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ServerPlaylistDialogs.deleteMessage(for: name))
         }
     }
 }
@@ -227,17 +280,9 @@ struct PlaylistDetailView: View {
             .onChange(of: viewModel.deletedPlaylistID) { _, id in
                 if id == playlist.id { dismiss() }
             }
-            .confirmationDialog(
-                "Delete \"\(viewModel.selectedPlaylist?.name ?? playlist.name)\"?",
-                isPresented: $showDeleteConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Delete Playlist", role: .destructive) {
-                    Task { await viewModel.deletePlaylist(id: playlist.id) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This action cannot be undone.")
+            .serverPlaylistDeleteDialog(name: viewModel.selectedPlaylist?.name ?? playlist.name,
+                                        isPresented: $showDeleteConfirm) {
+                Task { await viewModel.deletePlaylist(id: playlist.id) }
             }
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -250,20 +295,9 @@ struct PlaylistDetailView: View {
                     await viewModel.loadPlaylist(id: playlist.id)
                 }
             }
-            .alert("Rename Playlist", isPresented: $showRenameAlert) {
-                TextField("Playlist name", text: $renameText)
-                    .autocorrectionDisabled()
-                Button("Rename") {
-                    let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty else { return }
-                    Task { await viewModel.renamePlaylist(id: playlist.id, newName: name) }
-                }
-                .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", role: .cancel) {
-                    renameText = playlist.name
-                }
-            } message: {
-                Text("Enter a new name for the playlist.")
+            .serverPlaylistRenameAlert(isPresented: $showRenameAlert, text: $renameText,
+                                       current: viewModel.selectedPlaylist?.name ?? playlist.name) { name in
+                Task { await viewModel.renamePlaylist(id: playlist.id, newName: name) }
             }
             .alert(
                 "Error",
