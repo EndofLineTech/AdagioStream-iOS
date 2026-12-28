@@ -6,7 +6,10 @@ struct AdagioStreamTVApp: App {
     @StateObject private var providerManager = ProviderManager.shared
     @StateObject private var settingsViewModel = SettingsViewModel(audioPlayer: AudioPlayerService.shared)
 
-    init() { Task { @MainActor in ShortEPGLoader.shared.start() } }
+    init() {
+        HTTPDiskCache.install()
+        Task { @MainActor in ShortEPGLoader.shared.start() }
+    }
 
     var body: some Scene {
         WindowGroup {

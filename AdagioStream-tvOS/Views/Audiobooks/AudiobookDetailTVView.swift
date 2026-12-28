@@ -79,9 +79,7 @@ struct AudiobookDetailTVView: View {
 
     @ViewBuilder private var cover: some View {
         if let url = viewModel.coverURLs[book.id] {
-            AsyncImage(url: url) { image in
-                image.resizable().scaledToFit()
-            } placeholder: {
+            CoverImage(url: url) {
                 placeholder
             }
         } else {

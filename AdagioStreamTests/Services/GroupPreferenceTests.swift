@@ -700,44 +700,112 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertFalse(manager.isGroupEnabled("A2"))
     }
 
-    func testHiddenCustomGroupStaysHiddenAfterARelaunchWithoutAccounts() async throws {
+    // MARK: - Hiding hides only the provider's channels (beads_mobilemusic-o3ot, parity-t68.49)
+
+    /// A group hidden in an older build, when custom groups could still be hidden, is shown.
+    func testCustomOnlyGroupHiddenByAnOlderBuildIsShownAndHasNoHide() async throws {
         try await persistence.save(["Shown"], to: enabledFile)
         let stored = [Self.makePlaylist(["Shown", "Hidden"])]
         let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
         let manager = makeManager([:], playlists: playlists)
         await manager.loadPersistedSettings()
         await manager.loadChannelsWithoutProviders()
-        XCTAssertEqual(manager.channels.map(\.group), ["Shown"])
+        XCTAssertEqual(manager.channels.map(\.group), ["Shown", "Hidden"])
+        XCTAssertFalse(manager.canHideGroup("Hidden"))
     }
 
-    /// Any playlist edit rebuilds the list; it must not bring back a group the user hid.
-    func testHiddenCustomGroupStaysHiddenWhenAPlaylistChanges() async throws {
-        let stored = [Self.makePlaylist(["One", "Two"])]
+    func testHidingAGroupKeepsTheCustomChannelsOfThatNameAndUnhideBringsBackTheRest() async throws {
+        let stored = [Self.makePlaylist(["Sports"])]
         let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
-        let manager = makeManager([:], playlists: playlists)
+        let manager = makeManager(["A": ["Sports", "News"]], playlists: playlists)
         await manager.loadPersistedSettings()
-        await manager.loadChannelsWithoutProviders()
-        await manager.toggleGroupEnabled("One")
-        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["One", "Two", "Three"])])
-        XCTAssertFalse(manager.isGroupEnabled("One"))
-        XCTAssertTrue(manager.isGroupEnabled("Three"))
-        let saved = await waitForSavedEnabled(["Two", "Three"])
-        XCTAssertEqual(saved, ["Two", "Three"])
+        await manager.loadChannels()
+        XCTAssertTrue(manager.canHideGroup("Sports"))
+        XCTAssertEqual(manager.providerGroupCounts["Sports"], 1) // what the switch controls
+
+        XCTAssertTrue(manager.offersHideGroup("Sports"))
+
+        await manager.toggleGroupEnabled("Sports") // Hide Group
+        let sports = manager.channels.filter { $0.group == "Sports" }
+        XCTAssertEqual(sports.map(\.isCustomPlaylist), [true])
+        // The custom part left on screen offers no Hide: it would show the provider's part again.
+        XCTAssertFalse(manager.offersHideGroup("Sports"))
+
+        await manager.toggleGroupEnabled("Sports") // Group Management's switch shows it again
+        XCTAssertEqual(manager.channels.filter { $0.group == "Sports" }.count, 2)
+        XCTAssertNil(manager.enabledGroups)
+    }
+
+    func testDisableAllHidesOnlyProviderChannels() async throws {
+        let stored = [Self.makePlaylist(["Sports", "Mine"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager(["A": ["Sports", "News"]], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        await manager.setAllGroupsEnabled(false)
+        XCTAssertEqual(manager.channels.map(\.isCustomPlaylist), [true, true])
+    }
+
+    /// As on Android: the custom part goes after every other group, favourite or not, in playlist order.
+    func testCustomPartOfAHiddenGroupGoesLastEvenAsAFavorite() async throws {
+        let stored = [Self.makePlaylist(["Talk", "Sports"])]
+        let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
+        let manager = makeManager(["A": ["Sports", "Talk", "News"]], playlists: playlists)
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        await manager.toggleGroupFavorite("Sports")
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), ["Sports", "Talk", "News"])
+
+        await manager.toggleGroupEnabled("Talk")
+        await manager.toggleGroupEnabled("Sports")
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), ["News", "Talk", "Sports"])
+        // CarPlay's root list sorts with the same rule.
+        let names = Set(manager.visibleChannels.map(\.group))
+        let carPlay = names.sorted(by: manager.groupOrder(for: manager.visibleChannels))
+        XCTAssertEqual(carPlay, ["News", "Talk", "Sports"])
+    }
+
+    /// Creating a custom group must not show again the provider group the user hid.
+    func testNewCustomGroupKeepsTheProviderGroupOfThatNameHidden() async throws {
+        let manager = makeManager(["A": ["Sports", "News"]])
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        manager.rebuildWithCustomPlaylists(from: [])
+        await manager.toggleGroupEnabled("Sports")
+        manager.rebuildWithCustomPlaylists(from: [Self.makePlaylist(["Sports"])])
+        XCTAssertFalse(manager.isGroupEnabled("Sports"))
+        XCTAssertEqual(manager.channels.filter { $0.group == "Sports" }.map(\.isCustomPlaylist), [true])
+        let saved = await savedEnabled()
+        XCTAssertEqual(saved, ["News"])
+    }
+
+    /// With nothing hidden, no group counts as hidden: a favourite the provider lists later comes first.
+    func testFavoriteGroupComesFirstWhileNothingIsHidden() async throws {
+        let manager = makeManager(["A": ["Sports", "News"]])
+        await manager.loadPersistedSettings()
+        await manager.loadChannels()
+        await manager.toggleGroupFavorite("News")
+        XCTAssertNil(manager.enabledGroups)
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), ["News", "Sports"])
+        let names = Set(manager.visibleChannels.map(\.group))
+        XCTAssertEqual(names.sorted(by: manager.groupOrder(for: manager.visibleChannels)), ["News", "Sports"])
     }
 
     // MARK: - CarPlay search (beads_mobilemusic-4ie2)
 
-    /// `visibleChannels`, which the car searches, has the custom entries once and no hidden group.
+    /// `visibleChannels`, which the car searches, has the custom entries once and no hidden
+    /// provider channels; the custom channels of a hidden group's name stay (o3ot).
     func testCarSearchFindsCustomEntriesButNoHiddenGroups() async throws {
-        let stored = [Self.makePlaylist(["Rock mine", "Rock hidden"])]
+        let stored = [Self.makePlaylist(["Rock mine", "Rock three"])]
         let playlists = CustomPlaylistManager(playlistLoader: { stored }, playlistSaver: { _ in })
-        let manager = makeManager(["A": ["Rock", "Rock two"]], playlists: playlists)
+        let manager = makeManager(["A": ["Rock", "Rock two", "Rock three"]], playlists: playlists)
         await manager.loadPersistedSettings()
         await manager.loadChannels()
         await manager.toggleGroupEnabled("Rock two")
-        await manager.toggleGroupEnabled("Rock hidden")
+        await manager.toggleGroupEnabled("Rock three")
         let found: [Channel] = CarPlayChannelSearch.results(for: "ROCK", in: manager.visibleChannels, limit: 10)
-        XCTAssertEqual(found.map(\.group), ["Rock", "Rock mine"])
+        XCTAssertEqual(found.map(\.group), ["Rock", "Rock mine", "Rock three"])
+        XCTAssertEqual(found.map(\.isCustomPlaylist), [false, true, true])
     }
 
     // MARK: - Exact copies in Favorites (beads_mobilemusic-m4bn)

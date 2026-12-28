@@ -445,8 +445,20 @@ public final class DownloadManager: NSObject, ObservableObject {
 
     /// Returns the total number of bytes consumed by completed downloads.
     /// Computed from file sizes on disk — not from a stored value.
-    public func totalDownloadedBytes() -> Int64 {
-        (try? store.totalDownloadedBytes()) ?? 0
+    /// Audiobook and episode copies count their files and cover, as Android's `sizeOf` (gjuk).
+    /// Read off the main thread: SQLite and every file's size (gjuk).
+    public func totalDownloadedBytes() async -> Int64 {
+        let store = store
+        return await Task.detached(priority: .utility) { Self.bytesUsed(in: store) }.value
+    }
+
+    nonisolated private static func bytesUsed(in store: NavidromeStore) -> Int64 {
+        let books = ((try? store.allAudiobookDownloads()) ?? []).reduce(Int64(0)) { total, record in
+            let cover = record.accountID.flatMap { coverFileURL(recordID: record.id, accountID: $0) }
+                .flatMap { storedPath(for: $0) }.flatMap(storedFileSize) ?? 0
+            return total + cover + record.files.compactMap(\.localPath).compactMap(storedFileSize).reduce(0, +)
+        }
+        return ((try? store.totalDownloadedBytes()) ?? 0) + books
     }
 
     /// Deletes all download rows, on-disk files, and resume data blobs. False when a row or resume data is left.
@@ -729,14 +741,37 @@ public final class DownloadManager: NSObject, ObservableObject {
             for file in files {
                 self.enqueueBookFileTask(bookID: itemID, accountID: owner, ino: file.ino, token: token, api: api)
             }
-            // pat9: keep the cover (an episode's: its show's) beside the files, for CarPlay
-            // offline. Best effort; it goes with the copy's folder. No folder left (removed
-            // meanwhile) → the write fails and nothing is recreated.
-            if let url = await api.coverURL(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: itemID)),
-               let (data, _) = try? await URLSession.shared.data(from: url), UIImage(data: data) != nil,
-               let cover = Self.coverFileURL(recordID: itemID, accountID: owner) {
-                try? data.write(to: cover)
-            }
+            await self.saveCoverIfMissing(recordID: itemID, accountID: owner, api: api)
+        }
+    }
+
+    /// Downloads whose cover was tried this launch (gjuk): one try each, a failure waits for the next launch.
+    private var coverTried: Set<String> = []
+
+    /// pat9: keeps the cover (an episode's: its show's) where `coverFileURL` says, for CarPlay
+    /// offline, when it isn't there yet — as Android, which fetches it again whenever it is missing.
+    /// Fetched with the token in the header, refreshed on a 401 (gjuk). Best effort: a failure
+    /// changes nothing; the error is dropped unlogged. Written only if the row is still there after
+    /// the fetch; a copy given an owner after r1kr (du1o) keeps its files in `abs/<id>/`, so its
+    /// own folder is made for the cover — deleting the copy removes that folder.
+    private func saveCoverIfMissing(recordID: String, accountID: String, api: AudiobookshelfAPI) async {
+        guard let cover = Self.coverFileURL(recordID: recordID, accountID: accountID),
+              !FileManager.default.fileExists(atPath: cover.path),
+              let data = try? await api.coverData(itemID: AudiobookDownloadRecord.serverItemID(forRecordID: recordID)),
+              UIImage(data: data) != nil,
+              (try? store.audiobookDownload(forBook: recordID, accountID: accountID)) != nil else { return }
+        try? FileManager.default.createDirectory(at: cover.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: cover)
+    }
+
+    /// gjuk: finished downloads with no cover (saved before build 331, or whose fetch failed) get
+    /// it, one try per download per launch. `api` gives an account's client, nil while unknown —
+    /// that download is tried on a later call. Never touches a row, file or place.
+    func backfillCovers(api: (String) -> AudiobookshelfAPI?) async {
+        for record in audiobookDownloads where record.status == .completed {
+            guard let owner = record.accountID, let client = api(owner),
+                  coverTried.insert(record.downloadKey).inserted else { continue }
+            await saveCoverIfMissing(recordID: record.id, accountID: owner, api: client)
         }
     }
 

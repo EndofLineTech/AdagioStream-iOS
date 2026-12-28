@@ -392,6 +392,19 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// back goes on by itself, but only for a while, and not once the listener
     /// has paused or chosen something else.
     internal var movingOnSince: Date?
+    /// Waits between tries to open the next episode, the last one repeated
+    /// until `movingOnSince` is 5 minutes old. Android's `NEXT_RETRY_MS`
+    /// (beads_mobilemusic-d56f).
+    nonisolated static let nextRetryWaits: [TimeInterval] = [2, 4, 8, 15]
+    /// Tries since the next episode was first asked for.
+    internal var nextTries = 0
+    /// Test seam: runs a try to open the next episode after the wait.
+    internal var retryNextAfter: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { wait, run in
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+            run()
+        }
+    }
     /// `playbackGeneration` of the book or episode that is being opened.
     internal var openingGeneration: Int?
     internal var wasAwaitingInitialBuffer = false

@@ -680,6 +680,7 @@ public struct NavidromeAPI {
 
     static func makeDefaultSession() -> URLSession {
         let config = URLSessionConfiguration.default
+        config.urlCache = nil   // every URL carries u/t/s (j9ct)
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         return URLSession(configuration: config)
