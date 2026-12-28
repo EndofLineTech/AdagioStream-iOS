@@ -193,6 +193,54 @@ final class DownloadCoverTests: XCTestCase {
         XCTAssertEqual(withCover, 5 + Int64(Self.png.count))
     }
 
+    // beads_mobilemusic-nmco — the storage screen lists every status with its size (Android
+    // DownloadsViewModel.audiobookItems: observeAll + sizeOf), and its delete takes only that copy.
+
+    func testStorageScreenListsBooksAndEpisodesInEveryStatus() {
+        let records = DownloadStatus.allCases.map {
+            AudiobookDownloadRecord(id: "b-\($0)", title: "B", status: $0, files: [], chapters: [], createdAt: 0, updatedAt: 0)
+        } + [AudiobookDownloadRecord(id: "ep#show#e1", title: "E", status: .downloading, files: [], chapters: [],
+                                     createdAt: 0, updatedAt: 0)]
+        XCTAssertEqual(DownloadsView.listed(records, episodes: false).map(\.status), DownloadStatus.allCases)
+        XCTAssertEqual(DownloadsView.listed(records, episodes: true).map(\.id), ["ep#show#e1"])
+    }
+
+    func testRowSizeCountsLandedFilesAndCoverOfAPartialDownload() async throws {
+        let record = try saveOldDownload(status: .failed)
+        var other = record
+        other.accountID = "account-b"
+        other.files = [AudiobookDownloadFile(index: 0, ino: "ino", startOffset: 0, duration: 10)]  // nothing landed
+        try store.upsert(audiobookDownload: other)
+        try Self.png.write(to: URL(fileURLWithPath: coverPath))
+
+        let sizes = await manager.audiobookDownloadSizes()
+        XCTAssertEqual(sizes[record.downloadKey], 5 + Int64(Self.png.count))
+        XCTAssertEqual(sizes[other.downloadKey], 0)
+    }
+
+    func testDeletingAFailedPartialDownloadRemovesOnlyThatCopy() throws {
+        let record = try saveOldDownload(status: .failed)
+        let otherPath = try XCTUnwrap(DownloadManager.bookFilePath(bookID: bookID, accountID: "account-b", ino: "ino"))
+        try FileManager.default.createDirectory(at: URL(fileURLWithPath: otherPath).deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: URL(fileURLWithPath: otherPath))
+        var other = record
+        other.accountID = "account-b"
+        other.status = .completed
+        other.files[0].localPath = DownloadManager.storedPath(for: URL(fileURLWithPath: otherPath))
+        try store.upsert(audiobookDownload: other)
+        manager.refreshAudiobookDownloads()
+        defer { DownloadManager.bookDirectoryURL(bookID: bookID, accountID: "account-b").map { try? FileManager.default.removeItem(at: $0) } }
+
+        manager.deleteDownload(record)
+
+        XCTAssertNil(try store.audiobookDownload(forBook: bookID, accountID: owner))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: DownloadManager.bookDirectoryURL(bookID: bookID, accountID: owner)!.path))
+        XCTAssertEqual(try store.audiobookDownload(forBook: bookID, accountID: "account-b"), other)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherPath))
+        XCTAssertEqual(manager.audiobookDownloads.map(\.downloadKey), [other.downloadKey])
+    }
+
     func testAudiobookshelfSessionKeepsNoCache() {
         XCTAssertNil(AudiobookshelfAuth.makeDefaultSession().configuration.urlCache, "requests carry the sign-in token")
     }
