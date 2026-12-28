@@ -34,7 +34,7 @@ private final class FakeTarget: RemoteCommandTarget {
     var onCall: (() -> Void)?
 
     private func record(_ name: String) { calls.append(name); onCall?() }
-    func resume() { record("resume") }
+    func playPressed() { record("playPressed") }
     func pause() { record("pause") }
     func togglePlayPause() { record("togglePlayPause") }
     func stopFromUser() { record("stopFromUser") }
@@ -116,7 +116,7 @@ final class RemoteCommandConfiguratorTests: XCTestCase {
             XCTAssertEqual(all[i].handlers.count, 0, "unregistered command \(i)")
         }
         let calls = await dispatch(c.play)
-        XCTAssertEqual(calls, ["resume"])
+        XCTAssertEqual(calls, ["playPressed"])
     }
 
     func testTeardownRemovesAllTargets() {
@@ -152,7 +152,7 @@ final class RemoteCommandConfiguratorTests: XCTestCase {
         _ = await dispatch(c.pause)
         _ = await dispatch(c.togglePlayPause)
         let calls = await dispatch(c.stop)
-        XCTAssertEqual(calls, ["resume", "pause", "togglePlayPause", "stopFromUser"])
+        XCTAssertEqual(calls, ["playPressed", "pause", "togglePlayPause", "stopFromUser"])
     }
 
     func testNextPreviousRouteToRadioCycling() async {

@@ -97,7 +97,7 @@ final class CarPlayCallTests: XCTestCase {
         XCTAssertEqual(books, [], "it waits for them")
 
         let providers = manager.providerManager
-        providers.providers = [Self.account]
+        providers.providers = [Self.account, Self.books]  // a book plays only with its kind of account, as Android
         providers.providerChannelLoader = { _ in throw URLError(.notConnectedToInternet) }
         await providers.loadChannels()
         XCTAssertNotNil(providers.channelLoadError)
@@ -148,6 +148,7 @@ final class CarPlayCallTests: XCTestCase {
     }
 
     private static let account = Provider(name: "P", type: .m3u(url: URL(string: "https://example.com/p.m3u")!, epgURL: nil))
+    private static let books = Provider(name: "B", type: .audiobookshelf(host: URL(string: "http://abs.example")!, username: "bob", password: "pw"))
 
     private func saveSettings(startup: String?, resume: CarPlayReconnectResume) async throws {
         var settings = AppSettings.default

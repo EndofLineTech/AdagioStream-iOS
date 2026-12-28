@@ -213,7 +213,8 @@ extension AudioPlayerService {
     /// Offline routing (E3 / mkj.2): if the book is fully downloaded AND either
     /// offline mode is on or the server session can't be opened, play from local
     /// files instead. Respects the existing `offlineMode` app setting.
-    public func playAudiobook(_ book: Audiobook, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil) {
+    /// `unasked`: nobody tapped it (see `openUnasked`). A finished book then starts nothing, and a failure shows nothing.
+    public func playAudiobook(_ book: Audiobook, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil, unasked: Bool = false) {
         log.log("playAudiobook: \"\(book.title)\" id=\(book.id)", category: .player)
         // evf: clear any prior error up front (as play(channel:) does) so a
         // repeated failure is a fresh value change and no stale error lingers.
@@ -222,7 +223,7 @@ extension AudioPlayerService {
         movingOnSince = nil
         markChoice()
         chosenNext = nil
-        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playAudiobook(book, via: api, startGlobalTime: startGlobalTime) }
+        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playAudiobook(book, via: api, startGlobalTime: startGlobalTime, unasked: unasked) }
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -233,12 +234,12 @@ extension AudioPlayerService {
 
         // Offline mode + a local copy → play offline directly, no network.
         if offlineMode, let downloaded {
-            playDownloadedAudiobook(book, download: downloaded, via: api, startGlobalTime: startGlobalTime)
+            playDownloadedAudiobook(book, download: downloaded, via: api, startGlobalTime: startGlobalTime, unasked: unasked)
             return
         }
         // Offline mode but no local copy → surface a clear error.
         if offlineMode {
-            self.openingFailed("This audiobook isn't downloaded for offline listening.")
+            self.openingFailed("This audiobook isn't downloaded for offline listening.", unasked: unasked)
             return
         }
 
@@ -256,6 +257,11 @@ extension AudioPlayerService {
                 // older server currentTime under last-writer-wins.
                 await ABSProgressSyncQueue.shared.flush(via: api)
                 let offlinePending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: book.id, via: api)
+                // The session of a finished book begins at 0, so it doesn't tell; the item's progress does, as Android.
+                if unasked, offlinePending == nil, book.isFinished {
+                    if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
+                    return
+                }
 
                 let session = try await api.openPlaybackSession(itemID: book.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: book.id)
@@ -267,8 +273,13 @@ extension AudioPlayerService {
                 }
                 let timeline = AudiobookTimeline(session: session, bookId: book.id)
                 guard !timeline.files.isEmpty else {
-                    self.openingFailed("This audiobook has no playable files.")
+                    self.openingFailed("This audiobook has no playable files.", unasked: unasked)
                     return
+                }
+                let place = startGlobalTime ?? here ?? AudioPlayerService.maxIgnoringNil(offlinePending, session.currentTime)
+                if Self.isOver(unasked: unasked, place: place, total: timeline.totalDuration) {
+                    await api.closeSession(sessionID: session.id)
+                    return self.openingFailed("", unasked: true)
                 }
                 // Resume point: explicit override → offline-max (unflushed) →
                 // server currentTime → 0. Never rewind past a position the user
@@ -308,10 +319,10 @@ extension AudioPlayerService {
                 // Server unreachable but we have a local copy → play offline.
                 if let downloaded {
                     self.log.log("playAudiobook: server failed, falling back to offline", category: .player)
-                    self.playDownloadedAudiobook(book, download: downloaded, via: api, startGlobalTime: startGlobalTime)
+                    self.playDownloadedAudiobook(book, download: downloaded, via: api, startGlobalTime: startGlobalTime, unasked: unasked)
                     return
                 }
-                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription, unasked: unasked)
                 self.log.log("playAudiobook failed: \(error.redactedForLog)", category: .player)
             }
         }
@@ -331,10 +342,10 @@ extension AudioPlayerService {
     /// offline) closes the gap where the last play was online and the queue
     /// has nothing: `max(queue, record)` so neither source can rewind the
     /// other. Else 0: never `book.currentTime`, the library cache has no owner (gsvg).
-    public func playDownloadedAudiobook(_ book: Audiobook, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil) {
+    public func playDownloadedAudiobook(_ book: Audiobook, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, startGlobalTime: Double? = nil, unasked: Bool = false) {
         let timeline = download.timeline()
         guard !timeline.files.isEmpty else {
-            self.openingFailed("This download is incomplete.")
+            self.openingFailed("This download is incomplete.", unasked: unasked)
             return
         }
         playbackGeneration += 1
@@ -345,6 +356,8 @@ extension AudioPlayerService {
             // Only this user's saved place: an edit to another user keeps the account (beads_mobilemusic-fj7w).
             let users = await api.auth.users()
             guard self.playbackGeneration == generation else { return }
+            let place = startGlobalTime ?? AudioPlayerService.maxIgnoringNil(offlinePending, download.place(by: users))
+            if Self.isOver(unasked: unasked, place: place, total: timeline.totalDuration) { return self.openingFailed("", unasked: true) }
             let resume = AudioPlayerService.downloadedBookResume(
                 override: startGlobalTime, pending: offlinePending, download: download, users: users, total: timeline.totalDuration
             )
@@ -385,7 +398,8 @@ extension AudioPlayerService {
     /// Offline routing (E4 / 6b5.1): mirrors `playAudiobook`'s offline check —
     /// if this exact episode is downloaded AND either offline mode is on or the
     /// server session can't be opened, play from the local file instead.
-    public func playPodcastEpisode(_ episode: ABSEpisodeDTO, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil) {
+    /// `unasked`: as `playAudiobook`'s.
+    public func playPodcastEpisode(_ episode: ABSEpisodeDTO, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil, unasked: Bool = false) {
         log.log("playPodcastEpisode: \"\(episode.title ?? episode.id)\" show=\(context.showTitle ?? context.libraryItemId)", category: .player)
         // evf: clear any prior error up front (as play(channel:) does) so a
         // repeated failure is a fresh value change and no stale error lingers.
@@ -394,7 +408,7 @@ extension AudioPlayerService {
         movingOnSince = nil
         markChoice()
         chosenNext = nil
-        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: startGlobalTime) }
+        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: startGlobalTime, unasked: unasked) }
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one
@@ -405,11 +419,11 @@ extension AudioPlayerService {
         let downloaded = DownloadManager.shared.downloadedEpisode(showID: context.libraryItemId, episodeID: episode.id, accountID: api.auth.providerID)
 
         if offlineMode, let downloaded {
-            playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime)
+            playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime, unasked: unasked)
             return
         }
         if offlineMode {
-            self.openingFailed("This episode isn't downloaded for offline listening.")
+            self.openingFailed("This episode isn't downloaded for offline listening.", unasked: unasked)
             return
         }
 
@@ -419,6 +433,15 @@ extension AudioPlayerService {
         let generation = playbackGeneration
         Task { @MainActor in
             do {
+                // The session of a finished episode begins at 0, so it doesn't tell; its progress does, as Android.
+                if unasked {
+                    let pending = await ABSProgressSyncQueue.shared.pendingPosition(forBook: context.libraryItemId, episodeId: episode.id, via: api)
+                    let progress = pending == nil ? await api.episodeProgress(libraryItemId: context.libraryItemId, episodeId: episode.id) : nil
+                    if PodcastPlaybackContext.isFinished(progress) {
+                        if self.playbackGeneration == generation { self.openingFailed("", unasked: true) }
+                        return
+                    }
+                }
                 let session = try await api.openPlaybackSession(itemID: context.libraryItemId, episodeID: episode.id, deviceID: AudioPlayerService.absDeviceID)
                 let cover = await api.coverURL(itemID: context.libraryItemId)
                 let user = await api.auth.users().first
@@ -430,8 +453,12 @@ extension AudioPlayerService {
                 }
                 let timeline = AudiobookTimeline(session: session, bookId: context.libraryItemId)
                 guard !timeline.files.isEmpty else {
-                    self.openingFailed("This episode has no playable audio.")
+                    self.openingFailed("This episode has no playable audio.", unasked: unasked)
                     return
+                }
+                if Self.isOver(unasked: unasked, place: here ?? startGlobalTime ?? session.currentTime, total: timeline.totalDuration) {
+                    await api.closeSession(sessionID: session.id)
+                    return self.openingFailed("", unasked: true)
                 }
                 let resume = AudioPlayerService.resumePosition(
                     // A podcast's start is the server's saved place, as on Android: only `here` is chosen.
@@ -482,10 +509,10 @@ extension AudioPlayerService {
                 // Server unreachable but we have a local copy → play offline.
                 if let downloaded {
                     self.log.log("playPodcastEpisode: server failed, falling back to offline", category: .player)
-                    self.playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime)
+                    self.playDownloadedEpisode(episode, download: downloaded, via: api, context: context, startGlobalTime: startGlobalTime, unasked: unasked)
                     return
                 }
-                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                self.openingFailed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription, unasked: unasked)
                 self.log.log("playPodcastEpisode failed: \(error.redactedForLog)", category: .player)
             }
         }
@@ -514,10 +541,10 @@ extension AudioPlayerService {
     /// play was online or offline. `max(queue, record)` so whichever source
     /// has the more recent position wins, without needing to compare
     /// timestamps (both only ever move forward during normal playback).
-    public func playDownloadedEpisode(_ episode: ABSEpisodeDTO, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil) {
+    public func playDownloadedEpisode(_ episode: ABSEpisodeDTO, download: AudiobookDownloadRecord, via api: AudiobookshelfAPI, context: PodcastPlaybackContext, startGlobalTime: Double? = nil, unasked: Bool = false) {
         let timeline = download.timeline()
         guard !timeline.files.isEmpty else {
-            self.openingFailed("This download is incomplete.")
+            self.openingFailed("This download is incomplete.", unasked: unasked)
             return
         }
         playbackGeneration += 1
@@ -529,6 +556,8 @@ extension AudioPlayerService {
             let users = await api.auth.users()
             let saved = download.place(by: users)
             guard self.playbackGeneration == generation else { return }
+            let place = startGlobalTime ?? AudioPlayerService.maxIgnoringNil(offlinePending, saved)
+            if Self.isOver(unasked: unasked, place: place, total: timeline.totalDuration) { return self.openingFailed("", unasked: true) }
             let resume = AudioPlayerService.resumePosition(
                 override: nil,  // a podcast's start is the server's saved place, as on Android
                 sessionCurrentTime: startGlobalTime ?? AudioPlayerService.maxIgnoringNil(offlinePending, saved),
@@ -580,6 +609,13 @@ extension AudioPlayerService {
     /// So is the listener's own choice once an episode has ended, as on Android
     /// (beads_mobilemusic-afgv). Offline nothing is tried again, but the
     /// choice still comes next, as on Android.
+    /// One that nobody tapped (`unasked`) stops opening and says nothing, as Android's `resumeUnasked`.
+    private func openingFailed(_ message: String, unasked: Bool) {
+        guard unasked else { return openingFailed(message) }
+        openingGeneration = nil
+        openingChoice = nil
+    }
+
     private func openingFailed(_ message: String, tryAgain: Bool = true) {
         openingGeneration = nil
         let chosen = openingChoice

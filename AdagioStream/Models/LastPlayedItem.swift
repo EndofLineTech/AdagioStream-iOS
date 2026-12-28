@@ -10,7 +10,8 @@ import Foundation
 ///   - `AudioPlayerService+Audiobook.playAudiobook(_:via:startGlobalTime:)`
 ///   - `AudioPlayerService+Audiobook.playPodcastEpisode(_:via:context:startGlobalTime:)`
 ///   - `AudioPlayerService+Queue.startLibraryTrack(_:inQueue:at:via:)`
-/// and read only by `CarPlayTemplateManager.resolveCarPlayResumeTarget()`.
+/// and read by `CarPlayTemplateManager.resolveCarPlayResumeTarget()` and, for Play with
+/// nothing loaded, `AudioPlayerService.reopenLastPlayed()`.
 ///
 /// Persisted directly to UserDefaults as JSON — mirrors the pre-existing
 /// `lastPlayedChannelID` key's write-on-every-play pattern rather than
