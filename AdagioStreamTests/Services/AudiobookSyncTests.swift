@@ -1299,9 +1299,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         }
     }
 
-    /// A place queued in this run is not checked: a session sync is stamped with the server's clock, so a
-    /// newer place could look older (Android's kpl5).
-    func testAPlaceQueuedThisRunIsNotChecked() async throws {
+    /// A place queued in this run is checked too (parity-4vw, beads_mobilemusic-nr6o): an app can stay
+    /// suspended for days, so the server may have newer progress from another device by the time it goes.
+    func testAPlaceQueuedThisRunIsDroppedWhenTheServerIsNewer() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         await have([ann])
         let queue = queue()
@@ -1309,9 +1309,27 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await queue.enqueue(now, via: ann)
         serverHas("b", lastUpdate: now.lastUpdate + 1)
 
-        await queue.flush(via: ann)
+        let wasSent = await queue.flush(via: ann)  // the same run
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "never sets the server back")
+        XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// A place queued in this run that is newer than the server's still goes.
+    func testAPlaceQueuedThisRunIsSentWhenTheServerIsOlder() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let now = place("b", daysOld: 0)
+        await queue.enqueue(now, via: ann)
+        serverHas("b", lastUpdate: now.lastUpdate - 1)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
         XCTAssertEqual(sent.value, [["b"]])
-        XCTAssertEqual(progressAsked.value, [])
+        XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [])
     }
 
     // MARK: beads_mobilemusic-jkfw: an owned place's item is checked too

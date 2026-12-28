@@ -67,10 +67,6 @@ public actor ABSProgressSyncQueue {
     /// Since when the file can't be read while unlocked, see `setAsideIfStuck`.
     private var unreadableSince: Date?
     private var setAsideFailed = false
-    /// Places queued in this run, see `ABSProgressUpdate.runKey`: only older ones are checked against the
-    /// server before they go (Android's `readOrder`). ponytail: grows by one per place queued while it isn't
-    /// sent; trimmed at each send.
-    private var queuedThisRun: Set<String> = []
 
     /// A place that can't be sent goes once it is this old (Android's `EXPIRES_AFTER`).
     static let expiresAfter: TimeInterval = 90 * 24 * 60 * 60
@@ -139,7 +135,6 @@ public actor ABSProgressSyncQueue {
     func deleteAll() -> Bool {
         pending = []
         sent = [:]
-        queuedThisRun = []
         itemsThere = []
         itemsMissing = [:]
         ABSPlaceSalt.forget()
@@ -161,7 +156,6 @@ public actor ABSProgressSyncQueue {
         loadIfNeeded()
         guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
-        queuedThisRun.insert(owned.runKey)
         persist()
     }
 
@@ -390,14 +384,13 @@ public actor ABSProgressSyncQueue {
         let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }
             .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
-            // A place left from an earlier run that the server has newer progress for, from another device, is
-            // dropped, not sent (Android's beads_adagio-u5bp, beads_mobilemusic-7vac). Not one queued in this run: a
-            // session sync is stamped with the server's clock, so an older one landing late looks newer (kpl5).
-            // A failed check stops the flush: every place is kept.
+            // A place the server has newer progress for, from another device, is dropped, not sent (Android's
+            // beads_adagio-u5bp, beads_mobilemusic-7vac). Also one queued in this run: an app can stay suspended
+            // for days (parity-4vw, beads_mobilemusic-nr6o). A failed check stops the flush: every place is kept.
             var newest: [ABSProgressUpdate] = []
             for place in batch {
                 let key = ABSEpisodeProgressKey(libraryItemId: place.libraryItemId, episodeId: place.episodeId)
-                if !queuedThisRun.contains(place.runKey), try await api.progressLastUpdate(for: key) ?? 0 > place.lastUpdate { continue }
+                if try await api.progressLastUpdate(for: key) ?? 0 > place.lastUpdate { continue }
                 newest.append(place)
             }
             // A Delete All during the checks: nothing more is sent.
@@ -419,7 +412,6 @@ public actor ABSProgressSyncQueue {
                 }
             }
             pending.removeAll { place in mine.contains { $0.isSamePlace(as: place) } }
-            queuedThisRun.subtract(mine.map(\.runKey))
             persist()
             settle(accounts)
             return true
