@@ -315,13 +315,32 @@ final class ABSPlaceOwnerTests: XCTestCase {
         await queue.enqueue(place("c"), via: gone)
         have([ann, bob])  // gone is deleted
 
-        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id } }
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id }.map { ($0, true) } }
         XCTAssertEqual(sent.value, ["abs.example": [["a"]], "abs.example.net": [["b"]]])
         let left = await queue.pendingPosition(forBook: "c", via: gone)
         XCTAssertNotNil(left, "a deleted account's place isn't sent")
 
-        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id } }
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id }.map { ($0, true) } }
         XCTAssertEqual(sent.value.values.map(\.count), [1, 1], "nothing sent twice")
+    }
+
+    /// parity-nwl: a switched-off account's places aren't sent on a background move, and in offline
+    /// mode none are (Android's sendAllQueuedPlaces).
+    func testASwitchedOffAccountsPlacesStayOnABackgroundMove() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let off = AudiobookshelfAPI.queueTest(host: "https://abs.example.net", name: "bob", userID: "user-bob")
+        let queue = queue([ann, off])
+        await queue.enqueue(place("a"), via: ann)
+        await queue.enqueue(place("b"), via: off)
+        let accounts = { (id: String) in [(ann, true), (off, false)].first { $0.0.auth.providerID == id } }
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue, offline: true, account: accounts)
+        XCTAssertEqual(sent.value, [:], "nothing in offline mode")
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue, account: accounts)
+        XCTAssertEqual(sent.value, ["abs.example": [["a"]]])
+        let left = await queue.pendingPosition(forBook: "b", via: off)
+        XCTAssertNotNil(left, "a switched-off account's place stays queued")
     }
 
     /// Deleted and added again, on a new phone, or signed in with single sign-on: the same user.

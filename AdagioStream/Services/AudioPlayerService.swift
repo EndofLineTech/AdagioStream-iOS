@@ -1066,8 +1066,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             task = .invalid
         }
         #endif
+        let offline = settingsViewModel?.settings.offlineMode ?? false
         Task {
-            await Self.flushQueuedPlaces(after: sync) { ProviderManager.shared.audiobookshelfAPI(accountID: $0) }
+            await Self.flushQueuedPlaces(after: sync, offline: offline) { id in
+                ProviderManager.shared.providers.first { $0.id.uuidString == id }
+                    .flatMap { provider in ProviderManager.audiobookshelfAPI(for: provider).map { ($0, provider.isEnabled) } }
+            }
             #if os(iOS)
             if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
             #endif
@@ -1075,13 +1079,15 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     /// Flushes the queued places of each account that has some, after `sync`: it takes older places
-    /// out of the queue (Android's `onAppBackground`). Each goes only to its own account (the flush's
-    /// own-places rule); a deleted account (`api` nil) is skipped, its places stay queued.
-    static func flushQueuedPlaces(after sync: Task<Void, Never>? = nil, queue: ABSProgressSyncQueue = .shared,
-                                  api: @MainActor (String) -> AudiobookshelfAPI?) async {
+    /// out of the queue (Android's `onAppBackground`, `sendAllQueuedPlaces`). Each goes only to its own
+    /// account (the flush's own-places rule). None in offline mode; a deleted (`account` nil) or switched-off
+    /// account is skipped, its places stay queued.
+    static func flushQueuedPlaces(after sync: Task<Void, Never>? = nil, queue: ABSProgressSyncQueue = .shared, offline: Bool = false,
+                                  account: @MainActor (String) -> (api: AudiobookshelfAPI, isEnabled: Bool)?) async {
         await sync?.value
-        for account in await queue.queuedAccounts().sorted() {
-            guard let api = api(account) else { continue }
+        guard !offline else { return }
+        for id in await queue.queuedAccounts().sorted() {
+            guard let (api, isEnabled) = account(id), isEnabled else { continue }
             await queue.flush(via: api)
         }
     }
