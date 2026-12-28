@@ -892,6 +892,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     /// The server's progress, by item (404 when none), and the items it was asked for.
     private let progress = NSLockedBox<[String: MockURLProtocolHandler.Response]>([:])
     private let progressAsked = NSLockedBox<[String]>([])
+    /// While true, each progress check waits for `release`.
+    private let holdChecks = NSLockedBox(false)
+    private let release = DispatchSemaphore(value: 0)
     private let day: Int64 = 24 * 60 * 60 * 1000
     private var nowMillis: Int64 { Int64(clock.value.timeIntervalSince1970 * 1000) }
 
@@ -899,11 +902,12 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-nvm4-\(UUID().uuidString).json")
         ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
-        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch, progress, progressAsked] request in
+        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch, progress, progressAsked, holdChecks, release] request in
             let url = request.url!
             if url.path.hasSuffix("/api/me") { return me.value }
             if request.httpMethod == "GET", url.path.contains("/api/me/progress/") {
                 progressAsked.update { $0.append(url.lastPathComponent) }
+                if holdChecks.value { release.wait() }
                 return progress.value[url.lastPathComponent] ?? .init(json: "{}", statusCode: 404)
             }
             if request.httpMethod == "GET" {
@@ -918,6 +922,8 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     }
 
     override func tearDown() {
+        holdChecks.update { $0 = false }
+        release.signal()
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
         ABSPlaceSalt.restoreForTests()
@@ -1248,7 +1254,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
 
     /// The server's progress for an item, last updated at `lastUpdate`.
     private func serverHas(_ item: String, at time: Double = 5, lastUpdate: Int64) {
-        progress.update { $0[item] = .init(json: #"{"libraryItemId":"\#(item)","currentTime":\#(time),"lastUpdate":\#(lastUpdate)}"#) }
+        let body: [String: Any] = ["libraryItemId": item, "currentTime": time, "lastUpdate": lastUpdate]
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+        progress.update { $0[item] = .init(json: json) }
     }
 
     /// A place left by an app that was killed, read now from the file: the server has newer progress from
@@ -1333,6 +1341,47 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         XCTAssertTrue(wasSent)
         XCTAssertEqual(sent.value, [["b"]])
         XCTAssertEqual(try stored(), [])
+    }
+
+    /// The same with a position that isn't a round number: it comes back from the server's JSON unchanged.
+    func testAFractionalOwnPositionIsKnownAgain() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 1234.5678901234, duration: 2000,
+                                              lastUpdate: nowMillis - 1000), via: ann)
+        let newer = ABSProgressUpdate(libraryItemId: "b", currentTime: 1300, duration: 2000, lastUpdate: nowMillis)
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 1234.5678901234, lastUpdate: newer.lastUpdate + 5000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+    }
+
+    /// A live sync of a newer place lands while the flush checks the server: the older queued place the flush
+    /// read before is not sent after it.
+    func testANewerPlaceTakenDuringTheCheckStopsTheOlderOne() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("b", at: 150, daysOld: 1), via: ann)
+        holdChecks.update { $0 = true }
+        let flush = Task { await queue.flush(via: ann) }
+        for _ in 0..<200 where progressAsked.value.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(progressAsked.value, ["b"], "the check is on its way")
+
+        let live = place("b", at: 160, daysOld: 0)
+        await queue.enqueue(live, via: ann)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"),
+                                   before: Date(timeIntervalSince1970: (Double(live.lastUpdate) + 1.5) / 1000), via: ann)
+        holdChecks.update { $0 = false }
+        release.signal()
+
+        let wasSent = await flush.value
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "never sets the server back")
+        XCTAssertEqual(try stored(), [], "the live one went, the older one is out of date")
     }
 
     /// Delete All forgets this app's own places: the server's progress at one of them counts as another device's.

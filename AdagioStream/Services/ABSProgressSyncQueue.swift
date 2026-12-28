@@ -412,6 +412,10 @@ public actor ABSProgressSyncQueue {
             }
             // A Delete All during the checks: nothing more is sent.
             guard deletedAt == run else { return false }
+            // A newer place the server took during the checks, from a live sync: an older one must not set it back.
+            newest.removeAll { isOutdated($0, accounts) }
+            // Sent now, the server's progress at them is this app's, also when the answer is lost (Android's `sending`).
+            for place in newest { ownPlaces[Self.ownKey(owner.account, place), default: []].insert(place.currentTime) }
             let status = newest.isEmpty ? 200 : try await api.batchUpdateProgress(newest)
             // A Delete All during the request: nothing of it is kept.
             guard deletedAt == run, (200...299).contains(status) else { return false }
