@@ -45,9 +45,7 @@ struct NowPlayingTabView: View {
 
     @ViewBuilder private var audiobookArtwork: some View {
         if let url = audioPlayer.nowPlayingArtworkURL {
-            AsyncImage(url: url) { image in
-                image.resizable().scaledToFit()
-            } placeholder: {
+            CoverImage(url: url) {
                 audiobookPlaceholderArt
             }
         } else {

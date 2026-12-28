@@ -84,9 +84,7 @@ struct AudiobookRowTVView: View {
 
     @ViewBuilder private var cover: some View {
         if let coverURL {
-            AsyncImage(url: coverURL) { image in
-                image.resizable().scaledToFit()
-            } placeholder: {
+            CoverImage(url: coverURL) {
                 placeholder
             }
             .frame(width: 72, height: 72)
