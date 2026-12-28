@@ -169,6 +169,8 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: an Audiobookshelf account is about to be saved as signed in as these users, its
     /// downloads' places stay its user's before (beads_mobilemusic-fj7w, -zytt).
     var keepDownloadPlaces: (ABSPlaceOwner, [String]) async throws -> Void = { try await DownloadManager.shared.keepPlaces(of: $0, editedTo: $1) }
+    /// Deletes an account's book and episode downloads (beads_mobilemusic-vlhf, Android beads_adagio-295).
+    var deleteDownloads: @MainActor (String) -> Void = { DownloadManager.shared.deleteAllForAccount($0) }
 
     public convenience init() {
         self.init(
@@ -642,6 +644,9 @@ public final class ProviderManager: ObservableObject {
         guard await canChangeProviders(),
               await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
+        // Its downloads, finished or not, as Android: kept, no account would ever use them. Unsent
+        // places stay (`ABSProgressSyncQueue`): only the same user added again takes them.
+        deleteDownloads(provider.id.uuidString)
         await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         if providers.isEmpty {
             providerRawChannels = []
