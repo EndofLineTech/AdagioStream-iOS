@@ -190,6 +190,7 @@
 		7413AC5A1A2839861CBADFF5 /* Constants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10E220456DACC5137EA0F00B /* Constants.swift */; };
 		743B9ECFB3057C393642ADE5 /* ProviderManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49B5499FEB06793F277174C /* ProviderManagementView.swift */; };
 		75173C0BA5EE45F2469F7BAA /* LiveCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E6923FC5D7C62A574F20CDE /* LiveCapture.swift */; };
+		751A9126DB7DFC14C08F0A97 /* DebugLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 765A8A0DEFED7A8EB256D991 /* DebugLogger.swift */; };
 		75B1F28D1D83608220D3B79F /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DD913E9A26B3322688E877D /* ShareSheet.swift */; };
 		75BD2A609CFEE9B4A26DBD9E /* PodcastsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 823E748D3DF08C9A12253A76 /* PodcastsTabView.swift */; };
 		75E055AF356DEFAA6A090CF9 /* SubsonicCoverArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4764DC58A87DECEFE53BB799 /* SubsonicCoverArt.swift */; };
@@ -320,6 +321,7 @@
 		C7FB7F4D5F25C7FEFA4E7EED /* AudioPlayerService+NowPlayingInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0AE0DE53F32FA8F7F9BDE3C /* AudioPlayerService+NowPlayingInfo.swift */; };
 		C85820E109EA2CBDBE1BEE4F /* MusicLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAEEB586D30C3867A74F7B11 /* MusicLibraryView.swift */; };
 		C965370ECE1E010BA7E9DF37 /* EPGParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1AADD31B9F7FB59E72E4726 /* EPGParser.swift */; };
+		CA87F6DC9897162636F1E810 /* StorageLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B53144ED960DABCD428ADFBA /* StorageLocation.swift */; };
 		CAE6D92CBA3B1131CDF25782 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 9CEDCCDBA46AF67C4F407B61 /* LaunchScreen.storyboard */; };
 		CB5A676A08CF467E5A9F5776 /* EPGEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB48AA0ED798A16E7B0671F2 /* EPGEntry.swift */; };
 		CDF88EB4E4C4C36BBA70D94B /* AudiobookProgressKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D406B2206F0FC611B6B8D10 /* AudiobookProgressKeyTests.swift */; };
@@ -1579,8 +1581,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				701DAF4790F3262F0FBB373A /* Constants.swift in Sources */,
+				751A9126DB7DFC14C08F0A97 /* DebugLogger.swift in Sources */,
 				7A66F077953D33DF396F9805 /* ShareURLValidation.swift in Sources */,
 				0FA89C70038A8D734ACBE2B6 /* ShareViewController.swift in Sources */,
+				CA87F6DC9897162636F1E810 /* StorageLocation.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2034,7 +2038,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -2065,7 +2069,7 @@
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = NO;
 				CODE_SIGN_ENTITLEMENTS = "AdagioStream-tvOS/AdagioStream-tvOS.entitlements";
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -2163,7 +2167,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -2193,7 +2197,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AdagioStream/AdagioStream.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
@@ -2221,7 +2225,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2243,7 +2247,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CURRENT_PROJECT_VERSION = 373;
+				CURRENT_PROJECT_VERSION = 368;
 				DEVELOPMENT_TEAM = EWT2X7Q9ZJ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
