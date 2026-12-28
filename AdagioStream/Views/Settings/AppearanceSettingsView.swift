@@ -96,7 +96,9 @@ struct AppearanceSettingsView: View {
                     Text(prefix)
                 }
                 .onDelete { indexSet in
-                    Task { await viewModel.change { $0.sortPrefixes.remove(atOffsets: indexSet) } }
+                    var prefixes = viewModel.settings.sortPrefixes
+                    prefixes.remove(atOffsets: indexSet)
+                    Task { await viewModel.updateSortPrefixes(prefixes, providerManager: providerManager) }
                 }
                 HStack {
                     TextField("New prefix...", text: $newPrefix)
@@ -107,7 +109,8 @@ struct AppearanceSettingsView: View {
                         guard !trimmed.isEmpty,
                               !viewModel.settings.sortPrefixes.contains(trimmed) else { return }
                         newPrefix = ""
-                        Task { await viewModel.change { $0.sortPrefixes.append(trimmed) } }
+                        let prefixes = viewModel.settings.sortPrefixes + [trimmed]
+                        Task { await viewModel.updateSortPrefixes(prefixes, providerManager: providerManager) }
                     }
                     .disabled(newPrefix.trimmingCharacters(in: .whitespaces).isEmpty)
                 }

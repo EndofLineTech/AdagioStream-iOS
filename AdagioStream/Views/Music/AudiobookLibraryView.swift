@@ -348,6 +348,14 @@ struct AudiobookDetailView: View {
                 .accessibilityLabel(resumeLabel)
 
                 downloadControl
+
+                // As Android's detail screen (parity-x75): bar and badge, nothing when unstarted.
+                if let badge = current.progressBadge {
+                    ProgressView(value: min(1, max(0, current.progress)))
+                        .progressViewStyle(.linear)
+                        .accessibilityHidden(true)
+                    Text(badge).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.vertical, 4)

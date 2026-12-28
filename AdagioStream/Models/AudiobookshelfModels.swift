@@ -36,7 +36,7 @@ public struct Audiobook: Codable, FetchableRecord, PersistableRecord, Equatable 
     public var currentTime: Double
     /// Fractional progress 0.0–1.0.
     public var progress: Double
-    /// Whether the server marks this book finished.
+    /// Whether the book is finished: the server's flag, or within 10 s of the end (parity-x75, as an episode).
     public var isFinished: Bool
     /// Server progress last-update timestamp (Unix epoch millis), 0 when unknown.
     public var lastUpdate: Int64
@@ -69,6 +69,12 @@ public struct Audiobook: Codable, FetchableRecord, PersistableRecord, Equatable 
         self.isFinished = isFinished
         self.lastUpdate = lastUpdate
         self.updatedAt = updatedAt
+    }
+
+    /// "Finished", "N% listened", or nil when unstarted: as Android's progressBadge (parity-x75).
+    public var progressBadge: String? {
+        if isFinished { return "Finished" }
+        return progress > 0 ? "\(Int((min(1, progress) * 100).rounded()))% listened" : nil
     }
 }
 
@@ -178,7 +184,7 @@ public struct ABSLibraryItemDTO: Decodable {
             coverPath: coverPath,
             currentTime: progress?.currentTime ?? 0,
             progress: progress?.progress ?? 0,
-            isFinished: progress?.isFinished ?? false,
+            isFinished: PodcastPlaybackContext.isFinished(progress),
             lastUpdate: progress?.lastUpdate ?? 0,
             updatedAt: updatedAt
         )

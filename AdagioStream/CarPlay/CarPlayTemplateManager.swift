@@ -1089,7 +1089,7 @@ class CarPlayTemplateManager: NSObject {
                     completion()
                     return
                 }
-                self.pushChannelList(title: group, channels: channels)
+                self.pushChannelList(title: group, channels: self.providerManager.sortedChannels(channels))
                 completion()
             }
             items.append(item)
@@ -1421,16 +1421,8 @@ class CarPlayTemplateManager: NSObject {
     /// letter's (e.g. "É" and "E" sort as distinct buckets) — pinned as
     /// current behavior, not necessarily ideal, by the truth-table tests.
     nonisolated static func letterIndexBuckets(for names: [String], sortPrefixes: [String]) -> [(letter: String, indices: [Int])] {
-        func sortableName(_ name: String) -> String {
-            for prefix in sortPrefixes {
-                if name.hasPrefix(prefix) {
-                    return String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                }
-            }
-            return name
-        }
         let grouped = Dictionary(grouping: Array(names.enumerated())) { entry -> String in
-            let first = sortableName(entry.element).prefix(1).uppercased()
+            let first = entry.element.sortName(strippingPrefixes: sortPrefixes).prefix(1).uppercased()
             return first.first?.isLetter == true ? first : "#"
         }
         let sortedKeys = grouped.keys.sorted { a, b in
