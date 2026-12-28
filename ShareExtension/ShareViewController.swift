@@ -17,25 +17,67 @@ class ShareViewController: SLComposeServiceViewController {
     /// The shared address, once loaded: the compose box's text is checked against it.
     private var sharedURL: URL?
 
+    /// The sending app's text, as shared: the words around the link become the name once it has loaded (ndfg).
+    private var sharedText = ""
+
+    /// More than one link in the share: nothing says which was meant (parity-2gs).
+    private var hasSeveralLinks = false
+
+    private var urlProviders: [NSItemProvider] {
+        allAttachments.filter { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         placeholder = "Name"
     }
 
     /// The sending app's text shows in the compose box and can be the address, login included (3ifs).
-    /// Clear it before it's on screen, and again once the address has loaded.
+    /// Clear it before it's on screen; once the address has loaded, the words around it become the name.
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        sharedText = textView?.text ?? ""
+        guard !urlProviders.isEmpty else {
+            // No link, nothing to save: Post stays off and says why (parity-2gs, Android's copy).
+            textView.text = ""
+            textView.isEditable = false
+            placeholder = "No stream link found. Share a link to a stream to save it."
+            return
+        }
         clearTextThatIsNotAName()
-        guard let provider = allAttachments.first(
-            where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
-        ) else { return }
-        provider.loadItem(forTypeIdentifier: UTType.url.identifier) { [weak self] data, _ in
-            let url = (data as? URL) ?? (data as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-            DispatchQueue.main.async {
-                self?.sharedURL = url
-                self?.clearTextThatIsNotAName()
+    }
+
+    /// Loaded once on screen, so the several-links alert has a view to show on.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let providers = urlProviders
+        guard !providers.isEmpty, sharedURL == nil else { return }
+        let shown = textView.text
+        var urls = [URL?](repeating: nil, count: providers.count)
+        let group = DispatchGroup()
+        for (i, provider) in providers.enumerated() {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.url.identifier) { data, _ in
+                let url = (data as? URL) ?? (data as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                DispatchQueue.main.async { urls[i] = url; group.leave() }
             }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+            let loaded = urls.compactMap { $0 }
+            if ShareURLValidation.links(text: sharedText, urls: loaded).count > 1 {
+                hasSeveralLinks = true
+                validateContent()
+                showSeveralLinksAlert()
+                return
+            }
+            sharedURL = loaded.first
+            // Not over what the user has typed since.
+            if let url = sharedURL, textView.text == shown {
+                textView.text = ShareURLValidation.sharedName(sharedText, url: url) ?? ""
+                validateContent()
+            }
+            clearTextThatIsNotAName()
         }
     }
 
@@ -47,10 +89,14 @@ class ShareViewController: SLComposeServiceViewController {
     }
 
     override func isContentValid() -> Bool {
-        ShareURLValidation.hasURLAttachment(in: allAttachments)
+        ShareURLValidation.hasURLAttachment(in: allAttachments) && !hasSeveralLinks
     }
 
     override func didSelectPost() {
+        if hasSeveralLinks {
+            showSeveralLinksAlert()
+            return
+        }
         guard let provider = allAttachments.first(
             where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
         ) else {
@@ -89,6 +135,19 @@ class ShareViewController: SLComposeServiceViewController {
         let alert = UIAlertController(
             title: "Nothing to Save",
             message: "Couldn't find a link in what you shared.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.extensionContext?.completeRequest(returningItems: nil)
+        })
+        present(alert, animated: true)
+    }
+
+    /// parity-2gs / parity-gan: a share with more than one link saves none.
+    private func showSeveralLinksAlert() {
+        let alert = UIAlertController(
+            title: "More than one link",
+            message: "Share one stream link at a time.",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
