@@ -461,8 +461,9 @@ public final class DownloadManager: NSObject, ObservableObject {
         return ((try? store.totalDownloadedBytes()) ?? 0) + books
     }
 
-    /// Deletes all download rows, on-disk files, and resume data blobs.
-    public func clearAllDownloads() {
+    /// Deletes all download rows, on-disk files, and resume data blobs. False when a row or resume data is left.
+    @discardableResult
+    public func clearAllDownloads() -> Bool {
         enqueuedTrackIDs.removeAll()
         progress.removeAll()
 
@@ -472,30 +473,37 @@ public final class DownloadManager: NSObject, ObservableObject {
 
         // Rows first: resume data written after this finds its row gone and goes (the delegate), and what
         // was written before goes here.
-        try? store.deleteAllDownloads()
-        Self.empty(Self.resumeDataDirectory())
+        let rowsGone = (try? store.deleteAllDownloads()) != nil
+        let resumeDataGone = Self.empty(Self.resumeDataDirectory())
         refreshDownloads()
+        return rowsGone && resumeDataGone
     }
 
     /// Delete All My Data (beads_mobilemusic-pzaz, Android awjr): every download, music, books and
     /// episodes, of every account and the copies kept apart for none, in flight too, and what no row
     /// names: partial files, covers, resume data. The tasks are cancelled first; one already landing
     /// finds its row gone and deletes its file (the delegate methods below).
-    func deleteAll() async {
+    /// False when something is left (parity-nhb, as Android: a row, or a file in the folders); every part still runs.
+    func deleteAll() async -> Bool {
         for task in await backgroundSession.allTasks { task.cancel() }
-        clearAllDownloads()
-        try? store.deleteAllAudiobookDownloads()
+        let musicGone = clearAllDownloads()
+        let bookRowsGone = (try? store.deleteAllAudiobookDownloads()) != nil
         bookAPIs = [:]
         reauthedBookTasks = []
-        Self.empty(downloadsDirectory)
+        let filesGone = Self.empty(downloadsDirectory)
         refreshAudiobookDownloads()
+        return musicGone && bookRowsGone && filesGone
     }
 
     /// Removes what is in `directory`, keeping it: downloads are moved into it.
-    private static func empty(_ directory: URL) {
-        for item in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
-            try? FileManager.default.removeItem(at: item)
+    /// True when nothing is left in it; no folder at all counts as nothing left.
+    static func empty(_ directory: URL) -> Bool {
+        let files = FileManager.default
+        guard files.fileExists(atPath: directory.path) else { return true }
+        for item in (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            try? files.removeItem(at: item)
         }
+        return (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).isEmpty) == true
     }
 
     /// True only when the store says the track has no row; a store that can't be read keeps the file.
