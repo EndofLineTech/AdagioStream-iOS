@@ -158,4 +158,71 @@ final class ShareURLValidationTests: XCTestCase {
         }
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
     }
+
+    // MARK: - beads_mobilemusic-ndfg: several links, no link, and the words around one link (parity-2gs, Android 4uvu)
+
+    func testLinksFindsEachStreamLinkOnce() {
+        let url = URL(string: "http://example.com/live/1.ts")!
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz http://a.example/1.ts and rtsp://b.example/2", urls: []).count, 2)
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz \(url.absoluteString)", urls: [url]), [url.absoluteString])
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz \(url.absoluteString)/", urls: [url]).count, 1, "a trailing / is the same link")
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz", urls: [url, URL(string: "http://other.example/2.ts")!]).count, 2)
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz ftp://x.example/a mailto:a@b.c", urls: [url]).count, 1, "only stream schemes")
+        for text in [nil, "", "  ", "Just words"] as [String?] {
+            XCTAssertEqual(ShareURLValidation.links(text: text, urls: []), [], text ?? "nil")
+        }
+    }
+
+    func testSharedNameIsTheWordsAroundTheLink() {
+        let url = URL(string: "http://example.com/live/1.ts")!
+        XCTAssertEqual(ShareURLValidation.sharedName("Kitchen  Radio\n\(url.absoluteString) now", url: url), "Kitchen Radio now")
+        XCTAssertEqual(ShareURLValidation.sharedName("Kitchen Radio", url: url), "Kitchen Radio")
+        for text in [nil, "", " ", url.absoluteString] as [String?] {
+            XCTAssertNil(ShareURLValidation.sharedName(text, url: url), text ?? "nil")
+        }
+    }
+
+    /// Android's sharedStreamName: words holding any 4+ character piece of the link (whole, case as typed) count as none.
+    func testSharedNameDropsWordsHoldingAPieceOfTheLink() {
+        let xtream = URL(string: "http://tv.example.com:8080/live/alice/hunter22/1234.ts")!
+        let query = URL(string: "http://tv.example.com/get.php?username=alice&password=hunter22&type=m3u")!
+        let login = URL(string: "http://alice:hunter22@tv.example.com/1.ts")!
+        for url in [xtream, query, login] {
+            for words in ["alice radio", "Radio hunter22", "tv.example.com radio", "(hunter22)"] {
+                XCTAssertNil(ShareURLValidation.sharedName("\(words) \(url.absoluteString)", url: url), "\(words) \(url)")
+            }
+            XCTAssertEqual(ShareURLValidation.sharedName("Kitchen Radio \(url.absoluteString)", url: url), "Kitchen Radio")
+        }
+        // ponytail on Android too: `live` from an Xtream path sends `live jazz` to the host.
+        XCTAssertNil(ShareURLValidation.sharedName("live jazz", url: xtream))
+        // A decoded password counts too.
+        let encoded = URL(string: "http://alice:p%40ss%20word@tv.example.com/1.ts")!
+        XCTAssertNil(ShareURLValidation.sharedName("Radio p@ss word", url: encoded))
+    }
+
+    func testSharedNameHidesAnyOtherLoginInTheWords() throws {
+        let url = URL(string: "http://example.com/1.ts")!
+        let name = try XCTUnwrap(ShareURLValidation.sharedName("Radio password=zz9secret \(url.absoluteString)", url: url))
+        XCTAssertFalse(name.contains("zz9secret"), name)
+    }
+
+    /// PR #126 review: a text link that is the attachment counts once, around punctuation, case or percent-encoding.
+    func testATextLinkThatIsTheAttachmentCountsOnce() {
+        let url = URL(string: "http://h.example/live.m3u8")!
+        for text in ["Jazz FM (http://h.example/live.m3u8)", "Jazz FM HTTP://H.EXAMPLE/live.m3u8.", "Jazz FM \"http://h.example/live.m3u8\","] {
+            XCTAssertEqual(ShareURLValidation.links(text: text, urls: [url]).count, 1, text)
+            XCTAssertEqual(ShareURLValidation.sharedName(text, url: url), "Jazz FM", text)
+        }
+        let encoded = URL(string: "http://h.example/caf%C3%A9.m3u8")!
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz http://h.example/café.m3u8", urls: [encoded]).count, 1)
+        // A different path is still another link.
+        XCTAssertEqual(ShareURLValidation.links(text: "Jazz (http://h.example/other.m3u8)", urls: [url]).count, 2)
+    }
+
+    /// As Android's MAX_STREAM_NAME_LENGTH.
+    func testSharedNameIsAtMost200Characters() throws {
+        let url = URL(string: "http://example.com/1.ts")!
+        let long = Array(repeating: "Jazz", count: 100).joined(separator: " ")
+        XCTAssertEqual(try XCTUnwrap(ShareURLValidation.sharedName("\(long) \(url.absoluteString)", url: url)).count, 200)
+    }
 }
