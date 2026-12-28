@@ -551,6 +551,7 @@ public actor AudiobookshelfAuth {
 
     static func makeDefaultSession() -> URLSession {
         let config = URLSessionConfiguration.default
+        config.urlCache = nil   // every request carries a token or a login; nothing is kept (gjuk)
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         return URLSession(configuration: config)

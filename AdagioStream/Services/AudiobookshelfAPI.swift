@@ -150,6 +150,19 @@ public struct AudiobookshelfAPI {
         ])
     }
 
+    /// The cover's bytes for a download (gjuk): token in the header, refreshed on a 401, never in
+    /// the URL. The auth session keeps no URLCache.
+    public func coverData(itemID: String, width: Int = 400, format: String = "webp") async throws -> Data {
+        guard let url = buildURL("/api/items/\(itemID)/cover", query: ["width": String(width), "format": format]) else {
+            throw APIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, http) = try await auth.authorizedData(for: req)
+        guard (200...299).contains(http.statusCode) else { throw APIError.serverError(statusCode: http.statusCode) }
+        return data
+    }
+
     /// Resolves a SERVER-RELATIVE content path (e.g. from `contentUrl`) against
     /// the provider base URL and appends the access token. Absolute paths and
     /// reverse-proxy subpaths both resolve correctly.
