@@ -1052,10 +1052,16 @@ final class SleepTimerPlayerTests: XCTestCase {
     func testACallWhileAChoiceOpensStartsItAfterTheCall() async throws {
         let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
                                       loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
-        for (interrupted, shouldResume) in [("book", true), ("book", false), ("station", true)] {
+        // A song rides the call out, and with nothing playing nothing pauses: the open goes on by itself there.
+        for (interrupted, shouldResume) in [("book", true), ("book", false), ("station", true), ("song", true), ("nothing", true)] {
             let label = "\(interrupted), shouldResume \(shouldResume)"
             service.stopFromUser()
-            if interrupted == "book" { try await playBook([], at: 2, path: "/file") } else { try await playRadio() }
+            switch interrupted {
+            case "book": try await playBook([], at: 2, path: "/file")
+            case "station": try await playRadio()
+            case "song": try await playTracks()
+            default: break
+            }
             let old = service.audiobookSession
             holdsWaiting.withLock { $0 = true }
             defer { holdsWaiting.withLock { $0 = false } }
