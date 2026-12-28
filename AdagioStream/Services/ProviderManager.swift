@@ -381,7 +381,13 @@ public final class ProviderManager: ObservableObject {
         accountsGoneFromICloud = false
         guard let data else {
             // A read that worked and found no list. Only then does this device's copy count.
-            if let copy = (try? store.readCopy()).flatMap(AccountList.decode),
+            let copyData: Data?
+            do { copyData = try store.readCopy() } catch {
+                // Unreadable like the list itself: never taken for no copy, nor saved over.
+                accountsProblem = .locked
+                return
+            }
+            if let copy = copyData.flatMap(AccountList.decode),
                !copy.known.isEmpty || !copy.unknown.isEmpty {
                 DebugLogger.shared.log("loadProviders: the account list is gone from iCloud, asking", category: .providers)
                 providers = copy.known
@@ -698,11 +704,12 @@ public final class ProviderManager: ObservableObject {
         return true
     }
 
-    /// What a delete removes besides the account itself: its guide and its sign-in.
-    private func forget(_ deleted: [Provider]) async {
+    /// What a delete removes besides the account itself: its guide and, with `signIns`, its
+    /// sign-in. Sign-ins are synced to every device, so only a delete that syncs removes them.
+    private func forget(_ deleted: [Provider], signIns: Bool = true) async {
         for provider in deleted {
             removeEPG(for: provider.id)
-            await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
+            if signIns { await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens() }
         }
         if providers.isEmpty {
             providerRawChannels = []
@@ -931,8 +938,9 @@ public final class ProviderManager: ObservableObject {
         return await saveProviders(providers, keepIfGone: true)
     }
 
-    /// parity-373 Remove: the accounts are removed here too, as a delete of each removes them.
-    /// Nothing is written to iCloud, where the list is gone already. A list that came back
+    /// parity-373 Remove: the accounts are removed here too, as a delete of each removes them,
+    /// but only on this device: nothing is written to iCloud, where the list is gone already, and
+    /// the synced sign-ins stay. A list that came back
     /// meanwhile is read instead. False, with `error` set and nothing changed, when it can't be read.
     @discardableResult
     func removeAccountsGoneFromICloud() async -> Bool {
@@ -957,7 +965,8 @@ public final class ProviderManager: ObservableObject {
         undecodableProviders = []
         accountsProblem = nil
         accountsGoneFromICloud = false
-        await forget(gone)
+        // Only this device: the sign-ins are synced (no copy on this device only), so they stay.
+        await forget(gone, signIns: false)
         return true
     }
 

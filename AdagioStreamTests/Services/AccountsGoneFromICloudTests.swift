@@ -64,11 +64,18 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         XCTAssertEqual(names(copy), ["A"], "the copy is kept")
     }
 
-    func testAnUnreadableCopyIsNoCopy() async throws {
+    /// Review of #136: an unreadable copy is like an unreadable list, never "no copy", so a
+    /// later save can't replace it.
+    func testAnUnreadableCopyIsLikeALockedList() async throws {
         copy = try list([account("A")])
         copyIsReadable = false
         let manager = await launch()
         XCTAssertFalse(manager.accountsGoneFromICloud)
+        XCTAssertEqual(manager.accountsProblem, .locked)
+        let added = await manager.deleteProvider(account("X"))
+        XCTAssertFalse(added, "no change while the copy can't be read")
+        XCTAssertEqual(names(copy), ["A"])
+        XCTAssertEqual(syncedWrites, 0)
     }
 
     func testNoQuestionOnAFreshInstall() async throws {
@@ -136,7 +143,45 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         XCTAssertEqual(names(synced), ["A"])
     }
 
+    /// Review of #136: Keep keeps every account here, also when the list came back without them.
+    func testKeepAfterADifferentListCameBackKeepsBoth() async throws {
+        copy = try list([account("A"), account("B")])
+        let manager = await launch()
+        synced = try list([account("N")])
+        let kept = await manager.keepAccountsGoneFromICloud()
+        XCTAssertTrue(kept)
+        XCTAssertEqual(names(synced)?.sorted(), ["A", "B", "N"])
+        XCTAssertEqual(manager.providers.map(\.name).sorted(), ["A", "B", "N"])
+    }
+
+    func testKeepAfterAPartListCameBackKeepsEveryAccountOnce() async throws {
+        let a = account("A"), b = account("B")
+        copy = try list([a, b])
+        let manager = await launch()
+        synced = try list([a])
+        await manager.keepAccountsGoneFromICloud()
+        XCTAssertEqual(names(synced)?.sorted(), ["A", "B"])
+        XCTAssertEqual(manager.providers.map(\.name).sorted(), ["A", "B"])
+    }
+
     // MARK: - Remove
+
+    /// Review of #136: sign-ins are synced, so Remove, which is for this device only, keeps them.
+    func testRemoveKeepsTheSyncedSignIns() async throws {
+        let books = Provider(name: "Books", type: .audiobookshelf(
+            host: URL(string: "https://abs.example.test")!, username: "u", password: "p"))
+        copy = try list([books])
+        let manager = await launch()
+        var cleared: [String] = []
+        manager.audiobookshelfAuthMaker = { p in
+            AudiobookshelfAuth(host: URL(string: "https://abs.example.test")!, username: "u", password: "p",
+                               providerID: p.id.uuidString, loadTokens: { _ in nil }, saveTokens: { _, _ in },
+                               clearTokens: { cleared.append($0) })
+        }
+        let removed = await manager.removeAccountsGoneFromICloud()
+        XCTAssertTrue(removed)
+        XCTAssertEqual(cleared, [])
+    }
 
     func testRemoveRemovesThemHereOnlyAndAsksNoMore() async throws {
         copy = try list([account("A"), account("B")])

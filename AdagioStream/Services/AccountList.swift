@@ -14,7 +14,8 @@ import Foundation
 /// - Nothing stored although something was read before: the Keychain may have dropped the item, which
 ///   can't be told from a Delete All on another device, so the user decides (parity-373). Refused
 ///   with `goneFromICloud`; with `keepIfGone` (they chose Keep) `base` and `unknown` count as
-///   stored, so this device keeps its accounts, with its own changes.
+///   stored, so this device keeps its accounts, with its own changes. Keep never drops one of
+///   this device's accounts, also when a list was stored meanwhile: they are all added to it.
 /// Nothing new is stored, so older builds read the list as before.
 /// The stored format must stay a JSON array for good: anything else is taken as damaged, which
 /// start over with accounts only sets aside (parity-t68.67).
@@ -69,7 +70,9 @@ enum AccountList {
             guard keepIfGone || (base.isEmpty && unknown.isEmpty) else { throw SaveError.goneFromICloud }
             stored = try base.map(encoded) + unknown
         }
-        let data = try JSONSerialization.data(withJSONObject: merge(local, base: base, stored: stored))
+        // Keep: every account here counts as added, so none is taken as deleted elsewhere
+        // when the list came back meanwhile; one stored too is merged by ID (review of #136).
+        let data = try JSONSerialization.data(withJSONObject: merge(local, base: keepIfGone ? [] : base, stored: stored))
         try write(data)
         return decode(data) ?? ([], [])
     }
