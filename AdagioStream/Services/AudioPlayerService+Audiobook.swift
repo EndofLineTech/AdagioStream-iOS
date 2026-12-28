@@ -222,7 +222,7 @@ extension AudioPlayerService {
         movingOnSince = nil
         markChoice()
         chosenNext = nil
-        openingChoice = { [weak self] in self?.playAudiobook(book, via: api, startGlobalTime: startGlobalTime) }
+        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playAudiobook(book, via: api, startGlobalTime: startGlobalTime) }
         // beads_mobilemusic-cpr kickback: this is the single entry funnel for
         // both live and offline audiobook playback (playDownloadedAudiobook
         // below is only ever reached from here), so one write covers both.
@@ -394,7 +394,7 @@ extension AudioPlayerService {
         movingOnSince = nil
         markChoice()
         chosenNext = nil
-        openingChoice = { [weak self] in self?.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: startGlobalTime) }
+        openingChoice = .init(account: api.auth.providerID) { [weak self] in self?.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: startGlobalTime) }
         // beads_mobilemusic-cpr kickback round 2 (Fix 2): this is the single
         // entry funnel for both live and offline episode playback
         // (playDownloadedEpisode below is only ever reached from here), so one
@@ -838,7 +838,7 @@ extension AudioPlayerService {
 
         if let chosen = chosenNext {
             log.log("audiobook: item ended — opening the listener's choice again", category: .player)
-            chosen()
+            chosen.open()
             if openingGeneration == playbackGeneration { chosenNext = chosen }  // still comes next while it opens
             return
         }
