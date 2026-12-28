@@ -1052,6 +1052,7 @@ final class SleepTimerPlayerTests: XCTestCase {
     func testACallWhileAChoiceOpensStartsItAfterTheCall() async throws {
         let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
                                       loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        try await post(.ended)  // a stray one, as on CI after other suites: the counts of each never match again
         // A song rides the call out, and with nothing playing nothing pauses: the open goes on by itself there.
         for (interrupted, shouldResume) in [("book", true), ("book", false), ("station", true), ("song", true), ("nothing", true)] {
             let label = "\(interrupted), shouldResume \(shouldResume)"

@@ -158,9 +158,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             // The last one's place and end aren't the new one's.
             guard audiobookSession !== oldValue else { return }
             // viaz: the listener's choice opens during a call: it starts after it, as Android's playAudiobookFile marks it.
-            // Only while interrupted or in a call: `callHolds` may activate the session.
+            // Only while interrupted or in a call: `callHolds` may activate the session. Not the counts, which
+            // a stray `.ended` puts off for good (see CarPlay's `isInterrupted` note).
             if openingChoice != nil, audiobookSession != nil, !startsAfterCall,
-               isInCall || interruptionBeganCount > interruptionEndedCount, callHolds { markChoice() }
+               isInCall || AudioOutput.shared.isInterrupted, callHolds { markChoice() }
             sleepHold = nil
             hasPlayerEnded = false
             openingGeneration = nil
