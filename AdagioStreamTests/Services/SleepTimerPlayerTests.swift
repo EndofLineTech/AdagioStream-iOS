@@ -2460,7 +2460,6 @@ final class SleepTimerPlayerTests: XCTestCase {
         let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
         let key = ABSEpisodeProgressKey(libraryItemId: "show-q", episodeId: "ep")
         await queue.removeOutdated(key, before: Date(), via: account)
-        defer { Task { await queue.removeOutdated(key, before: Date(), via: account) } }
         let justNow = Int64(Date().timeIntervalSince1970 * 1000)
         await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-q", episodeId: "ep", currentTime: 20, duration: 42.12, lastUpdate: justNow), via: account)
         let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: 42.12, pubDate: nil)
@@ -2472,6 +2471,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         let play = paths.firstIndex { $0.contains("/play") }
         XCTAssertNotNil(batch, "the queue was sent")
         XCTAssertLessThan(batch ?? .max, play ?? -1, "before the session opened")
+        await queue.removeOutdated(key, before: Date(), via: account)
     }
 
     /// Offline (the server can't be reached), a row loaded at 1 s is tapped again after the downloaded
@@ -2493,7 +2493,6 @@ final class SleepTimerPlayerTests: XCTestCase {
         let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
         let key = ABSEpisodeProgressKey(libraryItemId: "show-d", episodeId: "ep")
         await queue.removeOutdated(key, before: Date(), via: account)
-        defer { Task { await queue.removeOutdated(key, before: Date(), via: account) } }
         let justNow = Int64(Date().timeIntervalSince1970 * 1000)
         await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-d", episodeId: "ep", currentTime: 3, duration: length, lastUpdate: justNow), via: account)
         noSignal.withLock { $0 = true }
@@ -2502,6 +2501,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-d", showTitle: "S", episodes: [episode]), listPlace: 1)
         try await wait(15, "for the download") { service.audiobookSession?.isOffline == true && service.audiobookSession?.book.id == "ep" }
         XCTAssertEqual(service.audiobookGlobalTime, 3, accuracy: 0.01)
+        await queue.removeOutdated(key, before: Date(), via: account)
     }
 
     // MARK: beads_mobilemusic-emso (parity-t68.59): another app takes the sound for good
