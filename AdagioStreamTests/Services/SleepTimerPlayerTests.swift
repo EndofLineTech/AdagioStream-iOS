@@ -1074,7 +1074,10 @@ final class SleepTimerPlayerTests: XCTestCase {
             try await post(.began)
             let place = old?.lastSyncedGlobalTime
             holdsWaiting.withLock { $0 = false }
-            try await wait(5, "for the choice, \(label)") { service.audiobookSession?.book.id == "waiting" }
+            // Held, not just opened: a song that rides the call out goes on until the choice's file replaces it.
+            try await wait(5, "for the choice, \(label)") {
+                service.audiobookSession?.book.id == "waiting" && service.audiobookSession?.phase == .ready && !service.isBuffering
+            }
             XCTAssertTrue(service.startsAfterCall, label)
             XCTAssertNil(service.interruptedSource, "what the call interrupted doesn't come back, \(label)")
             try await assertSilent(for: 1, label)
