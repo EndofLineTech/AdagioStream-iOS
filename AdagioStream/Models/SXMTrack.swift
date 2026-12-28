@@ -52,6 +52,13 @@ public enum SXMSportsPriority {
     public static var preferScores: Bool {
         UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
     }
+
+    /// parity-8wc (copies Android VLCSessionPlayer `liveGameWins`): the game
+    /// replaces the song only while it is in progress. Before and after the
+    /// game the song stays; the game still shows when there is no song.
+    public static func gameOutranksTrack(_ game: ESPNGameInfo?, preferScores: Bool) -> Bool {
+        preferScores && game?.state == .live
+    }
 }
 
 // MARK: - App-facing models

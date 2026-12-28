@@ -846,7 +846,8 @@ public final class ProviderManager: ObservableObject {
         accountsProblem = saved.known.isEmpty && !saved.unknown.isEmpty ? .undecodable : nil
     }
 
-    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)
+    // parity-hma: Android's pattern (AccountManager.kt) — "5204 | ESPN", "5204 - ESPN", ":" and "." too.
+    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*[|:\-.]+\s*"#)
 
     public nonisolated static func stripStreamIDPrefix(_ name: String) -> String {
         let range = NSRange(name.startIndex..., in: name)

@@ -98,6 +98,12 @@ public struct AudiobookChapter: Codable, FetchableRecord, PersistableRecord, Equ
     /// Chapter length in seconds (`end - start`), clamped to ≥ 0 so a bad/missing
     /// `end` in the payload can't produce a negative duration. bug 4xw.4.
     public var duration: Double { max(0, end - start) }
+
+    /// Now Playing chapter list title (parity-3t0, Android `chapterRows`):
+    /// a blank title reads "Chapter N", N = `index` + 1.
+    public func listTitle(index: Int) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Chapter \(index + 1)" : title
+    }
 }
 
 // MARK: - DTO Layer

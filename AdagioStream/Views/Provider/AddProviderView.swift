@@ -255,9 +255,9 @@ struct AddProviderView: View {
                     }
 
                     Section {
-                        Toggle("Strip numeric prefix from channel names", isOn: $stripStreamIDs)
+                        Toggle("Clean up channel names", isOn: $stripStreamIDs)
                     } footer: {
-                        Text("Enable this if your channel names start with a number and pipe (e.g. \"5204 | Radio: Bruins\"). This strips the prefix so channels display and match correctly.")
+                        Text("Remove number prefixes from channel names (e.g. \"5204 | ESPN\", \"5204 - ESPN\" become \"ESPN\")")
                     }
 
                 case .subsonic:
