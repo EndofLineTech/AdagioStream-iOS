@@ -849,6 +849,29 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertGreaterThan(lowest, 19.5)
     }
 
+    /// parity-1yf: a lock screen scrub is book-global, as the in-app seek. Past the end of
+    /// the first file it opens the second there, and the place is saved.
+    func testARemoteScrubOpensTheRightFileAndSavesThePlace() async throws {
+        let item = "scrub-\(UUID().uuidString)"
+        try openBook([], files: 2, at: 2, item: item)
+        let session = try XCTUnwrap(service.audiobookSession)
+        try await waitForSound()
+        XCTAssertEqual(session.currentFile.index, 0)
+        service.seekFromRemoteCommand(toSeconds: length + 5)
+        XCTAssertEqual(session.currentFile.index, 1)
+        XCTAssertEqual(service.audiobookGlobalTime, length + 5, accuracy: 0.01)
+        XCTAssertEqual(session.lastSyncedGlobalTime, length + 5, accuracy: 0.01)
+        let api = session.api
+        var queued: Double?
+        for _ in 0..<40 where queued == nil {
+            queued = await ABSProgressSyncQueue.shared.pendingPosition(forBook: item, via: api)
+            if queued == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        XCTAssertEqual(queued ?? 0, length + 5, accuracy: 0.01, "the place is saved")
+        try await wait { service.isPlaying && service.audiobookGlobalTime > length + 5.3 }
+        XCTAssertLessThan(service.audiobookGlobalTime, length + 8, "plays on from the scrubbed place")
+    }
+
     /// The same after later seeks, and while the next file opens.
     func testNothingSavesAnotherPlaceWhileMoving() async throws {
         try openBook([], files: 3, at: 2, path: "/slow")

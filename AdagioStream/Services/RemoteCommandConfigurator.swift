@@ -170,8 +170,8 @@ final class RemoteCommandConfigurator {
     /// Update the enable/disable state of source-dependent remote commands.
     ///
     /// Called whenever `playbackSource` changes (track start, radio start, stop).
-    /// Enables the library-specific scrubber only in `.library` mode, without
-    /// re-registering handlers (which would double-fire them).
+    /// Enables the scrubber for library tracks and books/episodes (not radio),
+    /// without re-registering handlers (which would double-fire them).
     func update(for source: PlaybackSource?) {
         let scrubbable = Self.isScrubbable(source)
 
