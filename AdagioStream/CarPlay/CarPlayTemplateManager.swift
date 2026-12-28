@@ -30,7 +30,7 @@ class CarPlayTemplateManager: NSObject {
             audioPlayer: audioPlayer,
             providerManager: providerManager,
             pushNowPlaying: { [weak self] in self?.pushNowPlaying() },
-            sortPrefixesProvider: { [weak self] in self?.sortPrefixes ?? AppSettings.default.sortPrefixes }
+            sortPrefixesProvider: { [weak self] in self?.providerManager.sortPrefixes ?? AppSettings.default.sortPrefixes }
         )
     }()
     let customPlaylistManager = CustomPlaylistManager.shared
@@ -65,7 +65,6 @@ class CarPlayTemplateManager: NSObject {
     /// Maps CPListItem identity to channel ID for live detail text updates.
     private var itemChannelMap: [ObjectIdentifier: String] = [:]
     private let channelSearch = CarPlayChannelSearch()
-    private var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     private var settingsReread: AnyCancellable?
     private(set) var startupStreamID: String?
     private var hasAttemptedStartupStream = false
@@ -498,7 +497,6 @@ class CarPlayTemplateManager: NSObject {
                 .sink { [weak self] _ in Task { @MainActor in await self?.loadSettings() } }
             return
         }
-        sortPrefixes = settings.sortPrefixes
         startupStreamID = settings.startupStreamID
         carPlayReconnectResume = settings.carPlayReconnectResume
         carPlayReconnectSpecificChannel = settings.carPlayReconnectSpecificChannel
@@ -1467,7 +1465,7 @@ class CarPlayTemplateManager: NSObject {
             return (channel.name, item)
         }
 
-        let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: sortPrefixes))
+        let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: providerManager.sortPrefixes))
         interfaceController.pushTemplate(template, animated: true, completion: nil)
     }
 
