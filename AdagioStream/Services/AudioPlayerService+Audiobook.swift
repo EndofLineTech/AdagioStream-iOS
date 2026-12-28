@@ -176,7 +176,7 @@ extension AudioPlayerService {
         guard total > 0 else { return override ?? sessionCurrentTime ?? bookCurrentTime }
         if let override { return override >= total - SleepTimer.endTolerance ? 0 : override }
         let position = sessionCurrentTime ?? bookCurrentTime
-        return position >= total - itemEndTolerance ? 0 : position
+        return isItemEnd(position, length: total) ? 0 : position
     }
 
     /// Offline resume for a downloaded book (beads_mobilemusic-gsvg): an explicit override, else
@@ -187,10 +187,11 @@ extension AudioPlayerService {
         resumePosition(override: override, sessionCurrentTime: maxIgnoringNil(pending, download.place(by: users)), bookCurrentTime: 0, total: total)
     }
 
-    /// `timeListened` for a sync: seconds advanced since the last sync, clamped
-    /// to ≥ 0 so a backward seek never reports negative listen time.
-    static func timeListened(sinceLastSynced last: Double, currentGlobal: Double) -> Double {
-        max(0, currentGlobal - last)
+    /// `timeListened` for a sync: real seconds played from the last synced place `last` to `place`,
+    /// at `rate`. Never below 0 (a backward seek), never more than `elapsed`, the time since the last
+    /// sync. A seek passes the place before it, so the skipped part isn't listened (parity-b0w).
+    static func timeListened(from last: Double, to place: Double, rate: Double, elapsed: TimeInterval) -> Double {
+        max(0, min((place - last) / rate, elapsed))
     }
 
     /// The larger of two optional positions, ignoring `nil`. Used to prefer an
@@ -995,6 +996,8 @@ extension AudioPlayerService {
     /// within the current file. Reuses `AudiobookTimeline.locate`.
     public func seekAudiobook(toGlobal t: Double) {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
+        settleAudiobookTarget()  // as a sync reads it
+        let listenedTo = audiobookCurrentGlobalTime  // the jump isn't listened (Android's seekTo)
         movingOnSince = nil
         chosenNext = nil  // back into this item, instead of what comes next
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
@@ -1020,7 +1023,7 @@ extension AudioPlayerService {
         } else {
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
-        syncAudiobookProgress(force: true)
+        syncAudiobookProgress(force: true, listenedTo: listenedTo)
     }
 
     struct AudiobookSeek {
@@ -1084,12 +1087,15 @@ extension AudioPlayerService {
     /// Each place is in the offline queue before it is sent: a failed send, or one the app ends
     /// waiting for, leaves it there. An item's places go out one at a time, the newest only
     /// (`PlaceSends`, beads_mobilemusic-x28s). `isLast`: the item is left, so it goes at once.
+    /// `listenedTo`: where listening stopped, when that isn't the place (a seek).
     @discardableResult
-    internal func syncAudiobookProgress(force: Bool = false, isLast: Bool = false) -> Task<Void, Never>? {
+    internal func syncAudiobookProgress(force: Bool = false, isLast: Bool = false, listenedTo: Double? = nil) -> Task<Void, Never>? {
         guard let session = audiobookSession else { return nil }
         settleAudiobookTarget()
         let global = audiobookCurrentGlobalTime
-        let listened = AudioPlayerService.timeListened(sinceLastSynced: session.lastSyncedGlobalTime, currentGlobal: global)
+        let listened = AudioPlayerService.timeListened(from: session.lastSyncedGlobalTime, to: listenedTo ?? global,
+                                                       rate: Double(AudioPlayerService.playbackRate),
+                                                       elapsed: Date().timeIntervalSince(session.lastSyncDate))
         let duration = session.timeline.totalDuration
         session.lastSyncedGlobalTime = global
         session.lastSyncDate = Date()
@@ -1116,7 +1122,7 @@ extension AudioPlayerService {
         // Routes through `progressKey` (E2 / 72i.1) so a podcast episode's
         // queued update carries `episodeId`; a book's is unchanged (nil).
         let key = session.progressKey
-        let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0)
+        let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: Self.isItemEnd(global, length: duration))
         let enqueue = enqueuePlace(update, via: api)
         if session.isOffline { return enqueue }
 

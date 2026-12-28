@@ -51,16 +51,31 @@ final class AudiobookSyncTests: XCTestCase {
     // MARK: - timeListened delta
 
     func testTimeListenedIsForwardDelta() {
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 100, currentGlobal: 120), 20, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 100, to: 120, rate: 1, elapsed: 30), 20, accuracy: 0.001)
     }
 
     func testTimeListenedClampsBackwardSeekToZero() {
         // Seeking backward must never report negative listen time.
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 200, currentGlobal: 150), 0, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 200, to: 150, rate: 1, elapsed: 30), 0, accuracy: 0.001)
     }
 
     func testTimeListenedZeroWhenNoProgress() {
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 300, currentGlobal: 300), 0, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 300, to: 300, rate: 1, elapsed: 30), 0, accuracy: 0.001)
+    }
+
+    /// parity-b0w: listened is real time. At 2x, 40 s of the book are 20 s; never more than the time gone by.
+    func testTimeListenedIsRealTime() {
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 100, to: 140, rate: 2, elapsed: 25), 20, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 0, to: 3600, rate: 1, elapsed: 5), 5, accuracy: 0.001)
+    }
+
+    // MARK: - parity-plk: finished within 10 s of the end, one rule
+
+    func testAnItemIsFinishedOnlyWithinTenSecondsOfItsEnd() {
+        XCTAssertFalse(AudioPlayerService.isItemEnd(3570, length: 3600), "30 s left of 60 min")
+        XCTAssertTrue(AudioPlayerService.isItemEnd(3590, length: 3600))
+        XCTAssertTrue(AudioPlayerService.isItemEnd(3600, length: 3600))
+        XCTAssertFalse(AudioPlayerService.isItemEnd(0, length: 0), "an unknown length")
     }
 
     // MARK: - Offline-max resume seeding (ymf.6)
@@ -286,6 +301,27 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(sent.value, ["abs.example": [["b"]]])
         let left = await queue.isEmpty
         XCTAssertTrue(left)
+    }
+
+    /// parity-nwl: moved to the background, every account's queued places go, each only to its own
+    /// account. A deleted account's places are not sent: they stay queued.
+    func testEveryAccountsPlacesGoWhenTheAppMovesToTheBackground() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(host: "https://abs.example.net", name: "bob", userID: "user-bob")
+        let gone = AudiobookshelfAPI.queueTest(host: "https://abs.example.org", name: "cy", userID: "user-cy")
+        let queue = queue([ann, bob, gone])
+        await queue.enqueue(place("a"), via: ann)
+        await queue.enqueue(place("b"), via: bob)
+        await queue.enqueue(place("c"), via: gone)
+        have([ann, bob])  // gone is deleted
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id } }
+        XCTAssertEqual(sent.value, ["abs.example": [["a"]], "abs.example.net": [["b"]]])
+        let left = await queue.pendingPosition(forBook: "c", via: gone)
+        XCTAssertNotNil(left, "a deleted account's place isn't sent")
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id } }
+        XCTAssertEqual(sent.value.values.map(\.count), [1, 1], "nothing sent twice")
     }
 
     /// Deleted and added again, on a new phone, or signed in with single sign-on: the same user.

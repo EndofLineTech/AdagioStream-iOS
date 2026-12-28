@@ -323,6 +323,12 @@ public actor ABSProgressSyncQueue {
         return await next.value
     }
 
+    /// The accounts with places queued, each flushed when the app moves to the background (parity-nwl).
+    func queuedAccounts() -> Set<String> {
+        loadIfNeeded()
+        return Set(pending.compactMap(\.account))
+    }
+
     /// `run`: the Delete All marker when the flush was asked for. A Delete All since ends it: hashing a
     /// place would store a new salt (beads_mobilemusic-pzaz).
     private func send(via api: AudiobookshelfAPI, run: Int64) async -> Bool {

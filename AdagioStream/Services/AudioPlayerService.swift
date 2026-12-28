@@ -1041,8 +1041,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public func setBackgroundMode(_ background: Bool) {
         isInBackground = background
         // Audiobookshelf E2 (yu8.3): flush progress when backgrounding so the
-        // server has an up-to-date position if the app is suspended.
-        if background, audiobookSession != nil { syncAudiobookProgress(force: true) }
+        // server has an up-to-date position if the app is suspended. Then every
+        // account's queued places (parity-nwl), as on Android.
+        if background { sendPlacesInBackground(after: audiobookSession != nil ? syncAudiobookProgress(force: true) : nil) }
         if background {
             if !isOpening { adjustPollRate(to: backgroundPollInterval) }
         } else {
@@ -1052,6 +1053,36 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 adjustPollRate(to: fastPollInterval)
             }
             recoverStaleInterruption()
+        }
+    }
+
+    /// Sends the playing item's place (`sync`), then each account's queued places, in a background
+    /// task so it can finish once the app is in the background.
+    private func sendPlacesInBackground(after sync: Task<Void, Never>?) {
+        #if os(iOS)
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "BookPlaces") {
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        #endif
+        Task {
+            await Self.flushQueuedPlaces(after: sync) { ProviderManager.shared.audiobookshelfAPI(accountID: $0) }
+            #if os(iOS)
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            #endif
+        }
+    }
+
+    /// Flushes the queued places of each account that has some, after `sync`: it takes older places
+    /// out of the queue (Android's `onAppBackground`). Each goes only to its own account (the flush's
+    /// own-places rule); a deleted account (`api` nil) is skipped, its places stay queued.
+    static func flushQueuedPlaces(after sync: Task<Void, Never>? = nil, queue: ABSProgressSyncQueue = .shared,
+                                  api: @MainActor (String) -> AudiobookshelfAPI?) async {
+        await sync?.value
+        for account in await queue.queuedAccounts().sorted() {
+            guard let api = api(account) else { continue }
+            await queue.flush(via: api)
         }
     }
 

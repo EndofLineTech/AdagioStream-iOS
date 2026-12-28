@@ -2393,6 +2393,30 @@ final class SleepTimerPlayerTests: XCTestCase {
         await queue.removeOutdated(key, before: Date(), via: account)
     }
 
+    /// parity-b0w: a seek forward isn't listened to (Android's seekTo). Played a moment from 2 and
+    /// moved to 400: what is sent as listened is at most the time gone by, not the 395 s skipped.
+    func testASeekForwardIsNotCountedAsListened() async throws {
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        let key = ABSEpisodeProgressKey(libraryItemId: "skipped")
+        let opened = Date()
+        try openBook([], files: 1, at: 5, path: "/range", length: 421, sessionID: "skipped", item: "skipped")
+        try await waitForSound()
+        try await wait(8, "for the place to move on") { service.audiobookCurrentGlobalTime > 6.5 }
+        let before = syncs(of: "skipped").count
+        let played = service.audiobookCurrentGlobalTime - 5
+        service.seekAudiobook(toGlobal: 400)
+        try await wait(2, "for the seek's sync") { syncs(of: "skipped").count > before }
+        let body = try XCTUnwrap(server.requests.last { $0.path.hasSuffix("/session/skipped/sync") }?.body)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let listened = try XCTUnwrap(sent["timeListened"] as? Double)
+        XCTAssertGreaterThan(listened, 1, "what was played counts")
+        XCTAssertLessThanOrEqual(listened, Date().timeIntervalSince(opened), "no more than the time gone by")
+        XCTAssertEqual(listened, played, accuracy: 0.3, "what was played, up to the seek; not the time it took to open")
+        XCTAssertEqual(try XCTUnwrap(sent["currentTime"] as? Double), 400, accuracy: 0.5)
+        service.stopFromUser()
+        await ABSProgressSyncQueue.shared.removeOutdated(key, before: Date(), via: account)
+    }
+
     /// Stopped while an older place is on its way: the last one goes at once, the session is closed
     /// after it, and it is sent again once the older one is done (Android's kpl5), also when a
     /// library flush sent it from the queue meanwhile (review of PR #62, F1).
