@@ -259,6 +259,10 @@ extension AudioPlayerService {
                 // 46u: suppress AVAudioEngine restart during ride-out so a
                 // route/format change fired by Siri does not leak audio.
                 AudioOutput.shared.noteInterruptionBegan()
+                // viaz: a call isn't the listener's pause, so their choice still opens, as on Android. In a
+                // call it then waits and starts after it, not what the call interrupted (markChoice).
+                let opening = self.openingGeneration == self.playbackGeneration ? self.openingChoice : nil
+                defer { if let opening, self.openingGeneration != self.playbackGeneration { opening.open() } }
 
                 // Paused radio that is still recording: the engine that kept
                 // the app running in the background has just been stopped.

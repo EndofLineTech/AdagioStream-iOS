@@ -157,6 +157,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         didSet {
             // The last one's place and end aren't the new one's.
             guard audiobookSession !== oldValue else { return }
+            // viaz: the listener's choice opens during a call: it starts after it, as Android's playAudiobookFile marks it.
+            if openingChoice != nil, audiobookSession != nil, !startsAfterCall, callHolds { markChoice() }
             sleepHold = nil
             hasPlayerEnded = false
             openingGeneration = nil
@@ -1256,8 +1258,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     }
 
     public func resume() {
-        // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
-        if callHolds { return log.log("resume() held back — in a call", category: .player) }
+        // In a call too, as Android's `listenerPlays`: the choice opens, and starts after the call (viaz).
         if let held = heldChoice {
             heldChoice = nil
             if Date() < held.heldUntil, accountExists(held.account) {
@@ -1265,6 +1266,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 return held.open()
             }
         }
+        // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
+        if callHolds { return log.log("resume() held back — in a call", category: .player) }
         if resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
