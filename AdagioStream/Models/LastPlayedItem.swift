@@ -8,7 +8,7 @@ import Foundation
 /// Written at each of the four play funnels:
 ///   - `AudioPlayerService.play(channel:)`
 ///   - `AudioPlayerService+Audiobook.playAudiobook(_:via:startGlobalTime:)`
-///   - `AudioPlayerService+Audiobook.playPodcastEpisode(_:via:context:startGlobalTime:)`
+///   - `AudioPlayerService+Audiobook.playPodcastEpisode(_:via:context:listPlace:)`
 ///   - `AudioPlayerService+Queue.startLibraryTrack(_:inQueue:at:via:)`
 /// and read only by `CarPlayTemplateManager.resolveCarPlayResumeTarget()`.
 ///
