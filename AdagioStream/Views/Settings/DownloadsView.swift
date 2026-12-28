@@ -1,7 +1,7 @@
 // l31.2 — Downloads / offline-music storage management screen.
 // l31.3 — Added playback: tap a track row to play it from disk.
 //
-// Shows all completed downloads with track IDs and file sizes, total storage
+// Shows completed tracks and audiobook/podcast copies in every status (nmco) with sizes, total storage
 // consumed, per-item delete, and a "Clear All" action.
 //
 // DownloadRecord carries only the track ID (no title), because the downloads
@@ -51,13 +51,18 @@ struct DownloadsView: View {
     // Purely additive to this view: the music-track section/state above is
     // completely untouched.
 
-    private var completedBookDownloads: [AudiobookDownloadRecord] {
-        downloadManager.audiobookDownloads.filter { $0.status == .completed && !$0.isEpisodeDownload }
+    /// Every book (or episode) copy in any status: queued, downloading, paused, failed or done,
+    /// as Android's storage screen lists them (nmco, parity-qob). Music stays done-only, as there.
+    static func listed(_ records: [AudiobookDownloadRecord], episodes: Bool) -> [AudiobookDownloadRecord] {
+        records.filter { $0.isEpisodeDownload == episodes }
     }
 
-    private var completedEpisodeDownloads: [AudiobookDownloadRecord] {
-        downloadManager.audiobookDownloads.filter { $0.status == .completed && $0.isEpisodeDownload }
-    }
+    private var bookDownloads: [AudiobookDownloadRecord] { Self.listed(downloadManager.audiobookDownloads, episodes: false) }
+
+    private var episodeDownloads: [AudiobookDownloadRecord] { Self.listed(downloadManager.audiobookDownloads, episodes: true) }
+
+    /// Each copy's bytes on disk by `downloadKey`, worked out off the main thread with the total (nmco).
+    @State private var copySizes: [String: Int64] = [:]
 
     /// Whose copy each book or episode is (5md7, Android #173). Every account's copies are listed;
     /// the accounts count as known only once read, as CarPlay's list, so none is called removed early.
@@ -117,10 +122,11 @@ struct DownloadsView: View {
             }
 
             // Audiobook downloads (E4 / 6b5.2) — additive; music section above unchanged.
-            if !completedBookDownloads.isEmpty {
+            if !bookDownloads.isEmpty {
                 Section {
-                    ForEach(completedBookDownloads, id: \.downloadKey) { record in
-                        DownloadedAudiobookRow(record: record, account: accountName(record)) {
+                    ForEach(bookDownloads, id: \.downloadKey) { record in
+                        DownloadedAudiobookRow(record: record, account: accountName(record),
+                                               size: copySizes[record.downloadKey].map(formattedBytes)) {
                             downloadManager.deleteDownload(record)
                         }
                     }
@@ -131,10 +137,11 @@ struct DownloadsView: View {
 
             // Podcast episode downloads (E4 / 6b5.2) — shows show title + episode
             // title so an episode reads distinctly from an audiobook row.
-            if !completedEpisodeDownloads.isEmpty {
+            if !episodeDownloads.isEmpty {
                 Section {
-                    ForEach(completedEpisodeDownloads, id: \.downloadKey) { record in
-                        DownloadedEpisodeRow(record: record, account: accountName(record)) {
+                    ForEach(episodeDownloads, id: \.downloadKey) { record in
+                        DownloadedEpisodeRow(record: record, account: accountName(record),
+                                             size: copySizes[record.downloadKey].map(formattedBytes)) {
                             downloadManager.deleteDownload(record)
                         }
                     }
@@ -178,7 +185,8 @@ struct DownloadsView: View {
         }
         .task(id: storageKey) {
             let bytes = await downloadManager.totalDownloadedBytes()
-            if !Task.isCancelled { storageUsed = bytes }
+            let sizes = await downloadManager.audiobookDownloadSizes()
+            if !Task.isCancelled { storageUsed = bytes; copySizes = sizes }
         }
     }
 
@@ -340,6 +348,8 @@ private struct DownloadedTrackRow: View {
 private struct DownloadedAudiobookRow: View {
     let record: AudiobookDownloadRecord
     let account: String?
+    /// Bytes on disk, nil until worked out; shown for every status, as Android.
+    let size: String?
     let onDelete: () -> Void
 
     /// Title and account: two accounts' copies of one book share a title.
@@ -357,6 +367,7 @@ private struct DownloadedAudiobookRow: View {
                 }
             }
             Spacer()
+            if let size { Text(size).font(.caption).foregroundStyle(.secondary) }
             Button(role: .destructive, action: onDelete) {
                 Image(systemName: "trash")
                     .foregroundStyle(.red)
@@ -367,7 +378,7 @@ private struct DownloadedAudiobookRow: View {
             .accessibilityHint("Removes this audiobook from your device")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), downloaded audiobook")
+        .accessibilityLabel("\(name)\(size.map { ", \($0)" } ?? ""), audiobook")
         .accessibilityAction(named: "Delete", onDelete)
     }
 }
@@ -378,6 +389,8 @@ private struct DownloadedAudiobookRow: View {
 private struct DownloadedEpisodeRow: View {
     let record: AudiobookDownloadRecord
     let account: String?
+    /// Bytes on disk, nil until worked out; shown for every status, as Android.
+    let size: String?
     let onDelete: () -> Void
 
     private var name: String { [record.title, account].compactMap { $0 }.joined(separator: ", ") }
@@ -394,6 +407,7 @@ private struct DownloadedEpisodeRow: View {
                 Text(record.title).font(.body).foregroundStyle(.primary).lineLimit(2)
             }
             Spacer()
+            if let size { Text(size).font(.caption).foregroundStyle(.secondary) }
             Button(role: .destructive, action: onDelete) {
                 Image(systemName: "trash")
                     .foregroundStyle(.red)
@@ -404,7 +418,7 @@ private struct DownloadedEpisodeRow: View {
             .accessibilityHint("Removes this episode from your device")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), downloaded episode\(record.author.map { " of \($0)" } ?? "")")
+        .accessibilityLabel("\(name)\(size.map { ", \($0)" } ?? ""), episode\(record.author.map { " of \($0)" } ?? "")")
         .accessibilityAction(named: "Delete", onDelete)
     }
 }
