@@ -163,13 +163,21 @@ struct SharedURLSheet: View {
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                    guard !name.isEmpty, let playlistID = selectedPlaylistID else { return }
+                    guard !isSaving, !name.isEmpty, let playlistID = selectedPlaylistID,
+                          let playlistEntry = playlistEntry() else { return }
                     let group = CustomPlaylistGroup(name: name)
                     isSaving = true
+                    addFailure = nil
+                    // The group, then the stream in it, as Android (7g2q): a failed group stays in the alert
+                    // with its name; a failed add stays here with the group kept and chosen, for Add to retry.
                     Task {
-                        newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        let failure = await playlistManager.saveNewGroup(group, adding: playlistEntry, in: playlistID)
                         isSaving = false
-                        if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
+                        switch failure {
+                        case nil: dismiss()
+                        case .group(let why): newGroupFailure = why; showingNewGroup = true
+                        case .entry(let why): selectedGroupID = group.id; addFailure = why
+                        }
                     }
                 }
             } message: {
@@ -186,16 +194,21 @@ struct SharedURLSheet: View {
     /// Closes only once stored; a failure stays here with the shared stream, so it isn't lost (8hl5).
     private func addEntry() {
         guard !isSaving, let playlistID = selectedPlaylistID, let groupID = selectedGroupID,
-              ProviderFormValidation.isAllowedStreamURL(entry.url) else { return }
-        let playlistEntry = CustomPlaylistEntry(
-            name: ProviderFormValidation.sharedEntryName(typed: entryName, url: entry.url),
-            streamURL: entry.url
-        )
+              let playlistEntry = playlistEntry() else { return }
         isSaving = true
         Task {
             addFailure = await playlistManager.saveNewEntry(playlistEntry, to: groupID, in: playlistID)
             isSaving = false
             if addFailure == nil { dismiss() }
         }
+    }
+
+    /// What is added: nil for a stream address that isn't allowed.
+    private func playlistEntry() -> CustomPlaylistEntry? {
+        guard ProviderFormValidation.isAllowedStreamURL(entry.url) else { return nil }
+        return CustomPlaylistEntry(
+            name: ProviderFormValidation.sharedEntryName(typed: entryName, url: entry.url),
+            streamURL: entry.url
+        )
     }
 }

@@ -12,6 +12,8 @@ final class CustomPlaylistSaveTests: XCTestCase {
         var stored: [CustomPlaylist]
         var full = false
         var saves = 0
+        /// Only this save (counted from 1) fails.
+        var failSave: Int?
         /// The next save waits until `release` is called.
         var holdNext = false
         var release: (() -> Void)?
@@ -27,7 +29,7 @@ final class CustomPlaylistSaveTests: XCTestCase {
                     disk.holdNext = false
                     await withCheckedContinuation { c in disk.release = { c.resume() } }
                 }
-                if disk.full { throw Failure() }
+                if disk.full || disk.saves == disk.failSave { throw Failure() }
                 disk.stored = playlists
             }
         )
@@ -199,5 +201,62 @@ final class CustomPlaylistSaveTests: XCTestCase {
         XCTAssertNil(reason)
         XCTAssertEqual(manager.playlists.map(\.name), ["Second", "New"])
         XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    // MARK: New Group in an add sheet also adds the item (7g2q, Android z1na)
+
+    private let entry = CustomPlaylistEntry(name: "Stream", streamURL: URL(string: "https://a.example/1")!)
+
+    func testNewGroupAddsTheItemIntoIt() async {
+        let old = CustomPlaylist(name: "Old")
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        let group = CustomPlaylistGroup(name: "Group")
+
+        let failure = await manager.saveNewGroup(group, adding: entry, in: old.id)
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(disk.stored[0].groups.map(\.id), [group.id])
+        XCTAssertEqual(disk.stored[0].groups[0].entries.map(\.id), [entry.id])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    func testNewGroupThatFailsToSaveAddsNothing() async {
+        let old = CustomPlaylist(name: "Old")
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        disk.failSave = 1
+
+        let failure = await manager.saveNewGroup(CustomPlaylistGroup(name: "Group"), adding: entry, in: old.id)
+
+        XCTAssertEqual(failure, .group(failed))
+        XCTAssertEqual(disk.saves, 1)
+        XCTAssertEqual(manager.playlists, [old])
+        XCTAssertEqual(disk.stored, [old])
+    }
+
+    /// As Android: the stored group is kept, so adding again goes into it rather than making a second one.
+    func testNewGroupKeptWhenTheAddFails() async {
+        let old = CustomPlaylist(name: "Old")
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        disk.failSave = 2
+        let group = CustomPlaylistGroup(name: "Group")
+
+        let failure = await manager.saveNewGroup(group, adding: entry, in: old.id)
+
+        XCTAssertEqual(failure, .entry(failed))
+        XCTAssertEqual(disk.stored[0].groups, [group])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    func testNewGroupInAPlaylistThatIsGoneSaysSo() async {
+        let disk = Disk([])
+        let manager = await manager(disk)
+
+        let failure = await manager.saveNewGroup(CustomPlaylistGroup(name: "Group"), adding: entry, in: UUID())
+
+        XCTAssertEqual(failure, .group(gone))
+        XCTAssertEqual(disk.saves, 0)
     }
 }

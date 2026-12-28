@@ -142,13 +142,21 @@ struct AddToPlaylistSheet: View {
                 Button("Cancel", role: .cancel) { }
                 Button("Create") {
                     let name = newGroupName.trimmingCharacters(in: .whitespaces)
-                    guard !name.isEmpty, let playlistID = selectedPlaylistID else { return }
+                    guard !isSaving, !name.isEmpty, let playlistID = selectedPlaylistID else { return }
                     let group = CustomPlaylistGroup(name: name)
                     isSaving = true
+                    addFailure = nil
+                    // The group, then the channel in it, as Android (7g2q): a failed group stays in the alert
+                    // with its name; a failed add stays here with the group kept and chosen, for Add to retry.
                     Task {
-                        newGroupFailure = await playlistManager.saveNewGroup(group, in: playlistID)
+                        let failure = await playlistManager.saveNewGroup(
+                            group, adding: CustomPlaylistEntry(channel: channel), in: playlistID)
                         isSaving = false
-                        if newGroupFailure == nil { selectedGroupID = group.id } else { showingNewGroup = true }
+                        switch failure {
+                        case nil: dismiss()
+                        case .group(let why): newGroupFailure = why; showingNewGroup = true
+                        case .entry(let why): selectedGroupID = group.id; addFailure = why
+                        }
                     }
                 }
             } message: {
