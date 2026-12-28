@@ -644,7 +644,7 @@ public final class ProviderManager: ObservableObject {
         guard await canChangeProviders(),
               await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
-        // Its downloads, finished or not, as Android: kept, no account would ever use them. Unsent
+        // Its downloads go, finished or not, as on Android: no account would ever use them again. Unsent
         // places stay (`ABSProgressSyncQueue`): only the same user added again takes them.
         deleteDownloads(provider.id.uuidString)
         await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
