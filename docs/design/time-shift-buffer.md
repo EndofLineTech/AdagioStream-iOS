@@ -203,9 +203,10 @@ Notes:
 
 Times use `m:ss` (`0:45`, `2:00`). Copy is identical on both platforms.
 
-Paused radio shows the saved time, not the listening time. The status line
-replaces song and artist in the mini player, in the car and on the lock screen
-or notification. Full Now Playing shows both.
+Paused radio shows the saved time, not the listening time. The song stays as
+the title. The status line takes the place of the artist line only, in the mini
+player, in the car and on the lock screen or notification. Full Now Playing
+shows both song and artist.
 
 | Context | Status line (Now Playing / mini / car subtitle / lock screen) |
 |---|---|

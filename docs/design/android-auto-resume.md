@@ -96,7 +96,7 @@ This also makes lock-screen and Bluetooth resume correct after a book.
 | Offline, target is radio or music that isn't downloaded | The normal playback error |
 | Account deleted or channel hidden since it was chosen | Nothing plays and the setting is kept |
 | App process was not running | Works the same once the service starts |
-| Sleep timer stopped playback, then the car reconnects | Resumes only if the setting isn't `Off` |
+| Sleep timer paused playback, then the car reconnects | The item stays paused and nothing starts by itself. The sleep timer was a deliberate stop (rule 4). |
 
 ## 5. Acceptance criteria
 
