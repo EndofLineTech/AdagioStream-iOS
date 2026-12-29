@@ -36,6 +36,24 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.sortedVisibleGroups.map(\.name), ["A1", "B1", "A2"])
     }
 
+    /// parity-9f5: a deleted account's starred By Source groups go; another account's stay.
+    func testDeletingAccountDropsItsFavoriteSourceGroups() async throws {
+        try await persistence.save(["A — A1", "B — B1", "A1"], to: favoritesFile)
+        let manager = makeManager(["A": ["A1"], "B": ["B1"]])
+        await manager.deleteProvider(manager.providers[0])
+        XCTAssertEqual(manager.favoriteGroupOrder, ["B — B1", "A1"])
+        let saved = await savedFavorites()
+        XCTAssertEqual(saved, ["B — B1", "A1"])
+    }
+
+    func testDeletingOneOfTwoSameNamedAccountsKeepsTheStarredGroups() async throws {
+        try await persistence.save(["A — A1"], to: favoritesFile)
+        let manager = makeManager(["A": ["A1"]])
+        manager.providers.append(makeProvider("A"))
+        await manager.deleteProvider(manager.providers[0])
+        XCTAssertEqual(manager.favoriteGroupOrder, ["A — A1"])
+    }
+
     func testFailingAccountKeepsItsFavoriteGroups() async throws {
         try await persistence.save(["A1", "B1"], to: favoritesFile)
         let manager = makeManager(["B": ["B1"]], failing: ["A"])
