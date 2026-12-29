@@ -875,7 +875,18 @@ public final class ProviderManager: ObservableObject {
     /// scope, first enabled wins, cheap (no network I/O). The auth actor reuses
     /// the Keychain tokens persisted under the provider id.
     public var audiobookshelfAPI: AudiobookshelfAPI? {
-        providers.lazy.filter(\.isEnabled).compactMap(Self.audiobookshelfAPI(for:)).first
+        activeAudiobookshelfProvider.flatMap(Self.audiobookshelfAPI(for:))
+    }
+
+    /// The id of `audiobookshelfAPI`'s account, without building the client (no Keychain
+    /// read, no session) — cheap enough for a view body (5eth).
+    public var audiobookshelfAccountID: String? { activeAudiobookshelfProvider?.id.uuidString }
+
+    private var activeAudiobookshelfProvider: Provider? {
+        providers.first {
+            guard $0.isEnabled, case .audiobookshelf = $0.type else { return false }
+            return true
+        }
     }
 
     /// The client of the ABS account `accountID`, on or off, for a download that

@@ -142,13 +142,15 @@ public struct MusicLibraryView: View {
                 viewModel?.updateSearch(query: newValue)
             }
             // Re-runs when the active ABS account changes (5eth), not only on appear.
-            .task(id: providerManager.audiobookshelfAPI?.auth.providerID) {
+            .task(id: providerManager.audiobookshelfAccountID) {
                 // Resolve the Audiobookshelf provider (yu8.1) independently of
                 // Subsonic — either can exist alone. No offline gate: ABS
                 // browsing needs the network. Same account: the loaded library
                 // stays. Switched: a fresh one (spinner, then the new account's
                 // books); playback of the old account's item carries on.
-                let absNext = AudiobookshelfLibraryViewModel.forAccount(of: providerManager.audiobookshelfAPI, current: absViewModel)
+                let absNext = absViewModel?.accountID == providerManager.audiobookshelfAccountID
+                    ? absViewModel
+                    : AudiobookshelfLibraryViewModel.forAccount(of: providerManager.audiobookshelfAPI, current: absViewModel)
                 if absNext !== absViewModel {
                     absAPI = absNext?.audiobookshelfAPI
                     absViewModel = absNext

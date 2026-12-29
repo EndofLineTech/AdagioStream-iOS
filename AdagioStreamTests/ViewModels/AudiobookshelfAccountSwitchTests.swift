@@ -30,6 +30,19 @@ final class AudiobookshelfAccountSwitchTests: XCTestCase {
         XCTAssertFalse(back === switched)
     }
 
+    /// The Library's task id: the same account `audiobookshelfAPI` picks, read without building a client.
+    func testAccountIDIsTheActiveABSAccount() {
+        let host = URL(string: "https://abs.example.test")!
+        let off = Provider(name: "Off", type: .audiobookshelf(host: host, username: "o", password: "p"), isEnabled: false)
+        let music = Provider(name: "Music", type: .subsonic(host: host, username: "m", password: "p"))
+        let home = Provider(name: "Home", type: .audiobookshelf(host: host, username: "h", password: "p"))
+        let manager = ProviderManager(automaticallyLoad: false)
+        XCTAssertNil(manager.audiobookshelfAccountID)
+        manager.providers = [off, music, home]
+        XCTAssertEqual(manager.audiobookshelfAccountID, home.id.uuidString)
+        XCTAssertEqual(manager.audiobookshelfAccountID, manager.audiobookshelfAPI?.auth.providerID)
+    }
+
     func testFirstAccountAndNoAccount() {
         XCTAssertEqual(AudiobookshelfLibraryViewModel.forAccount(of: api("A"), current: nil)?.accountID, "A")
         XCTAssertNil(AudiobookshelfLibraryViewModel.forAccount(of: nil, current: AudiobookshelfLibraryViewModel(api: api("A"))))
