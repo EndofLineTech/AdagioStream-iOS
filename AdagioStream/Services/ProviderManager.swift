@@ -137,6 +137,8 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
     @Published public var groupSortOrder: ChannelSortOrder = .providerOrder
+    /// What channel names sort without (parity-efn). Mirrors AppSettings.sortPrefixes.
+    public var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     @Published public var channelGroupingMode: ChannelGroupingMode = .allGroups
     /// CarPlay root ordering of Navidrome music vs streaming channel groups
     /// (fnv.9). Mirrors AppSettings.carPlaySourceOrder; CarPlayTemplateManager
@@ -282,6 +284,7 @@ public final class ProviderManager: ObservableObject {
         let settings: AppSettings = await read(settingsFilename) ?? .default
         channelSortOrder = settings.channelSortOrder
         groupSortOrder = settings.groupSortOrder
+        sortPrefixes = settings.sortPrefixes
         channelGroupingMode = settings.channelGroupingMode
         carPlaySourceOrder = settings.carPlaySourceOrder
         selectedSXMGroupNames = settings.selectedSXMGroupNames
@@ -1389,6 +1392,12 @@ public final class ProviderManager: ObservableObject {
         return rawChannels.first { $0.id == channelID }
     }
 
+    /// The account whose channels `saved` is the ID of, by its scope: also one that is off or failed (parity-0l4).
+    func provider(ofSaved saved: String) -> Provider? {
+        let prefix = Channel.scopedID("", in: Channel.scope(ofSaved: saved))
+        return providers.first { $0.type.hasChannels && idRecord.idPrefix(of: $0) == prefix }
+    }
+
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs saved: String, account name: String?) -> Channel? {
         let id = movedIDs[saved] ?? saved
@@ -1894,26 +1903,27 @@ public final class ProviderManager: ObservableObject {
             groupKeyPath = \.sourceGroupKey
         }
         let grouped = Dictionary(grouping: channels, by: { $0[keyPath: groupKeyPath] })
-        let chanSort = channelSortOrder
         let order = groupOrder(for: channels, by: groupKeyPath)
 
         sortedVisibleGroups = grouped.map { name, chans in
-            let sortedChans: [Channel]
-            switch chanSort {
-            case .providerOrder:
-                sortedChans = chans
-            case .natural:
-                sortedChans = chans.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-            case .alphabetical:
-                sortedChans = chans.sorted {
-                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-                }
-            }
-            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favoriteGroupOrder.contains(name))
+            ChannelGroup(name: name, channels: sortedChannels(chans), isFavorite: favoriteGroupOrder.contains(name))
         }
         .sorted { order($0.name, $1.name) }
+    }
+
+    /// `channels` in `channelSortOrder`, names compared without `sortPrefixes` (parity-efn). Each name is
+    /// stripped once, not on every compare: lists run to 10k+ channels.
+    func sortedChannels(_ channels: [Channel]) -> [Channel] {
+        let compare: (String, String) -> ComparisonResult
+        switch channelSortOrder {
+        case .providerOrder: return channels
+        case .natural: compare = { $0.localizedStandardCompare($1) }
+        case .alphabetical: compare = { $0.localizedCaseInsensitiveCompare($1) }
+        }
+        let prefixes = sortPrefixes
+        return channels.map { ($0, $0.name.sortName(strippingPrefixes: prefixes)) }
+            .sorted { compare($0.1, $1.1) == .orderedAscending }
+            .map(\.0)
     }
 
     /// Group order of the channel list, the Guide and CarPlay: favourites first, then `groupSortOrder`.

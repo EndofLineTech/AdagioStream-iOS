@@ -407,3 +407,16 @@ extension View {
         modifier(TextSizeModifier(mode: mode))
     }
 }
+
+extension String {
+    /// The name to sort by (parity-efn): without the first of `prefixes` it starts with, case ignored, as Android's
+    /// AccountManager.strippedName, and without the spaces after it, as the settings screen trims what is typed.
+    func sortName(strippingPrefixes prefixes: [String]) -> String {
+        for prefix in prefixes where !prefix.isEmpty {
+            if let match = range(of: prefix, options: [.anchored, .caseInsensitive]) {
+                return String(self[match.upperBound...].drop(while: \.isWhitespace))
+            }
+        }
+        return self
+    }
+}
