@@ -976,8 +976,11 @@ public final class ProviderManager: ObservableObject {
     }
 
     /// The question's message, naming this device ("this iPhone", "this iPad").
+    /// Remove deletes their downloads too (`forget`), so it says so, as the delete confirmation does.
     var accountsGoneMessage: String {
-        "Keep them on this \(UIDevice.current.model), or remove them here too?"
+        let device = UIDevice.current.model
+        return "Keep them on this \(device), or remove them here too? "
+            + "If you remove them, their downloaded audiobooks and podcast episodes will also be removed from this \(device)."
     }
 
     // parity-hma: Android's pattern (AccountManager.kt) — "5204 | ESPN", "5204 - ESPN", ":" and "." too.

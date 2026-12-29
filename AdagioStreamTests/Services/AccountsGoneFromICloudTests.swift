@@ -179,7 +179,28 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         XCTAssertEqual(stored.first { $0.id == a.id }?.type, edited.type, "the newer edit stays")
     }
 
+    func testKeepDeletesNoDownloads() async throws {
+        copy = try list([account("A")])
+        let manager = await launch()
+        var deleted: [String] = []
+        manager.deleteDownloads = { deleted.append($0) }
+        await manager.keepAccountsGoneFromICloud()
+        XCTAssertEqual(deleted, [])
+    }
+
     // MARK: - Remove
+
+    /// Remove deletes the accounts' downloads on this device, and the question says so.
+    func testRemoveDeletesTheirDownloadsAndTheQuestionSaysSo() async throws {
+        let a = account("A"), b = account("B")
+        copy = try list([a, b])
+        let manager = await launch()
+        var deleted: [String] = []
+        manager.deleteDownloads = { deleted.append($0) }
+        await manager.removeAccountsGoneFromICloud()
+        XCTAssertEqual(Set(deleted), [a.id.uuidString, b.id.uuidString])
+        XCTAssertTrue(manager.accountsGoneMessage.contains("downloaded audiobooks and podcast episodes will also be removed"))
+    }
 
     /// Review of #136: sign-ins are synced, so Remove, which is for this device only, keeps them.
     func testRemoveKeepsTheSyncedSignIns() async throws {
