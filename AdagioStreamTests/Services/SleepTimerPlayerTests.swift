@@ -1069,6 +1069,83 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertNil(service.heldChoice)
     }
 
+    /// A call comes while the listener's choice opens: it still opens, waits, and starts after the call instead of the
+    /// book or station the call interrupted, as on Android (beads_mobilemusic-viaz). The call's end starts it, as Android's does,
+    /// whether or not iOS says to resume. The interrupted book's place stays.
+    func testACallWhileAChoiceOpensStartsItAfterTheCall() async throws {
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        try await post(.ended)  // a stray one, as on CI after other suites: the counts of each never match again
+        // A song rides the call out, and with nothing playing nothing pauses: the open goes on by itself there.
+        for (interrupted, shouldResume) in [("book", true), ("book", false), ("station", true), ("song", true), ("nothing", true)] {
+            let label = "\(interrupted), shouldResume \(shouldResume)"
+            service.stopFromUser()
+            switch interrupted {
+            case "book": try await playBook([], at: 2, path: "/file")
+            case "station": try await playRadio()
+            case "song": try await playTracks()
+            default: break
+            }
+            let old = service.audiobookSession
+            holdsWaiting.withLock { $0 = true }
+            defer { holdsWaiting.withLock { $0 = false } }
+            let opens = choiceOpens
+            service.playAudiobook(Audiobook(id: "waiting", libraryItemId: "waiting", libraryId: "L", title: "Chosen", updatedAt: 0),
+                                  via: old?.api ?? AudiobookshelfAPI(host: host, auth: auth))
+            try await wait { choiceOpens > opens }
+            service.sessionAvailableOverride = false  // the call
+            try await post(.began)
+            let place = old?.lastSyncedGlobalTime
+            holdsWaiting.withLock { $0 = false }
+            // Held, not just opened: a song that rides the call out goes on until the choice's file replaces it.
+            try await wait(5, "for the choice, \(label)") {
+                service.audiobookSession?.book.id == "waiting" && service.audiobookSession?.phase == .ready && !service.isBuffering
+            }
+            XCTAssertTrue(service.startsAfterCall, label)
+            XCTAssertNil(service.interruptedSource, "what the call interrupted doesn't come back, \(label)")
+            try await assertSilent(for: 1, label)
+            service.sessionAvailableOverride = nil
+            try await post(.ended, shouldResume: shouldResume)
+            try await wait(5, "for the choice to play, \(label)") { service.isPlaying && service.audiobookSession?.book.id == "waiting" }
+            XCTAssertNil(service.currentChannel, label)
+            if let old, let place { XCTAssertEqual(old.lastSyncedGlobalTime, place, accuracy: 0.01, "the interrupted book's place stays") }
+        }
+    }
+
+    /// Play during a call opens the choice a pause held, which starts after the call, as Android's `listenerPlays`.
+    /// One whose hold is over, or whose account is gone, opens nothing, and nothing starts after the call.
+    func testPlayDuringACallOpensAHeldChoiceAfterIt() async throws {
+        for way in ["held", "expired", "account removed"] {
+            service.stopFromUser()
+            let old = try await pauseWhileAChoiceOpens()
+            let place = old.lastSyncedGlobalTime
+            let opens = choiceOpens
+            if way == "expired" { service.heldChoice?.heldUntil = Date().addingTimeInterval(-1) }
+            if way == "account removed" { service.accountExists = { $0 != "pid" } }
+            defer { service.accountExists = { _ in true } }
+            service.sessionAvailableOverride = false  // the call
+            try await post(.began)
+            service.resume()
+            XCTAssertNil(service.heldChoice, way)
+            if way == "held" {
+                try await wait(5, "for the choice") { service.audiobookSession?.book.id == "waiting" }
+                XCTAssertEqual(choiceOpens, opens + 1)
+                XCTAssertTrue(service.startsAfterCall)
+            }
+            try await assertSilent(for: 1, way)
+            service.sessionAvailableOverride = nil
+            try await post(.ended, shouldResume: true)
+            if way == "held" {
+                try await wait(5, "for the choice to play") { service.isPlaying }
+            } else {
+                try await assertSilent(for: 1.5, way)
+                XCTAssertTrue(service.audiobookSession === old, way)
+                XCTAssertEqual(choiceOpens, opens, way)
+            }
+            XCTAssertEqual(old.lastSyncedGlobalTime, place, accuracy: 0.01, way)
+        }
+    }
+
     /// The headphones go while the next episode is looked up or opened: it doesn't start on the speaker,
     /// and nothing that plays goes on there either (beads_mobilemusic-oe4u).
     func testUnpluggingPausesWhatWouldStart() async throws {
