@@ -50,7 +50,14 @@ public actor ABSProgressSyncQueue {
     /// first, so the server's progress at one of them is this app's, however late it landed, not another
     /// device's (Android's `ownPlaces`, beads_adagio-kpl5 / buy2, beads_mobilemusic-nr6o).
     /// ponytail: one number per sync of an item, held for the run; cap it if runs ever last weeks of syncing.
-    private var ownPlaces: [String: Set<Double>] = [:]
+    /// With whether it was finished: a finished server place is this app's only if this app sent it finished
+    /// (Android's beads_adagio-4jo7).
+    private var ownPlaces: [String: Set<OwnPlace>] = [:]
+    private struct OwnPlace: Hashable {
+        let time: Double
+        let finished: Bool
+        init(_ place: ABSProgressUpdate) { (time, finished) = (place.currentTime, place.isFinished) }
+    }
     /// The last flush: the next one waits for it, or both would send the same places.
     private var flushing: Task<Bool, Never>?
     /// How many flushes were asked for. For tests.
@@ -160,7 +167,7 @@ public actor ABSProgressSyncQueue {
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
         loadIfNeeded()
-        ownPlaces[Self.ownKey(owner.account, update), default: []].insert(update.currentTime)
+        ownPlaces[Self.ownKey(owner.account, update), default: []].insert(OwnPlace(update))
         guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
         persist()
@@ -411,14 +418,17 @@ public actor ABSProgressSyncQueue {
             // beads_adagio-u5bp, beads_mobilemusic-7vac). Also one queued in this run: an app can stay suspended
             // for days (parity-4vw, beads_mobilemusic-nr6o). A session sync is stamped with the server's clock, so
             // this app's own older one landing late looks newer (kpl5): one at a position this app queued this run
-            // doesn't count, see `ownPlaces`. Unless it is finished: marked finished elsewhere (the web), the server
-            // keeps this app's position, and an older place would undo it (beads_mobilemusic-tykh, parity-85g).
-            // A failed check stops the flush: every place is kept.
+            // doesn't count, see `ownPlaces`. A finish counts as this app's only if this app sent that place finished:
+            // marked finished elsewhere (the web), the server keeps this app's position, and an older place would
+            // undo it (beads_mobilemusic-tykh, parity-85g, Android's `newerThan`). A failed check stops the flush:
+            // every place is kept.
             var newest: [ABSProgressUpdate] = []
             for place in batch {
                 let key = ABSEpisodeProgressKey(libraryItemId: place.libraryItemId, episodeId: place.episodeId)
-                if let there = try await api.progress(for: key), there.lastUpdate ?? 0 > place.lastUpdate, there.isFinished == true
-                    || !(there.currentTime.map { ownPlaces[Self.ownKey(owner.account, place)]?.contains($0) == true } ?? false) {
+                if let there = try await api.progress(for: key), there.lastUpdate ?? 0 > place.lastUpdate,
+                   ownPlaces[Self.ownKey(owner.account, place)]?.contains(where: {
+                       $0.time == there.currentTime && ($0.finished || there.isFinished != true)
+                   }) != true {
                     continue
                 }
                 newest.append(place)
@@ -428,7 +438,7 @@ public actor ABSProgressSyncQueue {
             // A newer place the server took during the checks, from a live sync: an older one must not set it back.
             newest.removeAll { isOutdated($0, accounts) }
             // Sent now, the server's progress at them is this app's, also when the answer is lost (Android's `sending`).
-            for place in newest { ownPlaces[Self.ownKey(owner.account, place), default: []].insert(place.currentTime) }
+            for place in newest { ownPlaces[Self.ownKey(owner.account, place), default: []].insert(OwnPlace(place)) }
             let status = newest.isEmpty ? 200 : try await api.batchUpdateProgress(newest)
             // A Delete All during the request: nothing of it is kept.
             guard deletedAt == run, (200...299).contains(status) else { return false }

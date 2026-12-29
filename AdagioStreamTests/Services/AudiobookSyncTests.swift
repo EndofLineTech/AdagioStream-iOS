@@ -1520,6 +1520,23 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         XCTAssertEqual(try stored(), [])
     }
 
+    /// This app's own finish lands late, stamped by the server after the restart queued after it (kpl5): the
+    /// finish is this app's, so the restart is still sent (Android's beads_adagio-4jo7).
+    func testARestartAfterThisAppsOwnLateFinishIsSent() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 995, duration: 1000, isFinished: true,
+                                              lastUpdate: nowMillis - 2000), via: ann)  // a live sync, finished
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 5, duration: 1000, lastUpdate: nowMillis - 1000), via: ann)
+        serverHas("b", at: 995, isFinished: true, lastUpdate: nowMillis + 3000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(try stored(), [])
+    }
+
     /// The same with a position that isn't a round number: it comes back from the server's JSON unchanged.
     func testAFractionalOwnPositionIsKnownAgain() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
