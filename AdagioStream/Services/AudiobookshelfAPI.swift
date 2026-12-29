@@ -116,13 +116,12 @@ public struct AudiobookshelfAPI {
         }
     }
 
-    /// When this user's progress for `key` was last updated on the server, for the progress queue (Android's
-    /// `getProgress`, beads_adagio-u5bp): nil when it has none (404) or doesn't say. Throws on any other answer,
-    /// and on one that isn't progress: the flush stops and every place is kept.
-    func progressLastUpdate(for key: ABSEpisodeProgressKey) async throws -> Int64? {
+    /// This user's progress for `key` on the server, for the progress queue (Android's `getProgress`,
+    /// beads_adagio-u5bp): nil when it has none (404). Throws on any other answer, and on one that isn't
+    /// progress: the flush stops and every place is kept.
+    func progress(for key: ABSEpisodeProgressKey) async throws -> ABSMediaProgressDTO? {
         do {
-            let progress: ABSMediaProgressDTO = try await get(key.progressPath)
-            return progress.lastUpdate
+            return try await get(key.progressPath)
         } catch APIError.serverError(statusCode: 404) {
             return nil
         }

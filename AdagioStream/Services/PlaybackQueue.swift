@@ -154,6 +154,10 @@ struct PlaybackQueue {
         return true
     }
 
+    /// parity-xzb (copies Android): Up Next reorders the canonical list, which
+    /// isn't the play order under shuffle, so reordering is off while shuffle is on.
+    var canReorder: Bool { !shuffleEnabled }
+
     /// Reflects a canonical-queue move of `source` → `destination` (valid,
     /// distinct indices). Remaps the shuffle order so the cursor still points
     /// at the playing track and upcoming relative order is kept. Returns the

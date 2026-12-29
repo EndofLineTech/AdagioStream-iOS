@@ -41,7 +41,8 @@ struct ChannelsTabView: View {
         List {
             ForEach(groupedChannels, id: \.0) { group, channels in
                 Section(group) {
-                    ForEach(channels) { channel in
+                    ForEach(channels.rows) { row in
+                        let channel = row.channel
                         ChannelRowTVView(
                             channel: channel,
                             isCurrent: audioPlayer.currentChannel?.id == channel.id,

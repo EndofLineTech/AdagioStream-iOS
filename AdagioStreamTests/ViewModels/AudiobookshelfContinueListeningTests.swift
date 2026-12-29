@@ -114,6 +114,32 @@ final class AudiobookshelfContinueListeningTests: XCTestCase {
         XCTAssertEqual(episodes.map(\.episode.id), ["ep-1"])
     }
 
+    /// parity-plk: within 10 s of its end a book is finished without the server's flag: not in
+    /// Continue Listening, and its badge says Finished. 30 s from the end it is still going.
+    func testABookWithinTenSecondsOfItsEndIsFinished() {
+        func book(_ id: String, at time: Double) -> ABSLibraryItemDTO {
+            let json = """
+            { "id": "\(id)", "libraryId": "lib-1", "media": { "duration": 3600.0, "metadata": { "title": "\(id)" } },
+              "userMediaProgress": { "currentTime": \(time), "progress": \(time / 3600), "isFinished": false } }
+            """
+            return try! JSONDecoder().decode(ABSLibraryItemDTO.self, from: Data(json.utf8))
+        }
+        XCTAssertTrue(book("end", at: 3595).toRecord(libraryIdFallback: "", updatedAt: 1).isFinished)
+        let (books, _) = PodcastContinueListening.partition(items: [book("end", at: 3595), book("going", at: 3570)], updatedAt: 1)
+        XCTAssertEqual(books.map(\.id), ["going"])
+    }
+
+    /// parity-plk: an episode's badge, the same rule.
+    func testAnEpisodeWithinTenSecondsOfItsEndIsFinished() {
+        let (_, episodes) = PodcastContinueListening.partition(items: [episodeItem(showId: "s", showTitle: "S", episodeId: "e")], updatedAt: 1)
+        func at(_ time: Double) -> PodcastEpisodeEntry {
+            let json = #"{ "currentTime": \#(time), "progress": \#(time / 3600), "isFinished": false }"#
+            return episodes[0].withProgress(try! JSONDecoder().decode(ABSMediaProgressDTO.self, from: Data(json.utf8)))
+        }
+        XCTAssertTrue(at(3595).isFinished)
+        XCTAssertFalse(at(3570).isFinished)
+    }
+
     func testPartitionEmptyWhenNothingInProgress() {
         let (books, episodes) = PodcastContinueListening.partition(items: [], updatedAt: 1)
         XCTAssertTrue(books.isEmpty)

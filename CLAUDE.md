@@ -76,7 +76,7 @@ xcodebuild test -scheme AdagioStream -destination 'platform=iOS Simulator,name=i
 
 ## Versioning
 
-Bump `CURRENT_PROJECT_VERSION` in `project.yml` when making code changes, then regenerate with `xcodegen generate`.
+Feature PRs do not change `CURRENT_PROJECT_VERSION`. It is bumped once per TestFlight upload, in its own small PR (edit `project.yml`, then run `xcodegen generate`), and only when the PO asks for a release.
 
 ## Landing the Plane (Session Completion)
 

@@ -22,6 +22,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing: Bool = false
     // d6q.6: up-next queue sheet
     @State private var showUpNext: Bool = false
+    @State private var showChapters: Bool = false
     @State private var refused: String?
     @AppStorage(SXMSportsPriority.defaultsKey) private var preferScores = true
 
@@ -121,7 +122,7 @@ struct NowPlayingView: View {
                                     .multilineTextAlignment(.center)
 
                                 if let track = sxmService.currentTrack,
-                                   !(preferScores && currentGame != nil) {
+                                   !SXMSportsPriority.gameOutranksTrack(currentGame, preferScores: preferScores) {
                                     Text(track.title)
                                         .font(.headline)
                                         .multilineTextAlignment(.center)
@@ -293,6 +294,17 @@ struct NowPlayingView: View {
                                     .accessibilityLabel("Up Next")
                             }
                         }
+                        // parity-3t0: book chapter list (Android AudiobookNowPlayingSheet);
+                        // same slot and glyph as Up Next. Disabled without chapters (podcasts).
+                        if isAudiobookMode {
+                            Button {
+                                showChapters = true
+                            } label: {
+                                Image(systemName: "list.bullet")
+                                    .accessibilityLabel("Chapters")
+                            }
+                            .disabled(audiobookChapters.isEmpty)
+                        }
                         // uxd.2: was forced to 24x24 (well under the 44pt minimum
                         // tap target); the picker's own glyph is intrinsically
                         // sized, so growing the frame only enlarges the hit area.
@@ -309,6 +321,9 @@ struct NowPlayingView: View {
         // d6q.6: Up-next queue sheet
         .sheet(isPresented: $showUpNext) {
             UpNextView()
+        }
+        .sheet(isPresented: $showChapters) {
+            AudiobookChaptersView()
         }
         // d6q.6: keep scrubValue in sync with trackElapsed while not scrubbing
         .onChange(of: audioPlayer.trackElapsed) { _, newElapsed in
@@ -553,6 +568,10 @@ struct NowPlayingView: View {
         return "\(position) • \(Int(remaining.rounded()).durationString) left in book"
     }
 
+    private var audiobookChapters: [AudiobookChapter] {
+        audioPlayer.audiobookSession?.timeline.chapters ?? []
+    }
+
     @ViewBuilder
     private var audiobookTransportControls: some View {
         HStack(spacing: controlSpacing) {
@@ -574,6 +593,15 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Next chapter")
+
+            // parity-3t0 (Android AudiobookNowPlayingSheet): stops the book. stop()
+            // sends the last place first (endAudiobookSession), and the sheet
+            // closes when currentAudiobook clears.
+            Button { audioPlayer.stopFromUser() } label: {
+                Image(systemName: "stop.fill").font(.title)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop")
         }
         .foregroundStyle(.primary)
         .glassContainer()
@@ -742,6 +770,59 @@ struct NowPlayingView: View {
     }
 }
 
+// MARK: - parity-3t0: book chapter list (Android AudiobookChapterListSheet)
+
+struct AudiobookChaptersView: View {
+    @EnvironmentObject var audioPlayer: AudioPlayerService
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            let chapters = audioPlayer.audiobookSession?.timeline.chapters ?? []
+            let currentID = audioPlayer.currentChapter?.id
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                        let isCurrent = chapter.id == currentID
+                        let start = Int(max(0, chapter.start)).durationString
+                        Button {
+                            audioPlayer.seekAudiobook(toGlobal: max(0, chapter.start))
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(chapter.listTitle(index: index))
+                                    .lineLimit(2)
+                                    .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                                Spacer()
+                                Text(start)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(isCurrent ? Color.accentColor.opacity(0.08) : nil)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(chapter.listTitle(index: index)), starts at \(start)")
+                        .accessibilityHint("Plays from this chapter")
+                        .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
+                        .id(chapter.id)
+                    }
+                }
+                // Opens on the current chapter, as on Android.
+                .onAppear { if let currentID { proxy.scrollTo(currentID, anchor: .center) } }
+            }
+            .navigationTitle("Chapters")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - d6q.6: Up-next queue view
 
 struct UpNextView: View {
@@ -761,7 +842,8 @@ struct UpNextView: View {
                     ForEach(Array(queue.enumerated()), id: \.element.id) { offset, track in
                         queueRow(track: track, index: offset, currentIndex: currentIndex)
                     }
-                    .onMove { source, destination in
+                    // parity-xzb: no reorder while shuffle is on (as on Android).
+                    .onMove(perform: audioPlayer.shuffleEnabled ? nil : { source, destination in
                         // List's onMove delivers indices relative to the section;
                         // translate to a single-item move (ForEach linearises the list).
                         guard let sourceIndex = source.first else { return }
@@ -773,7 +855,7 @@ struct UpNextView: View {
                         // will land one position earlier in the final array, so subtract 1.
                         let dest = destination > sourceIndex ? destination - 1 : destination
                         audioPlayer.moveQueueItem(from: sourceIndex, to: dest)
-                    }
+                    })
                 }
             }
             .navigationTitle("Up Next")
@@ -782,8 +864,10 @@ struct UpNextView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
+                if !audioPlayer.shuffleEnabled {
+                    ToolbarItem(placement: .topBarLeading) {
+                        EditButton()
+                    }
                 }
             }
         }

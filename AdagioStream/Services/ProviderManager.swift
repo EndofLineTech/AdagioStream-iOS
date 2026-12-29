@@ -171,6 +171,8 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: an Audiobookshelf account is about to be saved as signed in as these users, its
     /// downloads' places stay its user's before (beads_mobilemusic-fj7w, -zytt).
     var keepDownloadPlaces: (ABSPlaceOwner, [String]) async throws -> Void = { try await DownloadManager.shared.keepPlaces(of: $0, editedTo: $1) }
+    /// Deletes an account's book and episode downloads (beads_mobilemusic-vlhf, Android beads_adagio-295).
+    var deleteDownloads: @MainActor (String) -> Void = { DownloadManager.shared.deleteAllForAccount($0) }
 
     public convenience init() {
         self.init(
@@ -645,6 +647,9 @@ public final class ProviderManager: ObservableObject {
         guard await canChangeProviders(),
               await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
         removeEPG(for: provider.id)
+        // Its downloads go, finished or not, as on Android: no account would ever use them again. Unsent
+        // places stay (`ABSProgressSyncQueue`): only the same user added again takes them.
+        deleteDownloads(provider.id.uuidString)
         await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         if providers.isEmpty {
             providerRawChannels = []
@@ -849,7 +854,8 @@ public final class ProviderManager: ObservableObject {
         accountsProblem = saved.known.isEmpty && !saved.unknown.isEmpty ? .undecodable : nil
     }
 
-    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)
+    // parity-hma: Android's pattern (AccountManager.kt) — "5204 | ESPN", "5204 - ESPN", ":" and "." too.
+    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*[|:\-.]+\s*"#)
 
     public nonisolated static func stripStreamIDPrefix(_ name: String) -> String {
         let range = NSRange(name.startIndex..., in: name)
@@ -1500,14 +1506,15 @@ public final class ProviderManager: ObservableObject {
     private func appendCustomPlaylistChannels(from playlists: [CustomPlaylist]) {
         let sources = copySources(in: playlists)
         let favoriteSet = Set(favoriteOrder.map { favoriteKey($0, sources) })
-        var seenIDs = Set(providerRawChannels.map(\.id))
+        // One entry in two playlists shows once per playlist, as on Android (beads_mobilemusic-wu6z).
+        let providerIDs = Set(providerRawChannels.map(\.id))
         var customChannels: [Channel] = []
 
         for playlist in playlists {
             for group in playlist.groups {
                 for entry in group.entries {
                     let channel = entry.asChannel(groupName: group.name, playlistName: playlist.name)
-                    guard seenIDs.insert(channel.id).inserted else { continue }
+                    guard !providerIDs.contains(channel.id) else { continue }
                     var c = channel
                     c.isFavorite = favoriteSet.contains(sources[c.id] ?? c.id)
                     customChannels.append(c)
@@ -1560,11 +1567,12 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func setFavorite(_ isFavorite: Bool, forOneChannelID id: String) {
-        if let index = channels.firstIndex(where: { $0.id == id }) {
+        // Every copy: one entry can be in two playlists (beads_mobilemusic-wu6z).
+        for index in channels.indices where channels[index].id == id {
             channels[index].isFavorite = isFavorite
         }
-        if let rawIndex = rawChannels.firstIndex(where: { $0.id == id }) {
-            rawChannels[rawIndex].isFavorite = isFavorite
+        for index in rawChannels.indices where rawChannels[index].id == id {
+            rawChannels[index].isFavorite = isFavorite
         }
         if let provIndex = providerRawChannels.firstIndex(where: { $0.id == id }) {
             providerRawChannels[provIndex].isFavorite = isFavorite

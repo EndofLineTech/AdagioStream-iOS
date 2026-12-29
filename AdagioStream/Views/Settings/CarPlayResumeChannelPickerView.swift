@@ -35,7 +35,8 @@ struct CarPlayResumeChannelPickerView: View {
 
                 ForEach(groups) { group in
                     Section(group.name) {
-                        ForEach(group.channels) { channel in
+                        ForEach(group.channels.rows) { row in
+                            let channel = row.channel
                             Button {
                                 select(channel)
                             } label: {
