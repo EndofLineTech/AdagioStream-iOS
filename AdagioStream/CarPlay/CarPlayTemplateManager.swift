@@ -320,7 +320,7 @@ class CarPlayTemplateManager: NSObject {
     ///   reaches the sink and re-alerts; a same-message emission while that
     ///   alert is still up is a no-op in `playbackErrorAlertAction`.
     /// - `debounce(2.5s)` only lets a value through once it has held still, so
-    ///   a network blip (VLC "Stream playback error", cleared ~1.5s later by
+    ///   a network blip (a VLC error, cleared ~1.5s later by
     ///   the NetworkPathMonitor reconnect) never flashes an alert at the driver.
     nonisolated static func playbackErrorPipeline<S: Scheduler>(
         _ errors: some Publisher<String?, Never>, scheduler: S

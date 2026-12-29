@@ -62,6 +62,7 @@ final class NeverPlayedStopTests: XCTestCase {
         service.stop()
         service.releaseReconnectGuard()
         service.mediaPlayer = originalPlayer
+        service.audiobookSession = nil
         service.error = nil
 
         UserDefaults(suiteName: lastPlayedSuiteName)?.removePersistentDomain(forName: lastPlayedSuiteName)
@@ -148,14 +149,96 @@ final class NeverPlayedStopTests: XCTestCase {
     func testRadioBufferingStillFillingKeepsSpinner() { assertStillFilling(.buffering, radio: true) }
     func testRadioOpeningStillFillingKeepsSpinner() { assertStillFilling(.opening, radio: true) }
 
-    func testErrorWithStaleBitrateShowsPlaybackError() {
+    /// ba2o, as Android's retryOrFail("Error"): a station that got data and failed before a
+    /// sound is retried. It showed "Stream playback error", and libVLC's .stopped right after
+    /// the open brought the spinner back under it.
+    func testRadioErrorBeforeASoundIsRetried() {
         activateRadio(decodedSoFar: 0)
+        service.playerStartTime = Date()  // it fails at once
         vlc(.error, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0, inputBitrate: 0.9)
 
         service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
 
-        XCTAssertEqual(service.error, "Stream playback error")
-        XCTAssertFalse(service.isBuffering)
+        assertRetrying()
+    }
+
+    // MARK: - ba2o: an on-demand error stays stopped
+
+    /// libVLC sends .stopped right after .error. Within 2 s of the open, .stopped
+    /// counted as still opening and raised the spinner under the error.
+    private func assertErrorStaysStopped(_ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        service.playerStartTime = Date()
+        service.isBuffering = true
+        service.syncState()
+        stub.stubState = .stopped
+        service.syncState()
+
+        XCTAssertEqual(service.error, message, file: file, line: line)
+        XCTAssertFalse(service.isBuffering, "the spinner must stop", file: file, line: line)
+        XCTAssertFalse(service.isPlaying, file: file, line: line)
+        XCTAssertFalse(service.buttonPauses, "Play, on the lock screen and CarPlay too", file: file, line: line)
+        XCTAssertFalse(service.isActiveSession, file: file, line: line)
+    }
+
+    func testLibraryErrorRightAfterPlayingStaysStopped() {
+        activateLibrary(decodedSoFar: 80)
+        vlc(.error, readBytes: 60_000, playedBuffers: 40, timeMs: 900)
+        assertErrorStaysStopped(AudioPlayerService.playbackErrorMessage)
+        XCTAssertEqual(service.currentQueueIndex, 0, "An error must not auto-advance")
+    }
+
+    /// parity-fu3: a book that played and failed says "Playback error", as a track, and as Android.
+    func testBookErrorAfterPlayingShowsPlaybackErrorAndStaysStopped() {
+        activateBook()
+        vlc(.error, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
+        assertErrorStaysStopped(AudioPlayerService.playbackErrorMessage)
+    }
+
+    func testBookErrorBeforePlayingStaysStopped() {
+        activateBook()
+        vlc(.error, readBytes: 0, playedBuffers: 0, timeMs: 0)
+        assertErrorStaysStopped(neverPlayedMessage)
+        XCTAssertEqual(service.audiobookSession?.lastSyncDate, bookOpened, "nothing played: no place is sent")
+    }
+
+    /// As Android's Playing → Error syncNow(): the book's place is sent once, where it was,
+    /// not the dead player's time.
+    func testBookErrorAfterPlayingSendsItsPlaceOnce() throws {
+        activateBook()
+        service.audiobookGlobalTime = 42
+        vlc(.error, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
+
+        service.syncState()
+        let session = try XCTUnwrap(service.audiobookSession)
+        XCTAssertEqual(session.lastSyncedGlobalTime, 42, accuracy: 0.001)
+        let sent = session.lastSyncDate
+        XCTAssertNotEqual(sent, bookOpened, "the place is sent")
+
+        stub.stubState = .stopped
+        service.syncState()
+        XCTAssertEqual(session.lastSyncDate, sent, "only once")
+    }
+
+    /// Set when the book opens: XCTest makes every test's instance up front, long before it runs.
+    private var bookOpened = Date.distantPast
+
+    private func activateBook() {
+        let host = URL(string: "http://127.0.0.1:9")!
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        let file = AudiobookTimeline.File(index: 0, startOffset: 0, duration: 60, contentPath: "/file")
+        let book = Audiobook(id: "ba2o", libraryItemId: "ba2o", libraryId: "L", title: "Book", updatedAt: 0)
+        service.currentChannel = nil
+        service.playbackSource = .audiobook(book)
+        service.audiobookSession = AudiobookSession(book: book, sessionID: "", timeline: AudiobookTimeline(files: [file], chapters: []),
+                                                    api: AudiobookshelfAPI(host: host, auth: auth), startFile: file, startGlobalTime: 0,
+                                                    isOffline: true)
+        bookOpened = Date(timeIntervalSinceNow: -1)
+        service.audiobookSession?.lastSyncDate = bookOpened  // recent: no periodic sync is due
+        service.streamStartTime = Date()
+        service.isActiveSession = true
     }
 
     /// libVLC reports a station it can't open as .error, and .stopped right after.
@@ -424,13 +507,12 @@ final class NeverPlayedStopTests: XCTestCase {
 
     // MARK: - n1y3: the play/pause button (parity-t68.64)
 
-    /// A station that got data and failed before a sound: VLC .error, nothing retries.
+    /// A station that got data and stopped before a sound: nothing retries.
     private func failAfterPlaying() {
         activateRadio(decodedSoFar: 0)
-        vlc(.error, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0)
+        vlc(.stopped, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0)
         service.syncState()
-        XCTAssertEqual(service.error, "Stream playback error")
-        XCTAssertTrue(service.isActiveSession, "precondition: the generic .error branch keeps the session")
+        XCTAssertEqual(service.error, neverPlayedMessage)
     }
 
     func testPauseDuringTheDebounceShowsPlayAndStartsNoStream() {
