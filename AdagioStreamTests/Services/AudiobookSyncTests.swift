@@ -492,6 +492,21 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertNil(bobGone)
     }
 
+    /// beads_mobilemusic-eaqw: an online episode open starts at the newer of the server's place and this user's
+    /// queued one, as a book's; never another user's queued place. The lookup and rule `playPodcastEpisode` uses.
+    @MainActor func testAnOnlineEpisodeOpensAtThisUsersQueuedPlaceOnly() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(name: "bob", userID: "user-bob")
+        let queue = queue([ann, bob])
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show", episodeId: "ep", currentTime: 1800, duration: 3600, lastUpdate: 2), via: ann)
+        let forAnn = await queue.pendingPosition(forBook: "show", episodeId: "ep", via: ann)
+        let forBob = await queue.pendingPosition(forBook: "show", episodeId: "ep", via: bob)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: forAnn, saved: 600, listPlace: 600, total: 3600), 1800, "Ann's queued place beats the server's older one")
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: forAnn, saved: 2400, listPlace: 600, total: 3600), 2400, "the server's newer place beats it")
+        XCTAssertNil(forBob)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: forBob, saved: 600, listPlace: 600, total: 3600), 600, "Bob never opens at Ann's place")
+    }
+
     /// A version before 287 stored no owner. It is an account's while no other account is on its
     /// host, and goes only to a server that has the item (Android's rule, second review point 7).
     func testAPlaceFromAnOlderVersion() async throws {
