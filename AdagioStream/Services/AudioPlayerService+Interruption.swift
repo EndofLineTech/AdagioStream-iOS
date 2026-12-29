@@ -1027,6 +1027,7 @@ extension AudioPlayerService {
         // would save that. The hold is the place they save (and show) meanwhile.
         if hasSeek, let elapsedSeconds, let source = playbackSource {
             sleepHold = SleepHold(itemKey: SleepTimer.itemKey(source), position: elapsedSeconds, atEnd: false)
+            trackElapsed = elapsedSeconds
         }
         // S1: a track that follows by itself keeps playbackGeneration, so also check
         // the resumed track is still current before seeking.

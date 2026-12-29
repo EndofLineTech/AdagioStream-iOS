@@ -216,7 +216,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// 0.0 when in radio mode or when no track is playing.
     /// Updated every timer tick (0.5–3s) from VLC; the UI seek bar reads this
     /// and uses its own local @State while scrubbing so it doesn't fight the timer.
-    @Published public internal(set) var trackElapsed: Double = 0.0
+    @Published public internal(set) var trackElapsed: Double = 0.0 {
+        // The song's place for Play with nothing loaded (beads_mobilemusic-vb7j). stop() clears the song first, so keeps it.
+        didSet { if let id = currentTrack?.id { LastPlayedItem.savePlace(trackElapsed, trackID: id) } }
+    }
 
     /// Duration in seconds of the active library track.
     /// Nil when unknown (radio, or library track whose duration is not yet parsed).
