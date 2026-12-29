@@ -46,6 +46,11 @@ public actor ABSProgressSyncQueue {
     /// The newest place each account's server took, by account, item and episode. In memory:
     /// a sync that is still running ends with the app; `notFor` keeps what outlives it.
     private var sent: [String: Sent] = [:]
+    /// Every position this app queued this run, by account, item and episode: every live sync is queued
+    /// first, so the server's progress at one of them is this app's, however late it landed, not another
+    /// device's (Android's `ownPlaces`, beads_adagio-kpl5 / buy2, beads_mobilemusic-nr6o).
+    /// ponytail: one number per sync of an item, held for the run; cap it if runs ever last weeks of syncing.
+    private var ownPlaces: [String: Set<Double>] = [:]
     /// The last flush: the next one waits for it, or both would send the same places.
     private var flushing: Task<Bool, Never>?
     /// How many flushes were asked for. For tests.
@@ -67,10 +72,6 @@ public actor ABSProgressSyncQueue {
     /// Since when the file can't be read while unlocked, see `setAsideIfStuck`.
     private var unreadableSince: Date?
     private var setAsideFailed = false
-    /// Places queued in this run, see `ABSProgressUpdate.runKey`: only older ones are checked against the
-    /// server before they go (Android's `readOrder`). ponytail: grows by one per place queued while it isn't
-    /// sent; trimmed at each send.
-    private var queuedThisRun: Set<String> = []
 
     /// A place that can't be sent goes once it is this old (Android's `EXPIRES_AFTER`).
     static let expiresAfter: TimeInterval = 90 * 24 * 60 * 60
@@ -139,7 +140,7 @@ public actor ABSProgressSyncQueue {
     func deleteAll() -> Bool {
         pending = []
         sent = [:]
-        queuedThisRun = []
+        ownPlaces = [:]
         itemsThere = []
         itemsMissing = [:]
         ABSPlaceSalt.forget()
@@ -159,9 +160,9 @@ public actor ABSProgressSyncQueue {
         owned.account = owner.account
         owned.owner = owner.key(for: update.libraryItemId)
         loadIfNeeded()
+        ownPlaces[Self.ownKey(owner.account, update), default: []].insert(update.currentTime)
         guard !isOutdated(owned, []) else { return }
         pending = Self.merge(pending, with: owned)
-        queuedThisRun.insert(owned.runKey)
         persist()
     }
 
@@ -198,6 +199,11 @@ public actor ABSProgressSyncQueue {
         noteSent(Sent(libraryItemId: key.libraryItemId, episodeId: key.episodeId, owner: owner,
                       limit: Int64(date.timeIntervalSince1970 * 1000)))
         settle(accounts)
+    }
+
+    /// The key of `ownPlaces`: an address edit keeps the account.
+    private static func ownKey(_ account: String, _ place: ABSProgressUpdate) -> String {
+        "\(account) \(place.libraryItemId) \(place.episodeId ?? "")"
     }
 
     /// `owner` as stored now: the account after an address edit while it is the same user.
@@ -390,18 +396,26 @@ public actor ABSProgressSyncQueue {
         let batch = Dictionary(grouping: mine) { ABSEpisodeProgressKey(libraryItemId: $0.libraryItemId, episodeId: $0.episodeId) }
             .values.compactMap { $0.max { $0.lastUpdate < $1.lastUpdate } }
         do {
-            // A place left from an earlier run that the server has newer progress for, from another device, is
-            // dropped, not sent (Android's beads_adagio-u5bp, beads_mobilemusic-7vac). Not one queued in this run: a
-            // session sync is stamped with the server's clock, so an older one landing late looks newer (kpl5).
-            // A failed check stops the flush: every place is kept.
+            // A place the server has newer progress for, from another device, is dropped, not sent (Android's
+            // beads_adagio-u5bp, beads_mobilemusic-7vac). Also one queued in this run: an app can stay suspended
+            // for days (parity-4vw, beads_mobilemusic-nr6o). A session sync is stamped with the server's clock, so
+            // this app's own older one landing late looks newer (kpl5): one at a position this app queued this run
+            // doesn't count, see `ownPlaces`. A failed check stops the flush: every place is kept.
             var newest: [ABSProgressUpdate] = []
             for place in batch {
                 let key = ABSEpisodeProgressKey(libraryItemId: place.libraryItemId, episodeId: place.episodeId)
-                if !queuedThisRun.contains(place.runKey), try await api.progressLastUpdate(for: key) ?? 0 > place.lastUpdate { continue }
+                if let there = try await api.progress(for: key), there.lastUpdate ?? 0 > place.lastUpdate,
+                   !(there.currentTime.map { ownPlaces[Self.ownKey(owner.account, place)]?.contains($0) == true } ?? false) {
+                    continue
+                }
                 newest.append(place)
             }
             // A Delete All during the checks: nothing more is sent.
             guard deletedAt == run else { return false }
+            // A newer place the server took during the checks, from a live sync: an older one must not set it back.
+            newest.removeAll { isOutdated($0, accounts) }
+            // Sent now, the server's progress at them is this app's, also when the answer is lost (Android's `sending`).
+            for place in newest { ownPlaces[Self.ownKey(owner.account, place), default: []].insert(place.currentTime) }
             let status = newest.isEmpty ? 200 : try await api.batchUpdateProgress(newest)
             // A Delete All during the request: nothing of it is kept.
             guard deletedAt == run, (200...299).contains(status) else { return false }
@@ -419,7 +433,6 @@ public actor ABSProgressSyncQueue {
                 }
             }
             pending.removeAll { place in mine.contains { $0.isSamePlace(as: place) } }
-            queuedThisRun.subtract(mine.map(\.runKey))
             persist()
             settle(accounts)
             return true
