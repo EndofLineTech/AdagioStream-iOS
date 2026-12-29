@@ -101,6 +101,12 @@ extension AudioPlayerService {
     /// This close to its length an on-demand item has ended, as on Android.
     nonisolated static let itemEndTolerance: TimeInterval = 10
 
+    /// Whether `place` is the end of an item `length` seconds long: then it is finished, as sent,
+    /// shown and skipped (parity-plk, Android's `isItemEnd`). An unknown (0) length has no end.
+    nonisolated static func isItemEnd(_ place: Double, length: Double) -> Bool {
+        length > 0 && length - place <= itemEndTolerance
+    }
+
     /// Whether a stream that stopped at `place` is over, or was cut off. Wrongly
     /// over loses the listener's place; wrongly cut off only asks for Play.
     nonisolated static func hasEnded(at place: Double, serverLength: Double?, playerLength: Double?, isSecondEnd: Bool) -> Bool {

@@ -25,6 +25,25 @@ public struct ChannelGroup: Identifiable, Hashable {
     }
 }
 
+/// A list row of a channel, for `ForEach`. One playlist entry can be in two playlists, so a list
+/// can hold a channel ID twice (beads_mobilemusic-wu6z): `id` is the channel ID, with "#1", "#2"…
+/// after its later copies, so each copy is a row of its own.
+public struct ChannelRow: Identifiable {
+    public let id: String
+    public let channel: Channel
+}
+
+extension Array where Element == Channel {
+    public var rows: [ChannelRow] {
+        var seen: [String: Int] = [:]
+        return map { channel in
+            let copy = seen[channel.id, default: 0]
+            seen[channel.id] = copy + 1
+            return ChannelRow(id: copy == 0 ? channel.id : "\(channel.id)#\(copy)", channel: channel)
+        }
+    }
+}
+
 /// Why a channel screen has nothing to list. A load error comes before
 /// `allGroupsHidden`: an account that failed may be the one whose groups were
 /// shown, and the user needs its error and a Retry. `allGroupsHidden` goes next:

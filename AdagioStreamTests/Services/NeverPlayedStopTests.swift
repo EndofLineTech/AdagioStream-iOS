@@ -38,6 +38,8 @@ final class NeverPlayedStopTests: XCTestCase {
         service.wasAwaitingInitialBuffer = false
         service.error = nil
         service.releaseReconnectGuard()
+        // The shared service keeps the last server answer of an earlier test's probe.
+        service.lastProbeHTTPStatus = nil
 
         // play() (time-shift buffer ended) persists the last-played
         // channel; keep it off the simulator app's real defaults.
@@ -170,7 +172,8 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertNotNil(service.probeStartTime, "Must ask the server before giving up")
     }
 
-    func testRadioErrorAfterPlayingIsNotRetried() {
+    /// hrrk (parity-dgz, as Android retryOrFail("Error")): a station that played and then failed is retried.
+    func testRadioErrorAfterPlayingIsRetried() {
         activateRadio(decodedSoFar: 500)
         vlc(.error, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
 
@@ -178,10 +181,7 @@ final class NeverPlayedStopTests: XCTestCase {
         stub.stubState = .stopped
         service.syncState()
 
-        XCTAssertEqual(service.error, "Stream playback error")
-        XCTAssertNil(service.probeStartTime)
-        XCTAssertFalse(service.isActiveSession)
-        XCTAssertFalse(service.isBuffering)
+        assertRetrying()
     }
 
     // MARK: - Library
@@ -262,23 +262,110 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertFalse(service.isActiveSession)
     }
 
-    func testRadioStoppedAfterRealPlaybackShowsNoError() {
+    // MARK: - hrrk (parity-dgz): a station that played and then dropped is retried, as on Android
+
+    /// Android retryOrFail: Buffering while the server is asked, no error, the retry holds the guard.
+    private func assertRetrying(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(service.error, "No error while retrying", file: file, line: line)
+        XCTAssertTrue(service.isBuffering, "Spinner while retrying", file: file, line: line)
+        XCTAssertFalse(service.isPlaying, file: file, line: line)
+        XCTAssertNotNil(service.probeStartTime, "The server is asked before VLC opens it again", file: file, line: line)
+        XCTAssertTrue(service.buttonPauses, "A retry is on its way: Pause", file: file, line: line)
+    }
+
+    func testRadioStoppedAfterRealPlaybackIsRetried() {
         activateRadio(decodedSoFar: 500)
         vlc(.stopped, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
 
         service.syncState()
 
-        XCTAssertNil(service.error, "Unchanged: a stream that did play keeps the old no-error behaviour")
+        assertRetrying()
     }
 
-    func testRadioEndedAfterRealPlaybackIsSilentNoOp() {
+    func testRadioEndedAfterRealPlaybackIsRetried() {
         activateRadio(decodedSoFar: 500)
         vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
 
         service.syncState()
 
-        XCTAssertNil(service.error)
-        XCTAssertFalse(service.isBuffering)
+        assertRetrying()
+    }
+
+    /// Android StationConnect.MAX_RETRIES (5): the next drop gives up with the server's last answer.
+    func testRadioDropAfterTheLastRetryGivesUp() {
+        for (status, message) in [
+            (nil, "Stream unavailable — try again or switch channels."),
+            (503, "Server error (HTTP 503) — the provider may be having issues. Try again later."),
+        ] as [(Int?, String)] {
+            activateRadio(decodedSoFar: 500)
+            service.vlcZeroByteRetryCount = service.maxVLCZeroByteRetries
+            service.lastProbeHTTPStatus = status  // what the server answered the last retry
+            vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+            service.syncState()
+
+            XCTAssertEqual(service.error, message)
+            XCTAssertFalse(service.isBuffering)
+            XCTAssertNil(service.probeStartTime)
+            XCTAssertNil(service.reconnectInFlightSince)
+            XCTAssertFalse(service.buttonPauses)
+            service.error = nil
+        }
+    }
+
+    /// Data on a retry doesn't reset the count (a stream that plays a moment and drops would retry forever).
+    func testDataOnARetryDoesNotResetTheCount() {
+        for state in [VLCMediaPlayerState.buffering, .playing] {
+            activateRadio(decodedSoFar: 500)
+            service.vlcZeroByteRetryCount = 3
+            vlc(state, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+
+            service.syncState()
+
+            XCTAssertEqual(service.vlcZeroByteRetryCount, 3, "\(state.rawValue)")
+        }
+    }
+
+    /// Android STABLE_PLAYBACK_RESET_MS: 30 s of play resets the count.
+    func testRetryCountResetsAfterThirtySecondsOfPlay() {
+        activateRadio(decodedSoFar: 500)
+        service.vlcZeroByteRetryCount = 3
+        vlc(.playing, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+        service.syncState()
+        service.playingSince = Date().addingTimeInterval(-31)
+
+        service.syncState()
+
+        XCTAssertEqual(service.vlcZeroByteRetryCount, 0)
+    }
+
+    func testANewPickResetsTheRetryCountAndCancelsTheRetry() {
+        activateRadio(decodedSoFar: 500)
+        service.vlcZeroByteRetryCount = 3
+        vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+        service.syncState()
+        let other = Channel(id: "hrrk-other", name: "Other", streamURL: URL(string: "http://127.0.0.1:9/other")!, group: "Test")
+
+        service.play(channel: other)
+
+        XCTAssertNil(service.probeStartTime)
+        XCTAssertEqual(service.vlcZeroByteRetryCount, 0)
+    }
+
+    func testStopOrPauseCancelsTheRetry() {
+        for withdraw in [service.stop, service.pause] {
+            activateRadio(decodedSoFar: 500)
+            vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+            service.syncState()
+            XCTAssertNotNil(service.probeStartTime)
+
+            withdraw()
+
+            XCTAssertNil(service.probeStartTime)
+            XCTAssertNil(service.reconnectInFlightSince)
+            XCTAssertFalse(service.buttonPauses)
+            service.stop()
+        }
     }
 
     /// An Icecast server at its listener cap closes with an empty body: VLC
@@ -337,10 +424,10 @@ final class NeverPlayedStopTests: XCTestCase {
 
     // MARK: - n1y3: the play/pause button (parity-t68.64)
 
-    /// A station that played and then failed: VLC .error, nothing retries.
+    /// A station that got data and failed before a sound: VLC .error, nothing retries.
     private func failAfterPlaying() {
-        activateRadio(decodedSoFar: 500)
-        vlc(.error, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+        activateRadio(decodedSoFar: 0)
+        vlc(.error, readBytes: 120_000, playedBuffers: 0, timeMs: 0, decoded: 0)
         service.syncState()
         XCTAssertEqual(service.error, "Stream playback error")
         XCTAssertTrue(service.isActiveSession, "precondition: the generic .error branch keeps the session")
@@ -385,16 +472,6 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertFalse(service.buttonPauses)
     }
 
-    func testRadioThatEndsAfterPlayingShowsPlay() {
-        activateRadio(decodedSoFar: 500)
-        vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
-
-        service.syncState()
-
-        XCTAssertFalse(service.isPlaying)
-        XCTAssertFalse(service.isActiveSession)
-        XCTAssertFalse(service.buttonPauses, "silent and nothing reconnects: Play, as idle")
-    }
 
     // A reconnect cancelled without releasing its guard showed Pause on what
     // came next, and Play couldn't resume for up to 120 s.

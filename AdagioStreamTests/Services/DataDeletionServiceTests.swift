@@ -139,7 +139,7 @@ final class DeleteAllSendsQueuedPlacesTests: XCTestCase {
 
         await DataDeletionService.sendQueuedPlaces(via: [ann], queue: queue)
 
-        XCTAssertEqual(sent.value, ["GET /api/items/b", "PATCH /api/me/progress/batch/update"])
+        XCTAssertEqual(sent.value, ["GET /api/items/b", "GET /api/me/progress/b", "PATCH /api/me/progress/batch/update"])
         let left = await queue.isEmpty
         XCTAssertTrue(left)
     }
