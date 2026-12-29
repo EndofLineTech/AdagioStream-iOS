@@ -1737,8 +1737,8 @@ public final class ProviderManager: ObservableObject {
         if newValue {
             if !favoriteOrder.contains(where: { favoriteKey($0, sources) == key }) { favoriteOrder.append(key) }
         } else {
-            // Copies in the row (same account or custom playlist) go too, or the row comes back;
-            // so does every ID of the favourite, also of an account that is gone.
+            // Every ID of the favourite goes (its row's, and one of an account that is gone), or the
+            // row comes back; a copy with the same address but another key stays, as on Android.
             let row = favoriteRows().first { $0.ids.contains { favoriteKey($0, sources) == key } }?.ids ?? []
             let ids = Set(row + favoriteOrder.filter { favoriteKey($0, sources) == key })
             for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
@@ -1750,20 +1750,18 @@ public final class ProviderManager: ObservableObject {
 
     public var favoriteChannels: [Channel] { favoriteRows().map(\.channel) }
 
-    /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that
-    /// collapsed into the row (same stream URL), in `favoriteOrder` order. Copies
-    /// within one account and custom-playlist copies collapse; channels of two
-    /// accounts never do, so each account keeps its own star (beads_mobilemusic-00um).
-    /// A custom-playlist copy that knows the channel it was copied from goes only with that
-    /// channel, as on Android (beads_mobilemusic-srbr); one saved without it goes by address.
+    /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that is the
+    /// row's favourite (`favoriteKey`), in `favoriteOrder` order. As on Android's
+    /// FavoritesViewModel, rows merge only by that key: a custom-playlist copy that knows
+    /// the channel it was copied from goes with that channel (beads_mobilemusic-srbr, bj26);
+    /// copies with the same stream URL are each their own row (beads_mobilemusic-m51g).
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let sources = copySources(in: customPlaylistManager.playlists)
         let copies = Dictionary(sources.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        // Deduplicate by stream URL — account channels take priority over custom playlist channels.
-        // `keys`: what the row's channels are favourites of, as Android's favoriteKey: a copy's
-        // channel, else the channel itself. `bySource`: it holds a copy that knows its channel.
-        var rows: [(channel: Channel, ids: [String], keys: Set<String>, bySource: Bool)] = []
+        // `key`: what the row's channel is a favourite of, as Android's favoriteKey: a copy's
+        // channel, else the channel itself. Account channels take priority over copies.
+        var rows: [(channel: Channel, ids: [String], key: String)] = []
         for id in favoriteOrder {
             // As on Android: a copy shows as its channel; a starred channel that isn't shown, such as
             // of a deleted account, as its copy.
@@ -1773,20 +1771,13 @@ public final class ProviderManager: ObservableObject {
             let source = channel.isCustomPlaylist ? sources[channel.id] : nil
             let key = source ?? channel.id
             // ponytail: linear scan, Favorites lists are short
-            if let idx = rows.firstIndex(where: { row in
-                if row.keys.contains(key) { return true }
-                guard source == nil, row.channel.streamURL == channel.streamURL else { return false }
-                if channel.isCustomPlaylist { return true } // saved without its channel: by address, as before
-                return row.channel.isCustomPlaylist ? !row.bySource : row.channel.providerID == channel.providerID
-            }) {
+            if let idx = rows.firstIndex(where: { $0.key == key }) {
                 rows[idx].ids.append(id)
-                rows[idx].keys.insert(key)
-                rows[idx].bySource = rows[idx].bySource || source != nil
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
                     rows[idx].channel = channel
                 }
             } else {
-                rows.append((channel, [id], [key], source != nil))
+                rows.append((channel, [id], key))
             }
         }
         return rows.map { ($0.channel, $0.ids) }
@@ -1846,7 +1837,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func removeFavorite(at offsets: IndexSet) {
-        // Map offsets through the deduped rows to every channel ID each row stands for
+        // Map offsets through the rows to every saved ID each row stands for
         let rows = favoriteRows()
         let idsToRemove = offsets.filter(rows.indices.contains).flatMap { rows[$0].ids }
         for id in idsToRemove {

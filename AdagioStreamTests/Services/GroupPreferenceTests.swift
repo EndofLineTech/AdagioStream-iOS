@@ -847,9 +847,9 @@ final class GroupPreferenceTests: XCTestCase {
         XCTAssertEqual(manager.favoriteChannels.count, 0)
     }
 
-    // MARK: - Exact copies in Favorites (beads_mobilemusic-m4bn)
+    // MARK: - Exact copies in Favorites (beads_mobilemusic-m51g: one row each, as on Android)
 
-    func testRemovingAFavoriteRemovesItsExactCopiesToo() async throws {
+    func testRemovingAFavoriteLeavesItsExactCopies() async throws {
         let favorites = Constants.StorageKeys.favorites
         for useOffsets in [false, true] {
             try await persistence.save(["x", "x#2", "y"], to: favorites)
@@ -860,14 +860,16 @@ final class GroupPreferenceTests: XCTestCase {
                 }
             }
             await manager.loadChannels()
+            XCTAssertEqual(manager.favoriteChannels.map(\.id), ["x", "x#2", "y"])
             let row = manager.favoriteChannels[0]
             if useOffsets {
                 manager.removeFavorite(at: IndexSet(integer: 0))
             } else {
                 await manager.toggleFavorite(row)
             }
-            XCTAssertEqual(manager.favoriteOrder, ["y"])
-            XCTAssertEqual(manager.channels.filter(\.isFavorite).map(\.id), ["y"])
+            XCTAssertEqual(manager.favoriteOrder, ["x#2", "y"])
+            XCTAssertEqual(manager.favoriteChannels.map(\.id), ["x#2", "y"])
+            XCTAssertEqual(manager.channels.filter(\.isFavorite).map(\.id), ["x#2", "y"])
             // Let the unawaited save land before the file is removed.
             try await Task.sleep(nanoseconds: 50_000_000)
         }

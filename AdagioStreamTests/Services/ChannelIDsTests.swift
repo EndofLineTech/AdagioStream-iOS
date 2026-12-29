@@ -470,15 +470,39 @@ final class ChannelIDsTests: XCTestCase {
         await assertFavorites([firstFive.id])
     }
 
-    /// A copy saved without its channel goes with the first channel with its address, as before.
-    func testAPlaylistCopyWithoutItsChannelGoesByAddress() async throws {
+    /// A copy saved without its channel is its own row, as on Android (beads_mobilemusic-m51g):
+    /// never merged by address, and un-starring a channel with its address leaves it.
+    func testAPlaylistCopyWithoutItsChannelIsItsOwnRow() async throws {
         let twin = Provider(name: "Again", type: first.type)
         servers = [first.id: channels("one", 1, 5), twin.id: channels("one", 1, 5)]
-        let (manager, _) = try await starCopy(of: five(of: twin), recordSource: false, [first, twin])
+        let (manager, copy) = try await starCopy(of: five(of: twin), recordSource: false, [first, twin])
         let twinFive = try XCTUnwrap(five(of: twin)(manager))
-        XCTAssertEqual(manager.favoriteChannels.map(\.providerID), [first.id, twin.id])
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [try XCTUnwrap(five(of: first)(manager)).id, twinFive.id, copy.id])
         await manager.toggleFavorite(try XCTUnwrap(five(of: first)(manager)))
-        await assertFavorites([twinFive.id])
+        await assertFavorites([twinFive.id, copy.id])
+        XCTAssertEqual(manager.favoriteChannels.map(\.id), [twinFive.id, copy.id])
+    }
+
+    /// Two copies of one stream saved without their channel are two rows; un-starring one leaves the other.
+    func testTwoPlaylistCopiesOfOneStreamAreTwoRows() async throws {
+        servers = [first.id: channels("one", 1, 5)]
+        let entries = (1...2).map { _ in CustomPlaylistEntry(name: "My five", streamURL: Self.url("one/5")) }
+        playlists = [CustomPlaylist(name: "Mine", groups: [CustomPlaylistGroup(name: "Mine", entries: entries)])]
+        let ids = entries.map(\.id.uuidString)
+        for useOffsets in [false, true] {
+            try await persistence.save(ids, to: Keys.favorites)
+            let manager = await load([first])
+            XCTAssertEqual(manager.favoriteChannels.map(\.id), ids)
+            if useOffsets {
+                manager.removeFavorite(at: IndexSet(integer: 0))
+                try await Task.sleep(nanoseconds: 50_000_000) // the unawaited save
+            } else {
+                await manager.toggleFavorite(try XCTUnwrap(manager.favoriteChannels.first))
+            }
+            await assertFavorites([ids[1]])
+            XCTAssertEqual(manager.favoriteChannels.map(\.id), [ids[1]])
+            XCTAssertEqual(manager.channels.filter(\.isFavorite).map(\.id), [ids[1]])
+        }
     }
 
     func testAnEntrySavedWithoutItsChannelStillReads() throws {
