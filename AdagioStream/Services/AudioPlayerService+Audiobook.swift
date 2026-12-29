@@ -1123,6 +1123,10 @@ extension AudioPlayerService {
                 audiobookSeek = session.isOffline ? nil : .init(place: audiobookGlobalTime)
             }
             updateNowPlayingInfoForAudiobook()
+        } else if !isActiveSession, !session.isLoading {
+            // Paused (also by the sleep timer, or in a call): it waits at the new place, as within
+            // the file. Play opens that file there (beads_mobilemusic-h9wk, Android's zd9v).
+            updateNowPlayingInfoForAudiobook()
         } else {
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
