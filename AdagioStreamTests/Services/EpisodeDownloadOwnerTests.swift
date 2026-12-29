@@ -387,28 +387,69 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
 
     // MARK: A new episode download keeps the user's server place (beads_mobilemusic-v0u5)
 
+    private let show = PodcastShow(id: "show-1", libraryId: "lib", title: "Show", author: nil)
+
+    private func episode(_ id: String) throws -> ABSEpisodeDTO {
+        let file = try JSONDecoder().decode(ABSAudioFileDTO.self, from: Data(#"{"index":0,"ino":"ino","duration":3600}"#.utf8))
+        return ABSEpisodeDTO(id: id, title: "Ep", duration: 3600, audioFile: file)
+    }
+
+    /// Serves `answer` for `path`, `{}` for anything else.
+    private func serve(_ path: String, _ answer: MockURLProtocolHandler.Response) {
+        MockURLProtocolHandler.reset()
+        addTeardownBlock { MockURLProtocolHandler.reset() }
+        MockURLProtocolHandler.responder = { $0.url?.path == path ? answer : .init(json: "{}") }
+    }
+
+    private func downloaded(_ episodeID: String) throws -> AudiobookDownloadRecord {
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: episodeID)
+        made.append((id, "account-a"))
+        return try XCTUnwrap(store.audiobookDownload(forBook: id, accountID: "account-a"))
+    }
+
     /// An episode downloaded while the server has ann's place at 30 min, opened offline with no
     /// server data (the Downloads list, CarPlay, the last item: no list place, no progress on
     /// the episode) starts there, not at 0, so no place queued from 0 moves the server back.
     func testAnEpisodeDownloadedAt30MinResumesOfflineThere() async throws {
-        MockURLProtocolHandler.reset()
-        defer { MockURLProtocolHandler.reset() }
-        MockURLProtocolHandler.responder = { req in
-            req.url?.path == "/api/me/progress/show-1/ep-30"
-                ? .init(json: #"{"currentTime":1800,"lastUpdate":1000,"isFinished":false}"#)
-                : .init(json: "{}")
-        }
-        let file = try JSONDecoder().decode(ABSAudioFileDTO.self, from: Data(#"{"index":0,"ino":"ino","duration":3600}"#.utf8))
-        let episode = ABSEpisodeDTO(id: "ep-30", title: "Ep", duration: 3600, audioFile: file)
-        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-30")
-        made.append((id, "account-a"))
-        await AudiobookshelfLibraryViewModel.downloadEpisode(episode, show: PodcastShow(id: "show-1", libraryId: "lib", title: "Show", author: nil),
-                                                            using: manager, via: ann)
-        let row = try XCTUnwrap(store.audiobookDownload(forBook: id, accountID: "account-a"))
+        serve("/api/me/progress/show-1/ep-30", .init(json: #"{"currentTime":1800,"lastUpdate":1000,"isFinished":false}"#))
+        await AudiobookshelfLibraryViewModel.downloadEpisode(try episode("ep-30"), show: show, using: manager, via: ann)
+        let row = try downloaded("ep-30")
         let resume = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: row, users: await ann.auth.users(), total: 3600)
         XCTAssertEqual(resume, 1800, accuracy: 0.001)
         let bobsResume = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: row, users: await bob.auth.users(), total: 3600)
         XCTAssertEqual(bobsResume, 0, accuracy: 0.001, "never another user's place")
+    }
+
+    func testAnEpisodeWithNoServerPlaceStillDownloadsWithNoPlace() async throws {
+        serve("/api/me/progress/show-1/ep-new", .init(json: "Not Found", statusCode: 404))
+        await AudiobookshelfLibraryViewModel.downloadEpisode(try episode("ep-new"), show: show, using: manager, via: ann)
+        let row = try downloaded("ep-new")
+        XCTAssertEqual(row.status, .downloading)
+        XCTAssertNil(row.currentTime)
+    }
+
+    func testAFinishedEpisodeSavesPlace0() async throws {
+        serve("/api/me/progress/show-1/ep-done", .init(json: #"{"currentTime":2000,"lastUpdate":1000,"isFinished":true}"#))
+        await AudiobookshelfLibraryViewModel.downloadEpisode(try episode("ep-done"), show: show, using: manager, via: ann)
+        XCTAssertEqual(try downloaded("ep-done").currentTime, 0)
+    }
+
+    func testDownloadAllReadsEveryPlaceOnce() async throws {
+        serve("/api/me", .init(json: #"{"mediaProgress":[{"libraryItemId":"show-1","episodeId":"ep-a","currentTime":600,"lastUpdate":1},{"libraryItemId":"show-1","episodeId":"ep-b","currentTime":3000,"lastUpdate":1,"isFinished":true}]}"#))
+        await AudiobookshelfLibraryViewModel.downloadEpisodes(try ["ep-a", "ep-b", "ep-c"].map(episode), show: show, using: manager, via: ann)
+        XCTAssertEqual(try downloaded("ep-a").currentTime, 600)
+        XCTAssertEqual(try downloaded("ep-b").currentTime, 0, "finished")
+        XCTAssertNil(try downloaded("ep-c").currentTime, "no place on the server")
+        let reads = MockURLProtocolHandler.capturedRequests.compactMap(\.url?.path).filter { $0.hasPrefix("/api/me") }
+        XCTAssertEqual(reads, ["/api/me"])
+    }
+
+    func testDownloadAllStartsWithNoPlaceWhenTheReadFails() async throws {
+        serve("/api/me", .init(json: "boom", statusCode: 500))
+        await AudiobookshelfLibraryViewModel.downloadEpisodes(try ["ep-x"].map(episode), show: show, using: manager, via: ann)
+        let row = try downloaded("ep-x")
+        XCTAssertEqual(row.status, .downloading)
+        XCTAssertNil(row.currentTime)
     }
 
     // MARK: Task descriptions (r1kr)
