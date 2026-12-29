@@ -727,7 +727,8 @@ public final class ProviderManager: ObservableObject {
         }
         // parity-9f5: its starred By Source groups ("account — group") go with it, else the export names it.
         await loadFavoriteGroupOrder()
-        let prefixes = deleted.map { $0.name + " — " }
+        // Not a name another remaining account still has: its By Source keys are the same.
+        let prefixes = deleted.filter { d in !providers.contains { $0.name == d.name } }.map { $0.name + " — " }
         let kept = favoriteGroupOrder.filter { group in !prefixes.contains { group.hasPrefix($0) } }
         if kept != favoriteGroupOrder {
             favoriteGroupOrder = kept

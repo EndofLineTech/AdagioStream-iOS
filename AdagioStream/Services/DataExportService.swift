@@ -200,7 +200,12 @@ public struct DataExportService {
         if let account = providers.first(where: { $0.name == name }) { return exportedAccountName(account) }
         // The longest, as one account's name can start another's.
         let source = providers.filter { name.hasPrefix($0.name + " — ") }.max { $0.name.count < $1.name.count }
-        guard let source else { return exportedChannelName(name) }
+        guard let source else {
+            // Leftover of a deleted or renamed account: its old name can be a host, so scrub the part before " — " as a name.
+            guard let split = name.range(of: " — ") else { return exportedChannelName(name) }
+            return exportedChannelName(String(name[..<split.lowerBound])) + " — "
+                + exportedChannelName(String(name[split.upperBound...]))
+        }
         return exportedAccountName(source) + " — " + exportedChannelName(String(name.dropFirst(source.name.count + 3)))
     }
 

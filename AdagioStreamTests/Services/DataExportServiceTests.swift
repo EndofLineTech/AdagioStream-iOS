@@ -50,6 +50,12 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertFalse(json.contains("://"))
     }
 
+    /// A starred By Source group of a gone account does not export that account's host.
+    func testALeftoverSourceGroupExportsNoHost() {
+        XCTAssertEqual(DataExportService.exportedGroupName("tv.example.com — News", []), "Shared Stream — News")
+        XCTAssertEqual(DataExportService.exportedGroupName("Old — News", []), "Old — News")
+    }
+
     /// beads_mobilemusic-gyx9 (channel-ID spec, Q1): old M3U IDs that were not moved hash a login, so the
     /// export leaves them out: favourites, the startup stream, the CarPlay station and playlist entries.
     @MainActor
