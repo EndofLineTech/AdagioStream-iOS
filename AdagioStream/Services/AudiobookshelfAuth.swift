@@ -404,10 +404,14 @@ public actor AudiobookshelfAuth {
         }
     }
 
-    /// The account was deleted.
+    /// The account was deleted: also a synced copy an older version left, which the move to this
+    /// device (`KeychainSyncMigrator.moveTokensToThisDevice`) would otherwise bring back.
     func deleteTokens() {
         tokens = nil
-        TokenOwners.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.delete(tokenStoreKey) {
+            clearTokens(tokenStoreKey)
+            KeychainService.delete(for: tokenStoreKey)
+        }
     }
 
     /// Delete All My Data. `clear` is a test seam.

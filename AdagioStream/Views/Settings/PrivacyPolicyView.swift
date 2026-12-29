@@ -13,7 +13,7 @@ struct PrivacyPolicyView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     dataItem(
                         title: "Provider Credentials",
-                        detail: "Server URLs, usernames, and passwords you enter for Xtream Codes, Navidrome/Subsonic, and Audiobookshelf accounts are stored securely in the iOS Keychain. If you use iCloud Keychain, they sync to your other Apple devices. M3U accounts store only the playlist URL — no username or password."
+                        detail: "Server URLs, usernames, and passwords you enter for Xtream Codes, Navidrome/Subsonic, and Audiobookshelf accounts are stored securely in the iOS Keychain. If you use iCloud Keychain, they sync to your other Apple devices. M3U accounts store only the playlist URL, which can include a login, and it syncs the same way."
                     )
                     dataItem(
                         title: "Favorites and Playlists",
@@ -88,7 +88,7 @@ struct PrivacyPolicyView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     dataItem(
                         title: "Access",
-                        detail: "All your data is stored locally. You can view your accounts, favorites, playlists, and settings directly in the app."
+                        detail: "Your data is stored on your device, and your accounts also in iCloud Keychain if you use it. You can view your accounts, favorites, playlists, and settings directly in the app."
                     )
                     dataItem(
                         title: "Data Portability",
@@ -96,7 +96,7 @@ struct PrivacyPolicyView: View {
                     )
                     dataItem(
                         title: "Erasure",
-                        detail: "You can delete all app data from Settings, which also removes your accounts from iCloud Keychain, or by uninstalling the app."
+                        detail: "You can delete all app data from Settings, which also removes your accounts from iCloud Keychain, or by uninstalling the app. iOS may keep Keychain entries after the app is uninstalled; Delete All My Data removes them."
                     )
                     dataItem(
                         title: "Rectification",
@@ -109,7 +109,7 @@ struct PrivacyPolicyView: View {
             }
 
             Section {
-                Text("Your accounts (server addresses, usernames, and passwords) sync through iCloud Keychain, end-to-end encrypted by Apple, if you use it. Audiobookshelf sign-in tokens stay on each device. Everything else is stored on your device only. Nothing goes to us, and there is no server-side storage. Data persists until you delete it or uninstall the app.")
+                Text("Your accounts (server addresses, usernames, passwords, and M3U playlist addresses, which can include a login) sync through iCloud Keychain, end-to-end encrypted by Apple, if you use it. Audiobookshelf sign-in tokens stay on each device. Everything else is stored on your device only. Nothing goes to us, and there is no server-side storage. Data persists until you delete it or uninstall the app.")
                     .font(.subheadline)
             } header: {
                 Text("Data Retention")

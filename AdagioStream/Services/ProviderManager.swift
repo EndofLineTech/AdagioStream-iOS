@@ -380,6 +380,7 @@ public final class ProviderManager: ObservableObject {
 
     public func loadProviders() async {
         defer { didHydrateProviders = true }
+        let shownFromCopy = accountsGoneFromICloud  // not the list's: none was deleted elsewhere
         let data: Data?
         do {
             data = try await store.read()
@@ -423,7 +424,12 @@ public final class ProviderManager: ObservableObject {
                 category: .providers
             )
         }
+        // An account deleted on another device: its sign-in here goes too (beads_mobilemusic-9per).
+        // Only from a list fully read, else an account not understood would lose its sign-in.
+        let deletedElsewhere = stored != nil && undecodableProviders.isEmpty && !shownFromCopy
+            ? providers.filter { old in !decoded.contains { $0.id == old.id } } : []
         providers = decoded
+        for provider in deletedElsewhere { await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens() }
         accountsProblem = stored == nil || (decoded.isEmpty && !undecodableProviders.isEmpty) ? .undecodable : nil
         giveOwnerlessDownloadsToTheOnlyABSAccount()
     }
@@ -715,15 +721,15 @@ public final class ProviderManager: ObservableObject {
         return true
     }
 
-    /// What a delete removes besides the account itself: its guide, its downloads and, with `signIns`,
-    /// its sign-in. Sign-ins are synced to every device, so only a delete that syncs removes them.
-    private func forget(_ deleted: [Provider], signIns: Bool = true) async {
+    /// What a delete removes besides the account itself: its guide, its downloads and its sign-in,
+    /// which is on this device only (beads_mobilemusic-9per).
+    private func forget(_ deleted: [Provider]) async {
         for provider in deleted {
             removeEPG(for: provider.id)
             // Its downloads go, finished or not, as on Android: no account would ever use them again. Unsent
             // places stay (`ABSProgressSyncQueue`): only the same user added again takes them.
             deleteDownloads(provider.id.uuidString)
-            if signIns { await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens() }
+            await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
         }
         // parity-9f5: its starred By Source groups ("account — group") go with it, else the export names it.
         await loadFavoriteGroupOrder()
@@ -962,8 +968,8 @@ public final class ProviderManager: ObservableObject {
     }
 
     /// parity-373 Remove: the accounts are removed here too, as a delete of each removes them,
-    /// but only on this device: nothing is written to iCloud, where the list is gone already, and
-    /// the synced sign-ins stay. A list that came back
+    /// but only on this device: nothing is written to iCloud, where the list is gone already. Their
+    /// sign-ins go, as they are on this device only. A list that came back
     /// meanwhile is read instead. False, with `error` set and nothing changed, when it can't be read.
     @discardableResult
     func removeAccountsGoneFromICloud() async -> Bool {
@@ -988,8 +994,7 @@ public final class ProviderManager: ObservableObject {
         undecodableProviders = []
         accountsProblem = nil
         accountsGoneFromICloud = false
-        // Only this device: the sign-ins are synced (no copy on this device only), so they stay.
-        await forget(gone, signIns: false)
+        await forget(gone)
         return true
     }
 

@@ -206,6 +206,29 @@ final class AudiobookshelfAuthTests: XCTestCase {
         XCTAssertNotEqual(items.first?[kSecAttrSynchronizable as String] as? Bool, true)
     }
 
+    /// beads_mobilemusic-9per: deleting the account also deletes a synced copy an older version
+    /// left, so the move to this device can't bring it back.
+    func testDeletingTheAccountAlsoDeletesASyncedCopy() async throws {
+        let id = "9per-\(UUID().uuidString)"
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: "abs.tokens.\(id)",
+        ]
+        var synced = base
+        synced[kSecAttrSynchronizable as String] = true
+        synced[kSecValueData as String] = Data("old".utf8)
+        let added = SecItemAdd(synced as CFDictionary, nil)
+        guard added == errSecSuccess else { throw XCTSkip("No synced items here: \(added)") }
+        addTeardownBlock { KeychainService.delete(for: "abs.tokens.\(id)") }
+        let auth = AudiobookshelfAuth(host: URL(string: "https://abs.example.com")!, username: "alice",
+                                      password: "sesame", providerID: id, session: session)
+        await auth.deleteTokens()
+        var query = base
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
+    }
+
     // MARK: - 401 on an authed request → refresh → retry succeeds
 
     func testAuthorizedRequestRetriesAfter401() async throws {
