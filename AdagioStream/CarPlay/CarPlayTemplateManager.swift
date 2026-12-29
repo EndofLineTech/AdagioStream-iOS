@@ -1026,11 +1026,14 @@ class CarPlayTemplateManager: NSObject {
     /// and the old radio branch's button silently no-op'd every tap since its
     /// handler guards on `currentChannel` (nil for books). No Up Next either:
     /// chapter/episode skip already works via the standard next/prev track
-    /// remote commands (MPRemoteCommandCenter), so no extra CarPlay button is
-    /// needed beyond the built-in play/pause/skip transport.
+    /// remote commands (MPRemoteCommandCenter). One button: the system's
+    /// speed button, cycling the app's speeds, as Android's (parity-8ce).
     private func updateNowPlayingButtonsForAudiobook(_ nowPlaying: CPNowPlayingTemplate) {
         nowPlaying.isUpNextButtonEnabled = false
-        nowPlaying.updateNowPlayingButtons([])
+        let speed = CPNowPlayingPlaybackRateButton { [weak self] _ in
+            Task { @MainActor in self?.audioPlayer.cycleAudiobookPlaybackRate() }
+        }
+        nowPlaying.updateNowPlayingButtons([speed])
     }
 
     private static func renderSFSymbol(_ name: String, size: CGSize) -> UIImage {

@@ -124,7 +124,7 @@ extension AudioPlayerService {
             artwork = currentArtwork
             source = "channelNameOverlay"
         } else if let track = sxmService.currentTrack,
-                  !(SXMSportsPriority.preferScores && ESPNScoreService.shared.gamesByChannel[channel.id] != nil) {
+                  !SXMSportsPriority.gameOutranksTrack(ESPNScoreService.shared.gamesByChannel[channel.id], preferScores: SXMSportsPriority.preferScores) {
             title = track.title
             artist = track.artistDisplay
             artwork = artworkDisplayMode == .coverArt ? (sxmArtwork ?? currentArtwork) : currentArtwork
@@ -244,8 +244,11 @@ extension AudioPlayerService {
     // MARK: - Remote Commands
 
     /// Seek requested by the lock-screen / CarPlay scrubber. Registration and
-    /// the library-mode gate live in RemoteCommandConfigurator (aqz.3).
+    /// the source gate live in RemoteCommandConfigurator (aqz.3). A book's
+    /// position is book-global, so it goes through the in-app book seek: the
+    /// right file of a multi-file book, and the place saved (parity-1yf).
     internal func seekFromRemoteCommand(toSeconds positionSeconds: Double) {
+        if case .audiobook = playbackSource { return seekAudiobook(toGlobal: positionSeconds) }
         seek(to: positionSeconds)
     }
 }

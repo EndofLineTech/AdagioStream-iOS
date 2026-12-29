@@ -155,6 +155,22 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
         XCTAssertEqual(Set(manager.audiobookDownloads.map(\.downloadKey)).count, manager.audiobookDownloads.count, "list keys are unique")
     }
 
+    // MARK: Deleting an account (beads_mobilemusic-vlhf, Android beads_adagio-295)
+
+    func testDeletingAnAccountDeletesOnlyItsDownloads() throws {
+        let done = try saveEpisode(episode: "ep-1", owner: "account-a")
+        let inFlight = try saveEpisode(episode: "ep-2", owner: "account-a", status: .downloading)
+        let others = try saveEpisode(episode: "ep-1", owner: "account-b")   // same server's item, another account
+        let ownerless = try saveEpisode(episode: "ep-1", owner: nil)
+        manager.deleteAllForAccount("account-a")
+        XCTAssertFalse(try isOnDevice(done, owner: "account-a"))
+        XCTAssertNil(try store.audiobookDownload(forBook: inFlight, accountID: "account-a"))
+        XCTAssertTrue(try isOnDevice(others, owner: "account-b"))
+        XCTAssertTrue(try isOnDevice(ownerless, owner: nil))
+        XCTAssertEqual(manager.audiobookDownloads.map(\.accountID).sorted { ($0 ?? "") < ($1 ?? "") }, [nil, "account-b"],
+                       "the storage screen's list updates")
+    }
+
     // MARK: Start / retry (r1kr)
 
     func testDownloadRecordsTheAccountItWasDownloadedWith() throws {

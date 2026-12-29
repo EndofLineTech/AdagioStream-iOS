@@ -98,6 +98,12 @@ public struct AudiobookChapter: Codable, FetchableRecord, PersistableRecord, Equ
     /// Chapter length in seconds (`end - start`), clamped to ≥ 0 so a bad/missing
     /// `end` in the payload can't produce a negative duration. bug 4xw.4.
     public var duration: Double { max(0, end - start) }
+
+    /// Now Playing chapter list title (parity-3t0, Android `chapterRows`):
+    /// a blank title reads "Chapter N", N = `index` + 1.
+    public func listTitle(index: Int) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Chapter \(index + 1)" : title
+    }
 }
 
 // MARK: - DTO Layer
@@ -178,7 +184,7 @@ public struct ABSLibraryItemDTO: Decodable {
             coverPath: coverPath,
             currentTime: progress?.currentTime ?? 0,
             progress: progress?.progress ?? 0,
-            isFinished: progress?.isFinished ?? false,
+            isFinished: progress?.countsAsFinished ?? false,
             lastUpdate: progress?.lastUpdate ?? 0,
             updatedAt: updatedAt
         )
@@ -385,6 +391,16 @@ public struct ABSMediaProgressDTO: Decodable {
     }
 
     enum CodingKeys: String, CodingKey { case libraryItemId, episodeId, currentTime, progress, isFinished, lastUpdate }
+
+    /// Finished: the server's flag, or within 10 s of the end (`AudioPlayerService.isItemEnd`), as the
+    /// last sync may come just before it. For badges, Continue Listening, Resume and auto-play alike
+    /// (parity-plk). Not a percentage: 1% of a long episode is minutes.
+    public var countsAsFinished: Bool {
+        if isFinished == true { return true }
+        guard let fraction = progress, fraction > 0 else { return false }
+        // The record has no length, but these two give it.
+        return fraction >= 1 || currentTime.map { $0 > 0 && AudioPlayerService.isItemEnd($0, length: $0 / fraction) } ?? false
+    }
 }
 
 // MARK: - Offline progress update (E3 / mkj.2; episodeId added E1 / yha.4)
@@ -834,11 +850,7 @@ public struct PodcastPlaybackContext: Equatable {
     /// episode is minutes. `nil` progress (never started, or a failed/absent
     /// fetch) is unplayed — never finished. Pure.
     public static func isFinished(_ progress: ABSMediaProgressDTO?) -> Bool {
-        guard let progress else { return false }
-        if progress.isFinished == true { return true }
-        guard let fraction = progress.progress, fraction > 0 else { return false }
-        // The record has no length, but these two give it.
-        return fraction >= 1 || progress.currentTime.map { $0 > 0 && $0 / fraction - $0 <= 10 } ?? false
+        progress?.countsAsFinished ?? false
     }
 }
 
@@ -921,7 +933,7 @@ public struct PodcastEpisodeEntry: Equatable, Identifiable {
 
     /// Progress fraction 0.0-1.0 for the badge/bar.
     public var progress: Double { activeProgress?.progress ?? 0 }
-    public var isFinished: Bool { activeProgress?.isFinished ?? false }
+    public var isFinished: Bool { activeProgress?.countsAsFinished ?? false }
     /// Absolute resume position in seconds — what a Continue-Listening tap
     /// passes to `playPodcastEpisode(listPlace:)`. `nil` when unplayed.
     public var resumeTime: Double? { activeProgress?.currentTime }

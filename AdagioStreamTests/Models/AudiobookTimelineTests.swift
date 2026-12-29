@@ -177,4 +177,13 @@ final class AudiobookTimelineTests: XCTestCase {
         XCTAssertEqual(offset, 350, accuracy: 0.001)
         XCTAssertEqual(tl.chapters.first?.id, "li_x#0")
     }
+
+    // parity-3t0: Now Playing chapter list rows (Android chapterRows) — a blank
+    // title reads "Chapter N" (1-based).
+    func testChapterListTitleFallsBackToItsNumber() {
+        let named = AudiobookChapter(id: "b#0", bookId: "b", title: "Prologue", start: 0, end: 10)
+        let blank = AudiobookChapter(id: "b#1", bookId: "b", title: "  ", start: 10, end: 20)
+        XCTAssertEqual(named.listTitle(index: 0), "Prologue")
+        XCTAssertEqual(blank.listTitle(index: 1), "Chapter 2")
+    }
 }

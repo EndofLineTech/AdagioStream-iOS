@@ -153,6 +153,19 @@ extension AudioPlayerService {
     public func setPlaybackRate(_ rate: Float) {
         AudioPlayerService.playbackRate = rate
         applyPlaybackRateToPlayer()
+        updateNowPlayingInfoForAudiobook()  // the lock screen moves at the new speed
+    }
+
+    /// The menu step after `rate`, wrapping; the first step when `rate` is off
+    /// the menu. Android's `cycleSpeed` (parity-8ce): CarPlay's speed button.
+    static func nextPlaybackRate(after rate: Float) -> Float {
+        let index = playbackRateSteps.firstIndex { abs($0 - rate) < 0.01 } ?? -1
+        return playbackRateSteps[(index + 1) % playbackRateSteps.count]
+    }
+
+    /// CarPlay's speed button: the next speed, saved like one picked in the app.
+    public func cycleAudiobookPlaybackRate() {
+        setPlaybackRate(Self.nextPlaybackRate(after: Self.playbackRate))
     }
 
     /// Re-applies the persisted rate to `mediaPlayer.rate`. Called after every
@@ -176,7 +189,7 @@ extension AudioPlayerService {
         guard total > 0 else { return override ?? sessionCurrentTime ?? bookCurrentTime }
         if let override { return override >= total - SleepTimer.endTolerance ? 0 : override }
         let position = sessionCurrentTime ?? bookCurrentTime
-        return position >= total - itemEndTolerance ? 0 : position
+        return isItemEnd(position, length: total) ? 0 : position
     }
 
     /// Offline resume for a downloaded book (beads_mobilemusic-gsvg): an explicit override, else
@@ -195,10 +208,11 @@ extension AudioPlayerService {
         resumePosition(override: here, sessionCurrentTime: maxIgnoringNil(pending, saved), bookCurrentTime: listPlace ?? 0, total: total)
     }
 
-    /// `timeListened` for a sync: seconds advanced since the last sync, clamped
-    /// to ≥ 0 so a backward seek never reports negative listen time.
-    static func timeListened(sinceLastSynced last: Double, currentGlobal: Double) -> Double {
-        max(0, currentGlobal - last)
+    /// `timeListened` for a sync: real seconds played from the last synced place `last` to `place`,
+    /// at `rate`. Never below 0 (a backward seek), never more than `elapsed`, the time since the last
+    /// sync. A seek passes the place before it, so the skipped part isn't listened (parity-b0w).
+    static func timeListened(from last: Double, to place: Double, rate: Double, elapsed: TimeInterval) -> Double {
+        max(0, min((place - last) / rate, elapsed))
     }
 
     /// The larger of two optional positions, ignoring `nil`. Used to prefer an
@@ -649,6 +663,7 @@ extension AudioPlayerService {
         // podcast episodes (audiobookSession.book is the episode-shaped
         // Audiobook record for a podcast — see AudiobookSessionKind).
         playbackSource = .audiobook(session.book)
+        remoteCommands.update(for: playbackSource)  // the whole item can be scrubbed (parity-1yf)
         // Offline: contentPath is an absolute local file path → play it directly.
         if session.isOffline {
             startAudiobookStream(url: URL(fileURLWithPath: file.contentPath), seekTo: fileOffset)
@@ -1002,6 +1017,8 @@ extension AudioPlayerService {
     /// within the current file. Reuses `AudiobookTimeline.locate`.
     public func seekAudiobook(toGlobal t: Double) {
         guard let session = audiobookSession, let located = session.timeline.locate(global: t) else { return }
+        settleAudiobookTarget()  // as a sync reads it
+        let listenedTo = audiobookCurrentGlobalTime  // the jump isn't listened (Android's seekTo)
         movingOnSince = nil
         chosenNext = nil  // back into this item, instead of what comes next
         audiobookGlobalTime = located.file.startOffset + located.fileOffset
@@ -1027,7 +1044,7 @@ extension AudioPlayerService {
         } else {
             loadAudiobookFile(located.file, fileOffset: located.fileOffset)
         }
-        syncAudiobookProgress(force: true)
+        syncAudiobookProgress(force: true, listenedTo: listenedTo)
     }
 
     struct AudiobookSeek {
@@ -1091,12 +1108,15 @@ extension AudioPlayerService {
     /// Each place is in the offline queue before it is sent: a failed send, or one the app ends
     /// waiting for, leaves it there. An item's places go out one at a time, the newest only
     /// (`PlaceSends`, beads_mobilemusic-x28s). `isLast`: the item is left, so it goes at once.
+    /// `listenedTo`: where listening stopped, when that isn't the place (a seek).
     @discardableResult
-    internal func syncAudiobookProgress(force: Bool = false, isLast: Bool = false) -> Task<Void, Never>? {
+    internal func syncAudiobookProgress(force: Bool = false, isLast: Bool = false, listenedTo: Double? = nil) -> Task<Void, Never>? {
         guard let session = audiobookSession else { return nil }
         settleAudiobookTarget()
         let global = audiobookCurrentGlobalTime
-        let listened = AudioPlayerService.timeListened(sinceLastSynced: session.lastSyncedGlobalTime, currentGlobal: global)
+        let listened = AudioPlayerService.timeListened(from: session.lastSyncedGlobalTime, to: listenedTo ?? global,
+                                                       rate: Double(AudioPlayerService.playbackRate),
+                                                       elapsed: Date().timeIntervalSince(session.lastSyncDate))
         let duration = session.timeline.totalDuration
         session.lastSyncedGlobalTime = global
         session.lastSyncDate = Date()
@@ -1123,7 +1143,7 @@ extension AudioPlayerService {
         // Routes through `progressKey` (E2 / 72i.1) so a podcast episode's
         // queued update carries `episodeId`; a book's is unchanged (nil).
         let key = session.progressKey
-        let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: duration > 0 && global >= duration - 1.0)
+        let update = key.progressUpdate(currentTime: global, duration: duration, isFinished: Self.isItemEnd(global, length: duration))
         let enqueue = enqueuePlace(update, via: api)
         if session.isOffline { return enqueue }
 
@@ -1243,6 +1263,7 @@ extension AudioPlayerService {
         audiobookGlobalTime = 0
         currentChapter = nil
         playbackSource = nil   // uxa.1: mirror into PlaybackSource seam (matches stop()'s d6q.7 clear)
+        remoteCommands.update(for: nil)
     }
 
     /// Before the session is replaced or stopped: sends (or queues) its last place, then closes
@@ -1274,14 +1295,23 @@ extension AudioPlayerService {
         let rate: Double = isPlaying ? Double(AudioPlayerService.playbackRate) : 0.0
         let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
 
-        let info = NowPlayingInfoBuilder.info(for: .init(
-            title: title, artist: startsAfterCall ? Self.startsAfterCallText : session.book.author ?? "", albumTitle: session.book.title,
-            isLive: false, rate: rate, elapsed: global,
+        var info = NowPlayingInfoBuilder.info(for: .init(
+            title: title, artist: Self.audiobookStatusLine(error: error, startsAfterCall: startsAfterCall, author: session.book.author),
+            albumTitle: session.book.title, isLive: false, rate: rate, elapsed: global,
             duration: session.timeline.totalDuration, artwork: currentTrackArtwork
         ))
+        // The chosen speed while paused too: CarPlay's speed button shows it.
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(AudioPlayerService.playbackRate)
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = state
+    }
+
+    /// The artist line of a book or episode: why it is paused or failed takes it
+    /// over while that shows, then the author returns (parity-1yf, Android's
+    /// `pausedMessage ?: author`). Same order as the mini player.
+    nonisolated static func audiobookStatusLine(error: String?, startsAfterCall: Bool, author: String?) -> String {
+        error ?? (startsAfterCall ? startsAfterCallText : author ?? "")
     }
 
     /// Loads the book cover into `currentTrackArtwork` for the lock screen /

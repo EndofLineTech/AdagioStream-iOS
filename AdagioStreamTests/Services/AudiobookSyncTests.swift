@@ -51,16 +51,31 @@ final class AudiobookSyncTests: XCTestCase {
     // MARK: - timeListened delta
 
     func testTimeListenedIsForwardDelta() {
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 100, currentGlobal: 120), 20, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 100, to: 120, rate: 1, elapsed: 30), 20, accuracy: 0.001)
     }
 
     func testTimeListenedClampsBackwardSeekToZero() {
         // Seeking backward must never report negative listen time.
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 200, currentGlobal: 150), 0, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 200, to: 150, rate: 1, elapsed: 30), 0, accuracy: 0.001)
     }
 
     func testTimeListenedZeroWhenNoProgress() {
-        XCTAssertEqual(AudioPlayerService.timeListened(sinceLastSynced: 300, currentGlobal: 300), 0, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 300, to: 300, rate: 1, elapsed: 30), 0, accuracy: 0.001)
+    }
+
+    /// parity-b0w: listened is real time. At 2x, 40 s of the book are 20 s; never more than the time gone by.
+    func testTimeListenedIsRealTime() {
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 100, to: 140, rate: 2, elapsed: 25), 20, accuracy: 0.001)
+        XCTAssertEqual(AudioPlayerService.timeListened(from: 0, to: 3600, rate: 1, elapsed: 5), 5, accuracy: 0.001)
+    }
+
+    // MARK: - parity-plk: finished within 10 s of the end, one rule
+
+    func testAnItemIsFinishedOnlyWithinTenSecondsOfItsEnd() {
+        XCTAssertFalse(AudioPlayerService.isItemEnd(3570, length: 3600), "30 s left of 60 min")
+        XCTAssertTrue(AudioPlayerService.isItemEnd(3590, length: 3600))
+        XCTAssertTrue(AudioPlayerService.isItemEnd(3600, length: 3600))
+        XCTAssertFalse(AudioPlayerService.isItemEnd(0, length: 0), "an unknown length")
     }
 
     // MARK: - Offline-max resume seeding (ymf.6)
@@ -308,6 +323,46 @@ final class ABSPlaceOwnerTests: XCTestCase {
         XCTAssertEqual(sent.value, ["abs.example": [["b"]]])
         let left = await queue.isEmpty
         XCTAssertTrue(left)
+    }
+
+    /// parity-nwl: moved to the background, every account's queued places go, each only to its own
+    /// account. A deleted account's places are not sent: they stay queued.
+    func testEveryAccountsPlacesGoWhenTheAppMovesToTheBackground() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let bob = AudiobookshelfAPI.queueTest(host: "https://abs.example.net", name: "bob", userID: "user-bob")
+        let gone = AudiobookshelfAPI.queueTest(host: "https://abs.example.org", name: "cy", userID: "user-cy")
+        let queue = queue([ann, bob, gone])
+        await queue.enqueue(place("a"), via: ann)
+        await queue.enqueue(place("b"), via: bob)
+        await queue.enqueue(place("c"), via: gone)
+        have([ann, bob])  // gone is deleted
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id }.map { ($0, true) } }
+        XCTAssertEqual(sent.value, ["abs.example": [["a"]], "abs.example.net": [["b"]]])
+        let left = await queue.pendingPosition(forBook: "c", via: gone)
+        XCTAssertNotNil(left, "a deleted account's place isn't sent")
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue) { id in [ann, bob].first { $0.auth.providerID == id }.map { ($0, true) } }
+        XCTAssertEqual(sent.value.values.map(\.count), [1, 1], "nothing sent twice")
+    }
+
+    /// parity-nwl: a switched-off account's places aren't sent on a background move, and in offline
+    /// mode none are (Android's sendAllQueuedPlaces).
+    func testASwitchedOffAccountsPlacesStayOnABackgroundMove() async {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        let off = AudiobookshelfAPI.queueTest(host: "https://abs.example.net", name: "bob", userID: "user-bob")
+        let queue = queue([ann, off])
+        await queue.enqueue(place("a"), via: ann)
+        await queue.enqueue(place("b"), via: off)
+        let accounts = { (id: String) in [(ann, true), (off, false)].first { $0.0.auth.providerID == id } }
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue, offline: true, account: accounts)
+        XCTAssertEqual(sent.value, [:], "nothing in offline mode")
+
+        await AudioPlayerService.flushQueuedPlaces(queue: queue, account: accounts)
+        XCTAssertEqual(sent.value, ["abs.example": [["a"]]])
+        let left = await queue.pendingPosition(forBook: "b", via: off)
+        XCTAssertNotNil(left, "a switched-off account's place stays queued")
     }
 
     /// Deleted and added again, on a new phone, or signed in with single sign-on: the same user.
@@ -914,6 +969,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     /// The server's progress, by item (404 when none), and the items it was asked for.
     private let progress = NSLockedBox<[String: MockURLProtocolHandler.Response]>([:])
     private let progressAsked = NSLockedBox<[String]>([])
+    /// While true, each progress check waits for `release`.
+    private let holdChecks = NSLockedBox(false)
+    private let release = DispatchSemaphore(value: 0)
     private let day: Int64 = 24 * 60 * 60 * 1000
     private var nowMillis: Int64 { Int64(clock.value.timeIntervalSince1970 * 1000) }
 
@@ -921,11 +979,12 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("abs-nvm4-\(UUID().uuidString).json")
         ABSPlaceSalt.useFixedForTests()
         MockURLProtocolHandler.reset()
-        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch, progress, progressAsked] request in
+        MockURLProtocolHandler.responder = { [sent, asked, items, me, batch, progress, progressAsked, holdChecks, release] request in
             let url = request.url!
             if url.path.hasSuffix("/api/me") { return me.value }
             if request.httpMethod == "GET", url.path.contains("/api/me/progress/") {
                 progressAsked.update { $0.append(url.lastPathComponent) }
+                if holdChecks.value { release.wait() }
                 return progress.value[url.lastPathComponent] ?? .init(json: "{}", statusCode: 404)
             }
             if request.httpMethod == "GET" {
@@ -940,6 +999,8 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     }
 
     override func tearDown() {
+        holdChecks.update { $0 = false }
+        release.signal()
         MockURLProtocolHandler.reset()
         try? FileManager.default.removeItem(at: file)
         ABSPlaceSalt.restoreForTests()
@@ -1269,8 +1330,10 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     // MARK: beads_mobilemusic-7vac: a place from an earlier run goes only when the server has nothing newer
 
     /// The server's progress for an item, last updated at `lastUpdate`.
-    private func serverHas(_ item: String, lastUpdate: Int64) {
-        progress.update { $0[item] = .init(json: #"{"libraryItemId":"\#(item)","currentTime":5,"lastUpdate":\#(lastUpdate)}"#) }
+    private func serverHas(_ item: String, at time: Double = 5, lastUpdate: Int64) {
+        let body: [String: Any] = ["libraryItemId": item, "currentTime": time, "lastUpdate": lastUpdate]
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+        progress.update { $0[item] = .init(json: json) }
     }
 
     /// A place left by an app that was killed, read now from the file: the server has newer progress from
@@ -1321,9 +1384,9 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         }
     }
 
-    /// A place queued in this run is not checked: a session sync is stamped with the server's clock, so a
-    /// newer place could look older (Android's kpl5).
-    func testAPlaceQueuedThisRunIsNotChecked() async throws {
+    /// A place queued in this run is checked too (parity-4vw, beads_mobilemusic-nr6o): an app can stay
+    /// suspended for days, so the server may have newer progress from another device by the time it goes.
+    func testAPlaceQueuedThisRunIsDroppedWhenTheServerIsNewer() async throws {
         let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
         await have([ann])
         let queue = queue()
@@ -1331,9 +1394,103 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         await queue.enqueue(now, via: ann)
         serverHas("b", lastUpdate: now.lastUpdate + 1)
 
-        await queue.flush(via: ann)
+        let wasSent = await queue.flush(via: ann)  // the same run
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "never sets the server back")
+        XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// The server's progress is stamped later but is this app's own older sync that landed late (Android's
+    /// kpl5): the newer place queued after it still goes. The sync's answer was lost (no `removeOutdated`):
+    /// a live place is queued, and so counted as this app's, before its sync is sent.
+    func testAPlaceIsSentWhenTheServersLaterProgressIsThisAppsOwn() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let older = ABSProgressUpdate(libraryItemId: "b", currentTime: 20, duration: 1000, lastUpdate: nowMillis - 1000)
+        await queue.enqueue(older, via: ann)  // a live sync: the server took it, the answer timed out
+        let newer = place("b", at: 50, daysOld: 0)
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 20, lastUpdate: newer.lastUpdate + 5000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
         XCTAssertEqual(sent.value, [["b"]])
-        XCTAssertEqual(progressAsked.value, [])
+        XCTAssertEqual(try stored(), [])
+    }
+
+    /// The same with a position that isn't a round number: it comes back from the server's JSON unchanged.
+    func testAFractionalOwnPositionIsKnownAgain() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 1234.5678901234, duration: 2000,
+                                              lastUpdate: nowMillis - 1000), via: ann)
+        let newer = ABSProgressUpdate(libraryItemId: "b", currentTime: 1300, duration: 2000, lastUpdate: nowMillis)
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 1234.5678901234, lastUpdate: newer.lastUpdate + 5000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+    }
+
+    /// A live sync of a newer place lands while the flush checks the server: the older queued place the flush
+    /// read before is not sent after it.
+    func testANewerPlaceTakenDuringTheCheckStopsTheOlderOne() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("b", at: 150, daysOld: 1), via: ann)
+        holdChecks.update { $0 = true }
+        let flush = Task { await queue.flush(via: ann) }
+        for _ in 0..<200 where progressAsked.value.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(progressAsked.value, ["b"], "the check is on its way")
+
+        let live = place("b", at: 160, daysOld: 0)
+        await queue.enqueue(live, via: ann)
+        await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: "b"),
+                                   before: Date(timeIntervalSince1970: (Double(live.lastUpdate) + 1.5) / 1000), via: ann)
+        holdChecks.update { $0 = false }
+        release.signal()
+
+        let wasSent = await flush.value
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "never sets the server back")
+        XCTAssertEqual(try stored(), [], "the live one went, the older one is out of date")
+    }
+
+    /// Delete All forgets this app's own places: the server's progress at one of them counts as another device's.
+    func testDeleteAllForgetsThisAppsOwnPlaces() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(place("b", at: 20, daysOld: 0), via: ann)
+        await queue.deleteAll()
+        let newer = ABSProgressUpdate(libraryItemId: "b", currentTime: 50, duration: 1000, lastUpdate: nowMillis + 60_000)  // after the Delete All
+        await queue.enqueue(newer, via: ann)
+        serverHas("b", at: 20, lastUpdate: newer.lastUpdate + 5000)
+
+        await queue.flush(via: ann)
+        XCTAssertEqual(sent.value, [])
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// A place queued in this run that is newer than the server's still goes.
+    func testAPlaceQueuedThisRunIsSentWhenTheServerIsOlder() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let now = place("b", daysOld: 0)
+        await queue.enqueue(now, via: ann)
+        serverHas("b", lastUpdate: now.lastUpdate - 1)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(progressAsked.value, ["b"])
+        XCTAssertEqual(try stored(), [])
     }
 
     // MARK: beads_mobilemusic-jkfw: an owned place's item is checked too

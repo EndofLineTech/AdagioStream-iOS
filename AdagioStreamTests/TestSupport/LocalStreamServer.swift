@@ -10,6 +10,7 @@ final class LocalStreamServer: @unchecked Sendable {
         /// Lowercased names.
         let headers: [String: String]
         let date: Date
+        var body = Data()
     }
 
     final class Connection: @unchecked Sendable {
@@ -130,13 +131,15 @@ final class LocalStreamServer: @unchecked Sendable {
             }, uniquingKeysWith: { $1 })
             // A body left unread would reset the connection on close.
             let headLength = head.range(of: Data("\r\n\r\n".utf8))!.upperBound
-            var bodyLeft = (headers["content-length"].flatMap(Int.init) ?? 0) - (head.count - headLength)
+            var body = Data(head[headLength...])
+            var bodyLeft = (headers["content-length"].flatMap(Int.init) ?? 0) - body.count
             while bodyLeft > 0 {
                 let count = recv(client, &buffer, min(bodyLeft, buffer.count), 0)
                 guard count > 0 else { return }
+                body.append(contentsOf: buffer.prefix(count))
                 bodyLeft -= count
             }
-            let request = Request(path: first[1], method: first[0], headers: headers, date: Date())
+            let request = Request(path: first[1], method: first[0], headers: headers, date: Date(), body: body)
             let connection = Connection(fd: client, request: request)
             lock.withLock {
                 _requests.append(request)
