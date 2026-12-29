@@ -106,7 +106,7 @@ extension AudiobookshelfOIDC {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            throw OIDCError.network(error)
+            throw OIDCError.network
         }
         let http0 = response as? HTTPURLResponse
         let startStatus = http0?.statusCode ?? -1
@@ -245,7 +245,7 @@ extension AudiobookshelfOIDC {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            throw OIDCError.network(error)
+            throw OIDCError.network
         }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw OIDCError.requestFailed(

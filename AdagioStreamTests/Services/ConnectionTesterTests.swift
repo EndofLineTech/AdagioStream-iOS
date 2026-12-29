@@ -151,6 +151,15 @@ final class ConnectionTesterTests: XCTestCase {
         XCTAssertTrue(text?.hasPrefix("Cannot reach the server") == true, text ?? "nil")
     }
 
+    /// Apple's text for an untrusted certificate names the host: the fixed copy instead,
+    /// Android's and Navidrome's (beads_mobilemusic-vvo9).
+    func testAudiobookshelfUnreachableShowsFixedCopy() async {
+        MockURLProtocolHandler.stubbedError = URLError(.serverCertificateUntrusted, userInfo: [
+            NSLocalizedDescriptionKey: "The certificate for this server is invalid. You might be connecting to a server that is pretending to be “abs.example.com”."])
+        let text = await message { try await absTest() }
+        XCTAssertEqual(text, "Cannot reach the server. Check your network and server address.")
+    }
+
     func testAudiobookshelfWrongKindOfServer() async {
         MockURLProtocolHandler.responseQueue = [.init(json: "<html>nginx</html>")]
         let text = await message { try await absTest() }

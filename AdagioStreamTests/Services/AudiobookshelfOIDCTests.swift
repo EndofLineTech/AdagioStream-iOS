@@ -128,6 +128,21 @@ final class AudiobookshelfOIDCTests: XCTestCase {
         XCTAssertFalse(d.isInit)
     }
 
+    /// A failed request shows fixed copy, never Apple's text naming the host (beads_mobilemusic-vvo9).
+    func testDiscoveryNetworkErrorShowsFixedCopy() async {
+        MockURLProtocolHandler.stubbedError = URLError(.serverCertificateUntrusted, userInfo: [
+            NSLocalizedDescriptionKey: "The certificate for this server is invalid. You might be connecting to a server that is pretending to be “abs.example.com”."])
+        do {
+            _ = try await AudiobookshelfOIDC.discover(
+                host: URL(string: "https://abs.example.com")!,
+                session: MockURLProtocolHandler.makeSession()
+            )
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual((error as? LocalizedError)?.errorDescription, "Cannot reach the server. Check your network and server address.")
+        }
+    }
+
     func testDiscoveryThrowsOnNon2xx() async {
         MockURLProtocolHandler.responseQueue = [.init(json: "{}", statusCode: 500)]
         do {
