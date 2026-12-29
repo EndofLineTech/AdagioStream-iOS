@@ -1575,3 +1575,151 @@ final class SiriusXMGroupSelectionStateTests: XCTestCase {
         XCTAssertEqual(state.summary, "1 Selected")
     }
 }
+
+/// beads_mobilemusic-36v8 (parity-7ps, as Android #210): with one account down at load, the others' channels show
+/// at once, and the down one's join them in their place when its retry loads. Nothing saved changes meanwhile.
+@MainActor
+final class HealthyAccountsFirstTests: XCTestCase {
+    private let persistence = PersistenceService.shared
+    private typealias Keys = Constants.StorageKeys
+    private let accounts = ["A", "B", "C"].map { name in
+        Provider(name: name, type: .m3u(url: URL(string: "https://example.com/\(name).m3u")!, epgURL: nil))
+    }
+    /// The calls for A: the first fails, then each waits for `release` and fails while `aStaysDown`.
+    private var aCalls = 0
+    private var release = false
+    private var aStaysDown = false
+
+    override func setUp() async throws { await clearFiles() }
+    override func tearDown() async throws { await clearFiles() }
+
+    private func clearFiles() async {
+        for file in [Keys.favorites, Keys.enabledGroups, Keys.favoriteGroups, Keys.channelIDs] {
+            await persistence.delete(file)
+        }
+        ChannelIDRecord.defaults.removeObject(forKey: ChannelIDRecord.ownerKey)
+    }
+
+    private func makeManager(groups: [String: [String]] = ["A": ["A1"], "B": ["B1"], "C": ["C1"]]) -> ProviderManager {
+        let manager = ProviderManager(
+            automaticallyLoad: false,
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: .inMemory()
+        )
+        manager.sxmChannelMatcher = { _, _ in }
+        manager.channelRetryDelay = .zero
+        manager.providers = accounts
+        manager.providerChannelLoader = { [unowned self] provider in
+            if provider.name == "A" {
+                aCalls += 1
+                if aCalls == 1 { throw URLError(.cannotConnectToHost) }
+                while !release { try await Task.sleep(nanoseconds: 5_000_000) }
+                if aStaysDown { throw URLError(.cannotConnectToHost) }
+            }
+            return (groups[provider.name] ?? []).map {
+                Channel(id: "id-\($0)", name: $0, streamURL: URL(string: "https://example.com/\($0)")!, group: $0)
+            }
+        }
+        return manager
+    }
+
+    /// Starts a load with A down and returns once the others' channels are shown, A waiting for its retry.
+    private func loadUntilRetry(_ manager: ProviderManager) async throws -> Task<Void, Never> {
+        let load = Task { await manager.loadChannels() }
+        for _ in 0..<400 where !(manager.isRetryingAccounts && !manager.visibleChannels.isEmpty) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(manager.isRetryingAccounts, "A waits for its retry")
+        return load
+    }
+
+    func testHealthyChannelsShowDuringTheRetryAndTheLateOneJoinsInPlace() async throws {
+        let manager = makeManager()
+        let load = try await loadUntilRetry(manager)
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["B1", "C1"])
+        XCTAssertTrue(manager.isLoading)
+        XCTAssertNil(manager.channelLoadError, "no error before the retry")
+        XCTAssertNil(manager.error)
+
+        release = true
+        await load.value
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["A1", "B1", "C1"], "account order, no duplicates")
+        XCTAssertEqual(manager.sortedVisibleGroups.map(\.name).sorted(), ["A1", "B1", "C1"])
+        XCTAssertFalse(manager.isRetryingAccounts)
+        XCTAssertFalse(manager.isLoading)
+        XCTAssertNil(manager.channelLoadError)
+    }
+
+    func testARetryThatFailsShowsTheErrorOnlyThen() async throws {
+        let manager = makeManager()
+        aStaysDown = true
+        let load = try await loadUntilRetry(manager)
+        XCTAssertNil(manager.channelLoadError)
+        release = true
+        await load.value
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["B1", "C1"])
+        XCTAssertNotNil(manager.channelLoadError)
+        XCTAssertFalse(manager.isRetryingAccounts)
+    }
+
+    /// Nothing to show early: the load waits for the retry as before.
+    func testWithEveryAccountDownNothingIsPublishedEarly() async throws {
+        let manager = makeManager(groups: [:])
+        aStaysDown = true
+        release = true
+        var seen: [Bool] = []
+        let watch = manager.$isRetryingAccounts.sink { seen.append($0) }
+        await manager.loadChannels()
+        watch.cancel()
+        XCTAssertFalse(seen.contains(true))
+        XCTAssertEqual(manager.visibleChannels, [])
+        XCTAssertNotNil(manager.channelLoadError)
+    }
+
+    func testAFavouriteOfTheDownAccountSurvives() async throws {
+        let first = makeManager()
+        release = true
+        await first.loadChannels()
+        for channel in first.visibleChannels where ["A1", "B1"].contains(channel.name) { await first.toggleFavorite(channel) }
+        let stored: [String] = await persistence.loadOrDefault(from: Keys.favorites, default: [])
+        XCTAssertEqual(stored.count, 2)
+
+        aCalls = 0
+        release = false
+        let manager = makeManager()
+        let load = try await loadUntilRetry(manager)
+        let during: [String] = await persistence.loadOrDefault(from: Keys.favorites, default: [])
+        XCTAssertEqual(during, stored, "not taken for deleted")
+        XCTAssertEqual(manager.favoriteChannels.map(\.name), ["B1"])
+
+        release = true
+        await load.value
+        XCTAssertEqual(Set(manager.favoriteChannels.map(\.name)), ["A1", "B1"])
+        let after: [String] = await persistence.loadOrDefault(from: Keys.favorites, default: [])
+        XCTAssertEqual(after, stored)
+    }
+
+    func testHiddenGroupsAreKeptDuringTheRetry() async throws {
+        let groups = ["A": ["A1"], "B": ["B1", "B2"], "C": ["C1"]]
+        let first = makeManager(groups: groups)
+        release = true
+        await first.loadChannels()
+        await first.toggleGroupEnabled("B2")
+        let stored: [String] = await persistence.loadOrDefault(from: Keys.enabledGroups, default: [])
+        XCTAssertFalse(stored.isEmpty)
+
+        aCalls = 0
+        release = false
+        let manager = makeManager(groups: groups)
+        let load = try await loadUntilRetry(manager)
+        let during: [String] = await persistence.loadOrDefault(from: Keys.enabledGroups, default: [])
+        XCTAssertEqual(Set(during), Set(stored))
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["B1", "C1"])
+
+        release = true
+        await load.value
+        XCTAssertEqual(manager.visibleChannels.map(\.name), ["A1", "B1", "C1"])
+        let after: [String] = await persistence.loadOrDefault(from: Keys.enabledGroups, default: [])
+        XCTAssertEqual(Set(after), Set(stored))
+    }
+}

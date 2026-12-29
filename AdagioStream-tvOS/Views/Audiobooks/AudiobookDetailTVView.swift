@@ -99,7 +99,7 @@ struct AudiobookDetailTVView: View {
     }
 
     private func startPlayback(from global: Double? = nil) {
-        audioPlayer.playAudiobook(current, via: viewModel.audiobookshelfAPI, startGlobalTime: global)
+        audioPlayer.playAudiobook(current, via: viewModel.audiobookshelfAPI, startGlobalTime: global, listPlace: current.listPlace)
     }
 
     static func formatTimestamp(_ seconds: Double) -> String {

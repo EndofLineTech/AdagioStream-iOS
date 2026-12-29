@@ -228,8 +228,10 @@ struct ContentView: View {
             guard !vis.isEmpty else { continue }
             if let channel = providerManager.channel(savedAs: startupID) {
                 audioPlayer.playStartupStation(channel, in: vis)
+                return
             }
-            return
+            // Its account may be the one being retried: wait for it, then give up (beads_mobilemusic-36v8).
+            guard providerManager.isRetryingAccounts else { return }
         }
     }
 }

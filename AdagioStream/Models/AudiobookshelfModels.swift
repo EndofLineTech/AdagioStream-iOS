@@ -71,6 +71,12 @@ public struct Audiobook: Codable, FetchableRecord, PersistableRecord, Equatable 
         self.updatedAt = updatedAt
     }
 
+    /// The server's place this row shows, for `playAudiobook(listPlace:)` (parity-txt). A `lastUpdate`
+    /// of 0 is unknown: no time.
+    public var listPlace: ABSMediaProgressDTO {
+        ABSMediaProgressDTO(currentTime: currentTime, progress: progress, isFinished: isFinished, lastUpdate: lastUpdate > 0 ? lastUpdate : nil)
+    }
+
     /// "Finished", "N% listened", or nil when unstarted: as Android's progressBadge (parity-x75).
     public var progressBadge: String? {
         if isFinished { return "Finished" }
@@ -385,6 +391,15 @@ public struct ABSMediaProgressDTO: Decodable {
     public let progress: Double?
     public let isFinished: Bool?
     public let lastUpdate: Int64?
+
+    public init(libraryItemId: String? = nil, episodeId: String? = nil, currentTime: Double?, progress: Double? = nil, isFinished: Bool? = nil, lastUpdate: Int64? = nil) {
+        self.libraryItemId = libraryItemId
+        self.episodeId = episodeId
+        self.currentTime = currentTime
+        self.progress = progress
+        self.isFinished = isFinished
+        self.lastUpdate = lastUpdate
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -940,9 +955,9 @@ public struct PodcastEpisodeEntry: Equatable, Identifiable {
     /// Progress fraction 0.0-1.0 for the badge/bar.
     public var progress: Double { activeProgress?.progress ?? 0 }
     public var isFinished: Bool { activeProgress?.countsAsFinished ?? false }
-    /// Absolute resume position in seconds — what a Continue-Listening tap
-    /// passes to `playPodcastEpisode(listPlace:)`. `nil` when unplayed.
-    public var resumeTime: Double? { activeProgress?.currentTime }
+    /// The server's progress this row shows — what a tap passes to
+    /// `playPodcastEpisode(listPlace:)`. `nil` when unplayed.
+    public var listPlace: ABSMediaProgressDTO? { activeProgress }
     /// True when the episode has never been started — drives the unplayed badge.
     public var isUnplayed: Bool { !isFinished && progress <= 0 }
 }

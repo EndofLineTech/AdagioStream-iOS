@@ -147,13 +147,139 @@ final class CarPlayCallTests: XCTestCase {
         XCTAssertFalse(manager.startupStationCounts, "missing")
     }
 
+    // MARK: - An account retried at load (beads_mobilemusic-36v8, as Android #210)
+
+    private static let accountA = Provider(name: "A", type: .m3u(url: URL(string: "https://example.com/a.m3u")!, epgURL: nil))
+    private static let accountB = Provider(name: "B", type: .m3u(url: URL(string: "https://example.com/b.m3u")!, epgURL: nil))
+    private var aCalls = 0
+    private var release = false
+    private var aStaysDown = false
+
+    /// Accounts A and B loaded once; returns the IDs of their channels.
+    private func loadAB(_ providers: ProviderManager) async throws -> (a: String, b: String) {
+        providers.channelRetryDelay = .zero
+        providers.providers = [Self.accountA, Self.accountB]
+        providers.providerChannelLoader = { [unowned self] provider in
+            if provider.name == "A", aCalls > 0 {
+                aCalls += 1
+                if aCalls == 2 { throw URLError(.cannotConnectToHost) }
+                while !release { try await Task.sleep(nanoseconds: 5_000_000) }
+                if aStaysDown { throw URLError(.cannotConnectToHost) }
+            }
+            let name = provider.name
+            return [Channel(id: name, name: name, streamURL: URL(string: "http://127.0.0.1:9/\(name)")!, group: name)]
+        }
+        await providers.loadChannels()
+        let a = try XCTUnwrap(providers.visibleChannels.first { $0.name == "A" }).id
+        let b = try XCTUnwrap(providers.visibleChannels.first { $0.name == "B" }).id
+        aCalls = 1 // the next load finds A down
+        return (a, b)
+    }
+
+    /// Starts a load with A down; returns once B's channel is shown and A waits for its retry.
+    private func loadUntilRetry(_ providers: ProviderManager) async throws -> Task<Void, Never> {
+        let load = Task { await providers.loadChannels() }
+        for _ in 0..<400 where !(providers.isRetryingAccounts && providers.visibleChannels.map(\.name) == ["B"]) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(providers.isRetryingAccounts)
+        return load
+    }
+
+    func testAStartupStationOfAHealthyAccountStartsDuringTheRetry() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let ids = try await loadAB(manager.providerManager)
+        try await saveSettings(startup: ids.b, resume: .off)
+        player.callActiveOverride = false
+        let load = try await loadUntilRetry(manager.providerManager)
+        await manager.loadSettings()  // as the $channels sink
+        XCTAssertEqual(started, [ids.b])
+        release = true
+        await load.value
+    }
+
+    func testAStartupStationOfTheRetriedAccountWaitsAndStartsWhenItLoads() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let ids = try await loadAB(manager.providerManager)
+        try await saveSettings(startup: ids.a, resume: .off)
+        player.callActiveOverride = false
+        let load = try await loadUntilRetry(manager.providerManager)
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "it waits for the retry")
+        XCTAssertTrue(manager.startupStationCounts)
+
+        release = true
+        await load.value
+        await manager.loadSettings()
+        XCTAssertEqual(started, [ids.a])
+    }
+
+    func testAStartupStationWhoseRetryFailsGivesUpThenForGood() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let ids = try await loadAB(manager.providerManager)
+        try await saveSettings(startup: ids.a, resume: .off)
+        player.callActiveOverride = false
+        aStaysDown = true
+        let load = try await loadUntilRetry(manager.providerManager)
+        await manager.loadSettings()
+        release = true
+        await load.value
+        await manager.loadSettings()
+        XCTAssertEqual(started, [])
+        XCTAssertFalse(manager.startupStationCounts)
+
+        aStaysDown = false
+        aCalls = 0 // A healthy again
+        await manager.providerManager.loadChannels()
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "never later in the session")
+    }
+
+    func testAResumeOfTheRetriedAccountWaitsAndStartsWhenItLoads() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let ids = try await loadAB(manager.providerManager)
+        try await saveSettings(startup: nil, resume: .specific, specific: CarPlayResumeChannel(channelID: ids.a, providerName: "A"))
+        player.callActiveOverride = false
+        let load = try await loadUntilRetry(manager.providerManager)
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "it waits for the retry")
+
+        release = true
+        await load.value
+        await manager.loadSettings()
+        XCTAssertEqual(started, [ids.a])
+    }
+
+    func testAResumeWhoseRetryFailsGivesUpThenForGood() async throws {
+        let manager = try await connect(startup: false, resume: false, channels: [])
+        let ids = try await loadAB(manager.providerManager)
+        try await saveSettings(startup: nil, resume: .specific, specific: CarPlayResumeChannel(channelID: ids.a, providerName: "A"))
+        player.callActiveOverride = false
+        aStaysDown = true
+        let load = try await loadUntilRetry(manager.providerManager)
+        await manager.loadSettings()
+        release = true
+        await load.value
+        await manager.loadSettings()
+        XCTAssertEqual(started, [])
+
+        aStaysDown = false
+        aCalls = 0
+        await manager.providerManager.loadChannels()
+        await manager.loadSettings()
+        XCTAssertEqual(started, [], "never later in the session")
+    }
+
     private static let account = Provider(name: "P", type: .m3u(url: URL(string: "https://example.com/p.m3u")!, epgURL: nil))
     private static let books = Provider(name: "B", type: .audiobookshelf(host: URL(string: "http://abs.example")!, username: "bob", password: "pw"))
 
-    private func saveSettings(startup: String?, resume: CarPlayReconnectResume) async throws {
+    private func saveSettings(
+        startup: String?, resume: CarPlayReconnectResume, specific: CarPlayResumeChannel? = nil
+    ) async throws {
         var settings = AppSettings.default
         settings.startupStreamID = startup
         settings.carPlayReconnectResume = resume
+        settings.carPlayReconnectSpecificChannel = specific
         try await PersistenceService.shared.save(settings, to: Constants.StorageKeys.settings)
     }
 

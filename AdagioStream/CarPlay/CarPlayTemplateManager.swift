@@ -515,6 +515,8 @@ class CarPlayTemplateManager: NSObject {
             return
         }
         guard !providerManager.visibleChannels.isEmpty else { return }
+        // Its account may be the one being retried: the one try waits for it (beads_mobilemusic-36v8).
+        guard !providerManager.isRetryingAccounts || providerManager.channel(savedAs: streamID) != nil else { return }
         hasAttemptedStartupStream = true
         let call = callState
         guard !call.isOn else {
@@ -542,7 +544,7 @@ class CarPlayTemplateManager: NSObject {
     var startupStationCounts: Bool {
         guard let id = startupStreamID else { return false }
         let loaded = !providerManager.visibleChannels.isEmpty || providerManager.didFinishChannelLoad
-        return !loaded || providerManager.channel(savedAs: id) != nil
+        return !loaded || providerManager.isRetryingAccounts || providerManager.channel(savedAs: id) != nil
     }
 
     /// Test seam: the channel the startup station or the reconnect resume would start, instead of the player
@@ -600,6 +602,10 @@ class CarPlayTemplateManager: NSObject {
     private func attemptCarPlayReconnectResume() {
         guard carPlayReconnectResume != .off else { return }
         guard !hasAttemptedCarPlayReconnectResume else { return }
+        // A station still missing may be the retried account's (beads_mobilemusic-36v8): the startup one, which goes
+        // first, or the target. Once the retry is over, missing is missing.
+        let waitsForRetriedAccount = providerManager.isRetryingAccounts
+            && ((startupStreamID != nil && !hasAttemptedStartupStream) || resolveCarPlayResumeTarget() == nil)
         let readiness = Self.carPlayResumeReadiness(
             needsChannels: Self.carPlayResumeNeedsChannels(
                 preference: carPlayReconnectResume,
@@ -607,7 +613,7 @@ class CarPlayTemplateManager: NSObject {
                 hasStartupStation: startupStationCounts
             ),
             accountsLoaded: providerManager.didHydrateProviders && providerManager.accountsProblem == nil,
-            channelsLoaded: !providerManager.visibleChannels.isEmpty,
+            channelsLoaded: !providerManager.visibleChannels.isEmpty && !waitsForRetriedAccount,
             waited: carPlayConnectedAt.duration(to: .now)
         )
         guard readiness != .wait else { return }

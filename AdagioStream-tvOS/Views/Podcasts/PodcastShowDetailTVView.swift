@@ -110,7 +110,7 @@ struct PodcastShowDetailTVView: View {
 
     private func play(_ episode: ABSEpisodeDTO) {
         guard let api = providerManager.audiobookshelfAPI else { return }
-        audioPlayer.playPodcastEpisode(episode, via: api, context: context, listPlace: episode.userMediaProgress?.currentTime)
+        audioPlayer.playPodcastEpisode(episode, via: api, context: context, listPlace: episode.userMediaProgress)
     }
 
     /// Localized display date for an episode's `pubDate`. Parses via the shared

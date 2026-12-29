@@ -183,11 +183,16 @@ public actor ABSProgressSyncQueue {
     /// not necessarily the one being resumed (beads_mobilemusic-uxc kickback).
     /// Defaulting to `nil` keeps existing book call sites unchanged.
     public func pendingPosition(forBook id: String, episodeId: String? = nil, via api: AudiobookshelfAPI) async -> Double? {
+        await pendingPlace(forBook: id, episodeId: episodeId, via: api)?.currentTime
+    }
+
+    /// `pendingPosition`'s queued place whole, with its `lastUpdate` (parity-txt).
+    public func pendingPlace(forBook id: String, episodeId: String? = nil, via api: AudiobookshelfAPI) async -> ABSProgressUpdate? {
         let owner = current(await api.placeOwner())
         let accounts = await accounts()
         settle(accounts)
         return snapshot().filter { $0.libraryItemId == id && $0.episodeId == episodeId && Self.isFor($0, owner, accounts: accounts) }
-            .max { $0.lastUpdate < $1.lastUpdate }?.currentTime
+            .max { $0.lastUpdate < $1.lastUpdate }
     }
 
     /// `api`'s server has been told a newer place for `key`, sent at `date`: older ones of its
