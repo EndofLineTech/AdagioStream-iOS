@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Adagio Stream**
-Last updated: April 15, 2026
+Last updated: December 29, 2026
 
 ## Overview
 
@@ -11,9 +11,9 @@ Adagio Stream is an IPTV audio streaming app. Your privacy is important to us. T
 
 ## Data Stored on Your Device
 
-All data is stored locally on your device and is never transmitted to us. We have no access to it.
+All data is stored on your device, and your accounts also in iCloud Keychain if you use it. Nothing is ever transmitted to us. We have no access to it.
 
-- **Provider credentials** — Server URLs, usernames, and passwords you enter for Xtream Codes or M3U providers are stored securely in the iOS Keychain on your device.
+- **Provider credentials** — Server URLs, usernames, and passwords you enter for Xtream Codes, Navidrome/Subsonic, and Audiobookshelf accounts are stored securely in the iOS Keychain. If you use iCloud Keychain, they sync to your other Apple devices. M3U accounts store only the playlist URL.
 - **Favorites and playlists** — Your favorited channels, loved songs, custom playlists, and favorite groups are stored locally.
 - **Preferences** — App settings including appearance, sort order, buffer duration, text size, and last played channel.
 - **Cached images** — Channel logos and artwork are cached on your device to improve performance.
@@ -53,12 +53,12 @@ Under GDPR and similar privacy regulations, you have the following rights:
 
 - **Right to access** — All your data is stored locally on your device. You can view your accounts, favorites, playlists, and settings directly in the app.
 - **Right to data portability** — You can export all your data from Settings.
-- **Right to erasure** — You can delete all app data from Settings, or by uninstalling the app. Uninstalling removes all locally stored data including Keychain entries.
+- **Right to erasure** — You can delete all app data from Settings, which also removes your accounts from iCloud Keychain, or by uninstalling the app. iOS may keep Keychain entries after the app is uninstalled; Delete All My Data removes them.
 - **Right to rectification** — You can edit or update your provider accounts, favorites, and preferences at any time within the app.
 
 ## Data Retention
 
-All data is stored on your device only. There is no cloud sync, no server-side storage, and no backups of sensitive data. Data persists until you delete it within the app or uninstall the app.
+Your accounts (server addresses, usernames, and passwords) sync through iCloud Keychain, end-to-end encrypted by Apple, if you use it. Audiobookshelf sign-in tokens stay on each device. Everything else is stored on your device only. Nothing goes to us, and there is no server-side storage. Data persists until you delete it within the app or uninstall the app.
 
 ## Children's Privacy
 

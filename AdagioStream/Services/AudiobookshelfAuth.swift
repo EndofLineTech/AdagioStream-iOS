@@ -113,8 +113,9 @@ private final class TokenOwners: @unchecked Sendable {
 ///
 /// Host/username/password live in the `Provider` record. The access + refresh
 /// tokens are session secrets and are persisted to the Keychain, keyed per
-/// provider id. The refresh token is ROTATED on every refresh — the new value
-/// is persisted each time.
+/// provider id, on this device only: each device signs in on its own, so two
+/// devices never spend each other's refresh token (beads_mobilemusic-9per). The
+/// refresh token is ROTATED on every refresh — the new value is persisted each time.
 ///
 /// This is an `actor` so concurrent requests can't run two refreshes at once
 /// or read a half-written token pair.
@@ -231,7 +232,7 @@ public actor AudiobookshelfAuth {
         self.username = username
         self.password = password
         self.providerID = providerID
-        self.tokenStoreKey = "abs.tokens.\(providerID)"
+        self.tokenStoreKey = Self.tokenKeyPrefix + providerID
         self.session = session ?? AudiobookshelfAuth.makeDefaultSession()
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad
         self.saveTokens = saveTokens ?? AudiobookshelfAuth.keychainSave
@@ -536,17 +537,22 @@ public actor AudiobookshelfAuth {
 
     // MARK: - Keychain default token store
 
+    /// Keys of the stored tokens: this, then the provider id.
+    static let tokenKeyPrefix = "abs.tokens."
+
+    /// On this device only. A synced copy left by an older version is never read, spent or
+    /// deleted here; `KeychainSyncMigrator.moveTokensToThisDevice` moves it.
     private static func keychainLoad(_ key: String) -> Tokens? {
-        guard let data = KeychainService.load(for: key) else { return nil }
+        guard let data = KeychainService.load(for: key, deviceOnly: true) else { return nil }
         return try? JSONDecoder().decode(Tokens.self, from: data)
     }
 
     private static func keychainSave(_ tokens: Tokens, _ key: String) throws {
-        try KeychainService.save(JSONEncoder().encode(tokens), for: key)
+        try KeychainService.save(JSONEncoder().encode(tokens), for: key, deviceOnly: true)
     }
 
     private static func keychainClear(_ key: String) {
-        KeychainService.delete(for: key)
+        KeychainService.delete(for: key, deviceOnly: true)
     }
 
     static func makeDefaultSession() -> URLSession {

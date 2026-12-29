@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import AdagioStream
 
@@ -166,6 +167,43 @@ final class AudiobookshelfAuthTests: XCTestCase {
         } catch {
             XCTFail("Expected reauthRequired, got \(error)")
         }
+    }
+
+    /// beads_mobilemusic-9per: a device without tokens (they no longer sync) signs in on its own.
+    func testAPasswordAccountWithoutTokensSignsInOnItsOwn() async throws {
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: #"{"user":{"accessToken":"A1"},"refreshToken":"R1"}"#),
+            .init(json: "{}"),
+        ]
+        let auth = makeAuth()
+        let (_, http) = try await auth.authorizedData(for: URLRequest(url: URL(string: "https://abs.example.com/api/me")!))
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(stored["k"]?.refreshToken, "R1")
+    }
+
+    /// beads_mobilemusic-9per: the tokens are saved on this device only, never to iCloud Keychain.
+    func testTokensAreStoredOnThisDeviceOnly() async throws {
+        let id = "9per-\(UUID().uuidString)"
+        let auth = AudiobookshelfAuth(host: URL(string: "https://abs.example.com")!, username: "alice",
+                                      password: "sesame", providerID: id, session: session)
+        await auth.startUnsaved(with: .init(accessToken: "A", refreshToken: "R"))
+        do { try await auth.storeTokens() } catch { throw XCTSkip("Keychain unavailable: \(error)") }
+        addTeardownBlock { await auth.deleteTokens() }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: "abs.tokens.\(id)",
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+        ]
+        var result: AnyObject?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &result), errSecSuccess)
+        let items = try XCTUnwrap(result as? [[String: Any]])
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        XCTAssertNotEqual(items.first?[kSecAttrSynchronizable as String] as? Bool, true)
     }
 
     // MARK: - 401 on an authed request → refresh → retry succeeds

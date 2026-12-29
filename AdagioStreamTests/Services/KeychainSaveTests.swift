@@ -132,6 +132,114 @@ final class KeychainSaveTests: XCTestCase {
         }
     }
 
+    // MARK: - beads_mobilemusic-9per: Audiobookshelf tokens stay on this device
+
+    /// A device-only save never changes a synced item with the same key: it adds its own.
+    func testADeviceOnlySaveLeavesSyncedItemsAlone() throws {
+        var updateQueries: [[String: Any]] = []
+        try KeychainService._save(
+            Data("new".utf8), for: "key", service: KeychainService.productionService, deviceOnly: true,
+            update: { query, _ in
+                updateQueries.append(query as? [String: Any] ?? [:])
+                return errSecItemNotFound
+            },
+            add: { item, _ in
+                self.adds.append(item as? [String: Any] ?? [:])
+                return errSecSuccess
+            }
+        )
+        XCTAssertEqual(updateQueries.first?[kSecAttrSynchronizable as String] as? Bool, false)
+        let item = try XCTUnwrap(adds.first)
+        XCTAssertEqual(item[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertEqual(item[kSecAttrAccessible as String] as? String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+    }
+
+    /// Stand-in Keychain for the token move: items by key and synced.
+    private struct Item: Hashable { let key: String; let synced: Bool }
+
+    private final class Items { var all: [Item: Data]; init(_ all: [Item: Data]) { self.all = all } }
+
+    private func keychain(_ items: Items, addStatus: OSStatus = errSecSuccess,
+                          listStatus: OSStatus = errSecSuccess) -> KeychainSyncMigrator.Keychain {
+        func attributes(_ query: CFDictionary) -> [String: Any] { query as? [String: Any] ?? [:] }
+        return .init(
+            copyMatching: { query, result in
+                let q = attributes(query)
+                let synced = q[kSecAttrSynchronizable as String] as? Bool ?? false
+                if q[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+                    guard listStatus == errSecSuccess else { return listStatus }
+                    let found = items.all.keys.filter { $0.synced == synced }
+                        .map { [kSecAttrAccount as String: $0.key] as NSDictionary }
+                    if found.isEmpty { return errSecItemNotFound }
+                    result?.pointee = found as CFArray
+                    return errSecSuccess
+                }
+                guard let key = q[kSecAttrAccount as String] as? String,
+                      let data = items.all[Item(key: key, synced: synced)] else { return errSecItemNotFound }
+                result?.pointee = data as CFData
+                return errSecSuccess
+            },
+            add: { item, _ in
+                let i = attributes(item)
+                guard addStatus == errSecSuccess else { return addStatus }
+                XCTAssertEqual(i[kSecAttrAccessible as String] as? String,
+                               kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+                items.all[Item(key: i[kSecAttrAccount as String] as! String,
+                                   synced: i[kSecAttrSynchronizable as String] as? Bool ?? false)] = i[kSecValueData as String] as? Data
+                return errSecSuccess
+            },
+            delete: { query in
+                let q = attributes(query)
+                items.all[Item(key: q[kSecAttrAccount as String] as! String,
+                                   synced: q[kSecAttrSynchronizable as String] as? Bool ?? false)] = nil
+                return errSecSuccess
+            }
+        )
+    }
+
+    @MainActor
+    func testSyncedTokensMoveToThisDevice() {
+        let items = Items([
+            Item(key: "abs.tokens.A", synced: true): Data("A".utf8),
+            Item(key: "providers", synced: true): Data("accounts".utf8),
+        ])
+        KeychainSyncMigrator.moveTokensToThisDevice(keychain(items))
+        XCTAssertEqual(items.all, [
+            Item(key: "abs.tokens.A", synced: false): Data("A".utf8),
+            Item(key: "providers", synced: true): Data("accounts".utf8),  // accounts still sync
+        ])
+    }
+
+    /// Never sign anyone out: a failed copy keeps the synced item, for the next launch.
+    @MainActor
+    func testTokensThatCannotBeCopiedStaySynced() {
+        let items = Items([Item(key: "abs.tokens.A", synced: true): Data("A".utf8)])
+        KeychainSyncMigrator.moveTokensToThisDevice(keychain(items, addStatus: errSecInteractionNotAllowed))
+        XCTAssertEqual(items.all, [Item(key: "abs.tokens.A", synced: true): Data("A".utf8)])
+        KeychainSyncMigrator.moveTokensToThisDevice(keychain(items, listStatus: errSecInteractionNotAllowed))
+        XCTAssertEqual(items.all, [Item(key: "abs.tokens.A", synced: true): Data("A".utf8)])
+        KeychainSyncMigrator.moveTokensToThisDevice(keychain(items))
+        XCTAssertEqual(items.all, [Item(key: "abs.tokens.A", synced: false): Data("A".utf8)])
+    }
+
+    /// This device has its own: a different synced copy is an older version's on another device,
+    /// left to it. The same one is what an earlier move here didn't get to delete.
+    @MainActor
+    func testThisDevicesTokensWinAndAnotherDevicesAreLeftAlone() {
+        let items = Items([
+            Item(key: "abs.tokens.A", synced: true): Data("other".utf8),
+            Item(key: "abs.tokens.A", synced: false): Data("mine".utf8),
+            Item(key: "abs.tokens.B", synced: true): Data("B".utf8),
+            Item(key: "abs.tokens.B", synced: false): Data("B".utf8),
+        ])
+        KeychainSyncMigrator.moveTokensToThisDevice(keychain(items))
+        XCTAssertEqual(items.all, [
+            Item(key: "abs.tokens.A", synced: true): Data("other".utf8),
+            Item(key: "abs.tokens.A", synced: false): Data("mine".utf8),
+            Item(key: "abs.tokens.B", synced: false): Data("B".utf8),
+        ])
+    }
+
     func testAFailedAddIsReported() {
         addStatus = errSecNotAvailable
         XCTAssertThrowsError(try save("new"))
