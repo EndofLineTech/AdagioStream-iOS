@@ -222,6 +222,28 @@ final class AudiobookSyncTests: XCTestCase {
         let r = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: download(place: 640, by: ["id bob"]), users: ["id bob"], total: 1000)
         XCTAssertEqual(r, 640, accuracy: 0.001)
     }
+
+    // MARK: - beads_mobilemusic-no7b: an episode's list place never beats its queued or saved place
+
+    /// Offline tap on a row loaded at 10:00, heard offline to 30:00 (queued): 30:00.
+    func testAnEpisodeStartsAtItsQueuedPlaceNotTheListsOlderOne() {
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: 1800, saved: nil, listPlace: 600, total: 3600), 1800)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: 1800, saved: 600, listPlace: 600, total: 3600), 1800, "the server's older place neither")
+    }
+
+    /// The download's saved place (or the server's) beats the list's older one too.
+    func testAnEpisodeStartsAtItsSavedPlaceNotTheListsOlderOne() {
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: nil, saved: 1800, listPlace: 600, total: 3600), 1800)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: 900, saved: 1800, listPlace: 600, total: 3600), 1800, "the later of queued and saved, as books")
+    }
+
+    /// The list's place only when nothing else is there; the place heard here wins; near the end it starts over.
+    func testAnEpisodesListPlaceIsTheLastResort() {
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: nil, saved: nil, listPlace: 600, total: 3600), 600)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: nil, saved: nil, listPlace: nil, total: 3600), 0)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: 2000, pending: 1800, saved: nil, listPlace: 600, total: 3600), 2000)
+        XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: 3595, saved: nil, listPlace: 600, total: 3600), 0)
+    }
 }
 
 // MARK: - beads_mobilemusic-jl5g: a place goes only to its own account on its own server

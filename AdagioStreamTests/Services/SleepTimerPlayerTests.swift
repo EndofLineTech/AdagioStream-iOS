@@ -2585,6 +2585,64 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertGreaterThan(service.audiobookGlobalTime, picked - 0.5, "the server says 0")
     }
 
+    // MARK: beads_mobilemusic-no7b: an episode opens at its queued place, never the list's older one
+
+    private func episodeAPI() -> AudiobookshelfAPI {
+        AudiobookshelfAPI(host: host, auth: AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+            loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in }))
+    }
+
+    /// Heard offline to 20 s and queued; opened online from a list that says 5 s (the server, 0): the queue
+    /// goes out before the session opens, and as the server didn't take it, the episode starts at 20 s.
+    func testAnEpisodeOpenedOnlineSendsTheQueueAndStartsAtTheQueuedPlace() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "show-q", episodeId: "ep")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-q", episodeId: "ep", currentTime: 20, duration: 42.12, lastUpdate: justNow), via: account)
+        let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: 42.12, pubDate: nil)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-q", showTitle: "S", episodes: [episode]), listPlace: 5)
+        try await wait { service.audiobookSession?.book.id == "ep" }
+        XCTAssertEqual(service.audiobookGlobalTime, 20, accuracy: 0.01)
+        let paths = server.requests.map(\.path)
+        let batch = paths.firstIndex { $0.hasSuffix("/batch/update") }
+        let play = paths.firstIndex { $0.contains("/play") }
+        XCTAssertNotNil(batch, "the queue was sent")
+        XCTAssertLessThan(batch ?? .max, play ?? -1, "before the session opened")
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    /// Offline (the server can't be reached), a row loaded at 1 s is tapped again after the downloaded
+    /// episode was heard to 3 s and queued: it starts at 3 s, and the next sync can't put 1 s in the queue.
+    /// (Past 4 s, 10 s from the end of the 14 s file, it would start over.)
+    func testAnEpisodesDownloadFallbackStartsAtTheQueuedPlaceNotTheLists() async throws {
+        let store = NavidromeStore.shared
+        let file = try XCTUnwrap(DownloadManager.resolveStoredPath("no7b.mp3"))
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try audio.write(to: file)
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-d", episodeID: "ep")
+        let part = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: length, localPath: "no7b.mp3")
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "E", status: .completed, files: [part], chapters: [], createdAt: 0, updatedAt: 0, accountID: "pid"))
+        defer {
+            try? store.deleteAudiobookDownload(forBook: id, accountID: "pid")
+            try? FileManager.default.removeItem(at: file)
+        }
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "show-d", episodeId: "ep")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-d", episodeId: "ep", currentTime: 3, duration: length, lastUpdate: justNow), via: account)
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: length, pubDate: nil)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-d", showTitle: "S", episodes: [episode]), listPlace: 1)
+        try await wait(15, "for the download") { service.audiobookSession?.isOffline == true && service.audiobookSession?.book.id == "ep" }
+        XCTAssertEqual(service.audiobookGlobalTime, 3, accuracy: 0.01)
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
     // MARK: beads_mobilemusic-emso (parity-t68.59): another app takes the sound for good
 
     /// iOS sends no .ended, or one without shouldResume, before or after the ride-out: the song stays loaded and
@@ -2822,7 +2880,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if id == "replay" {
                     service.playDownloadedAudiobook(book, download: download, via: api, startGlobalTime: start)
                 } else {
-                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, startGlobalTime: start)
+                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, listPlace: start)
                 }
             }
             try play(at: 12)

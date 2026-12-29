@@ -941,7 +941,7 @@ public struct PodcastEpisodeEntry: Equatable, Identifiable {
     public var progress: Double { activeProgress?.progress ?? 0 }
     public var isFinished: Bool { activeProgress?.countsAsFinished ?? false }
     /// Absolute resume position in seconds — what a Continue-Listening tap
-    /// passes to `playPodcastEpisode(startGlobalTime:)`. `nil` when unplayed.
+    /// passes to `playPodcastEpisode(listPlace:)`. `nil` when unplayed.
     public var resumeTime: Double? { activeProgress?.currentTime }
     /// True when the episode has never been started — drives the unplayed badge.
     public var isUnplayed: Bool { !isFinished && progress <= 0 }
