@@ -89,6 +89,14 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
         self.api = api
     }
 
+    /// The library for `api`'s account (5eth): `current` while it's that account's, so nothing reloads;
+    /// a fresh, unloaded one after an account switch, so no row of the old account stays; nil with none.
+    public static func forAccount(of api: AudiobookshelfAPI?, current: AudiobookshelfLibraryViewModel?) -> AudiobookshelfLibraryViewModel? {
+        guard let api else { return nil }
+        if let current, current.accountID == api.auth.providerID { return current }
+        return AudiobookshelfLibraryViewModel(api: api)
+    }
+
     /// Exposed so views can start playback via `AudioPlayerService.playAudiobook`.
     public var audiobookshelfAPI: AudiobookshelfAPI { api }
 
