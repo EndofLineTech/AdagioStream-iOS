@@ -358,4 +358,27 @@ final class StellarTunerLogModelsTests: XCTestCase {
         UserDefaults.standard.set(false, forKey: key)
         XCTAssertFalse(SXMSportsPriority.preferScores, "explicit false honored")
     }
+
+    // parity-8wc: copy Android (VLCSessionPlayer.kt liveGameWins) — the score
+    // replaces the song only while the game is in progress, and only when the
+    // user prefers scores. Before/after the game the song stays.
+    func testGameOutranksTrackOnlyWhileLive() {
+        func game(_ state: ESPNGameInfo.GameState) -> ESPNGameInfo {
+            ESPNGameInfo(
+                league: .mlb, awayAbbr: "MIN", homeAbbr: "BOS",
+                awayScore: "3", homeScore: "0",
+                awayRecord: nil, homeRecord: nil,
+                state: state, statusDetail: "Bot 7th",
+                displayClock: nil, period: 7, gameDate: nil,
+                outs: nil, balls: nil, strikes: nil,
+                onFirst: nil, onSecond: nil, onThird: nil,
+                possessionTeamAbbr: nil, downDistanceText: nil
+            )
+        }
+        XCTAssertTrue(SXMSportsPriority.gameOutranksTrack(game(.live), preferScores: true))
+        XCTAssertFalse(SXMSportsPriority.gameOutranksTrack(game(.pre), preferScores: true))
+        XCTAssertFalse(SXMSportsPriority.gameOutranksTrack(game(.post), preferScores: true))
+        XCTAssertFalse(SXMSportsPriority.gameOutranksTrack(game(.live), preferScores: false))
+        XCTAssertFalse(SXMSportsPriority.gameOutranksTrack(nil, preferScores: true))
+    }
 }

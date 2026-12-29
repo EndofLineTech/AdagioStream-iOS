@@ -273,4 +273,11 @@ final class PlaybackQueueNavigationTests: XCTestCase {
         XCTAssertEqual(q.shuffleOrder, [1, 3, 4, 0, 2])  // [2,0,4,1,3] remapped
         XCTAssertEqual(q.shuffleOrder[q.shufflePosition], newPlaying)
     }
+
+    // parity-xzb: copy Android (MusicPlaybackCoordinator.moveQueueItem) —
+    // Up Next reorder is off while shuffle is on.
+    func testReorderOnlyWithShuffleOff() {
+        XCTAssertTrue(linear(.off, at: 0).canReorder)
+        XCTAssertFalse(shuffled(.off, atPosition: 0).canReorder)
+    }
 }

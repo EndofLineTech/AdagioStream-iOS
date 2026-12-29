@@ -124,7 +124,7 @@ extension AudioPlayerService {
             artwork = currentArtwork
             source = "channelNameOverlay"
         } else if let track = sxmService.currentTrack,
-                  !(SXMSportsPriority.preferScores && ESPNScoreService.shared.gamesByChannel[channel.id] != nil) {
+                  !SXMSportsPriority.gameOutranksTrack(ESPNScoreService.shared.gamesByChannel[channel.id], preferScores: SXMSportsPriority.preferScores) {
             title = track.title
             artist = track.artistDisplay
             artwork = artworkDisplayMode == .coverArt ? (sxmArtwork ?? currentArtwork) : currentArtwork
