@@ -122,7 +122,7 @@ struct MiniPlayerView: View {
                                     .accessibilityLabel(audioPlayer.spokenStatusText)
                             }
                         } else if let track = sxmService.currentTrack,
-                                  !(preferScores && audioPlayer.currentChannel.flatMap({ ESPNScoreService.shared.gamesByChannel[$0.id] }) != nil) {
+                                  !SXMSportsPriority.gameOutranksTrack(audioPlayer.currentChannel.flatMap({ ESPNScoreService.shared.gamesByChannel[$0.id] }), preferScores: preferScores) {
                             // Radio: SXM now-playing metadata (yields to a live game when preferScores)
                             Text("\(track.artistDisplay) — \(track.title)")
                                 .font(.caption)

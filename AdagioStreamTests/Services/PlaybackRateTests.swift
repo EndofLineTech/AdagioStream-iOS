@@ -54,4 +54,32 @@ final class PlaybackRateTests: XCTestCase {
         AudioPlayerService.playbackRate = -1.0
         XCTAssertEqual(AudioPlayerService.playbackRate, 0.5)
     }
+
+    // MARK: - CarPlay speed button (parity-8ce): next step, wrapping, as Android's cycleSpeed
+
+    func testNextPlaybackRateStepsThroughTheMenuAndWraps() {
+        XCTAssertEqual(AudioPlayerService.nextPlaybackRate(after: 1.0), 1.25)
+        XCTAssertEqual(AudioPlayerService.nextPlaybackRate(after: 2.0), 3.0)
+        XCTAssertEqual(AudioPlayerService.nextPlaybackRate(after: 3.0), 0.75)
+    }
+
+    func testNextPlaybackRateFromAnOffMenuRateStartsAtTheFirstStep() {
+        XCTAssertEqual(AudioPlayerService.nextPlaybackRate(after: 0.5), 0.75)
+    }
+
+    // MARK: - Book status line (parity-1yf): a message takes the author's line while it shows
+
+    func testAudiobookStatusLineIsTheAuthorWithNoMessage() {
+        XCTAssertEqual(AudioPlayerService.audiobookStatusLine(error: nil, startsAfterCall: false, author: "Le Guin"), "Le Guin")
+        XCTAssertEqual(AudioPlayerService.audiobookStatusLine(error: nil, startsAfterCall: false, author: nil), "")
+    }
+
+    func testAudiobookStatusLineShowsTheMessageInsteadOfTheAuthor() {
+        let lost = "The connection was lost. Press Play to go on from here."
+        XCTAssertEqual(AudioPlayerService.audiobookStatusLine(error: lost, startsAfterCall: false, author: "Le Guin"), lost)
+        XCTAssertEqual(AudioPlayerService.audiobookStatusLine(error: nil, startsAfterCall: true, author: "Le Guin"),
+                       AudioPlayerService.startsAfterCallText)
+        // As the mini player: an error outranks "Starts after your call".
+        XCTAssertEqual(AudioPlayerService.audiobookStatusLine(error: lost, startsAfterCall: true, author: "Le Guin"), lost)
+    }
 }

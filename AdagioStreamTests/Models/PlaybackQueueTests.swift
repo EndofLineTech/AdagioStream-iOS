@@ -432,6 +432,20 @@ final class AudioPlayerServiceQueueAPITests: XCTestCase {
         XCTAssertTrue(service.currentLibraryQueue.isEmpty, "currentLibraryQueue should be empty before any queue is set")
     }
 
+    /// beads_mobilemusic-wu6z: two playlist copies of X side by side; Next and Previous step past
+    /// them, wrapping as before.
+    func testNextAndPreviousStepPastAdjacentCopies() {
+        let list = ["A", "X", "X", "B"].map {
+            Channel(id: $0, name: $0, streamURL: URL(string: "https://example.com/\($0)")!)
+        }
+        XCTAssertEqual(AudioPlayerService.neighbourIndex(of: "X", in: list, step: 1), 3)
+        XCTAssertEqual(AudioPlayerService.neighbourIndex(of: "X", in: list, step: -1), 0)
+        XCTAssertEqual(AudioPlayerService.neighbourIndex(of: "B", in: list, step: 1), 0)
+        XCTAssertEqual(AudioPlayerService.neighbourIndex(of: "B", in: list, step: -1), 2)
+        XCTAssertEqual(AudioPlayerService.neighbourIndex(of: "A", in: list, step: -1), 3)
+        XCTAssertNil(AudioPlayerService.neighbourIndex(of: "Z", in: list, step: 1))
+    }
+
     /// Verifies that playNext() and playPrevious() (radio channel cycling) still
     /// compile and are callable — radio path must remain intact per spec.
     func testRadioPlayNextAndPlayPreviousStillAccessible() {
