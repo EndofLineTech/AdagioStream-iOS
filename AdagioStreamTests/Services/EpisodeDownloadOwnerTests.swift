@@ -385,6 +385,32 @@ final class EpisodeDownloadOwnerTests: XCTestCase {
         XCTAssertEqual(resume, 20_000, accuracy: 0.001)
     }
 
+    // MARK: A new episode download keeps the user's server place (beads_mobilemusic-v0u5)
+
+    /// An episode downloaded while the server has ann's place at 30 min, opened offline with no
+    /// server data (the Downloads list, CarPlay, the last item: no list place, no progress on
+    /// the episode) starts there, not at 0, so no place queued from 0 moves the server back.
+    func testAnEpisodeDownloadedAt30MinResumesOfflineThere() async throws {
+        MockURLProtocolHandler.reset()
+        defer { MockURLProtocolHandler.reset() }
+        MockURLProtocolHandler.responder = { req in
+            req.url?.path == "/api/me/progress/show-1/ep-30"
+                ? .init(json: #"{"currentTime":1800,"lastUpdate":1000,"isFinished":false}"#)
+                : .init(json: "{}")
+        }
+        let file = try JSONDecoder().decode(ABSAudioFileDTO.self, from: Data(#"{"index":0,"ino":"ino","duration":3600}"#.utf8))
+        let episode = ABSEpisodeDTO(id: "ep-30", title: "Ep", duration: 3600, audioFile: file)
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-1", episodeID: "ep-30")
+        made.append((id, "account-a"))
+        await AudiobookshelfLibraryViewModel.downloadEpisode(episode, show: PodcastShow(id: "show-1", libraryId: "lib", title: "Show", author: nil),
+                                                            using: manager, via: ann)
+        let row = try XCTUnwrap(store.audiobookDownload(forBook: id, accountID: "account-a"))
+        let resume = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: row, users: await ann.auth.users(), total: 3600)
+        XCTAssertEqual(resume, 1800, accuracy: 0.001)
+        let bobsResume = AudioPlayerService.downloadedBookResume(override: nil, pending: nil, download: row, users: await bob.auth.users(), total: 3600)
+        XCTAssertEqual(bobsResume, 0, accuracy: 0.001, "never another user's place")
+    }
+
     // MARK: Task descriptions (r1kr)
 
     func testTaskDescriptionCarriesTheAccount() {
