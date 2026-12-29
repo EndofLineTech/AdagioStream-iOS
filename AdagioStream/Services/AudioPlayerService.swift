@@ -1550,15 +1550,18 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// j41: halt a source that stopped/ended without ever playing audio and
     /// tell the user, instead of silence or a silent auto-advance.
-    private func failNeverPlayed() {
-        log.log("VLC \(vlcStateName(mediaPlayer.state)) without ever playing audio — halting, no advance (j41)", category: .vlcState)
+    private func failNeverPlayed() { failPlayback(Self.neverPlayedMessage) }
+
+    /// Halts with `message`, no advance: nothing spins, Play reopens the item.
+    private func failPlayback(_ message: String) {
+        log.log("VLC \(vlcStateName(mediaPlayer.state)), \(message == Self.neverPlayedMessage ? "never played" : "after playing") — halting, no advance", category: .vlcState)
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
         endBufferingBackgroundTask()
         isPlaying = false
         isBuffering = false
-        error = Self.neverPlayedMessage
+        error = message
     }
 
     /// Radio connection ended (.stopped or .ended) before receiving any data —
@@ -1807,26 +1810,18 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         isBuffering = false
                     }
                 }
-            case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
-                // Radio that couldn't be opened. libVLC goes on to .stopped at
-                // once, and this is the same as a 0-byte .stopped.
-                isPlaying = false
-                probeZeroByteRadio()
-            case .error where currentChannel != nil && audiobookSession == nil && !neverPlayedAudio:
-                // hrrk (parity-dgz): played, then failed — retried as Android's retryOrFail("Error").
+            case .error where currentChannel != nil && audiobookSession == nil:
+                // Every station error is retried, as Android's retryOrFail("Error"): one
+                // that couldn't open (same as a 0-byte .stopped), one that failed before
+                // a sound (ba2o) and one that played (hrrk, parity-dgz).
                 isPlaying = false
                 probeZeroByteRadio()
             case .error:
-                isPlaying = false
-                isBuffering = false
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
-                if case .library = playbackSource, currentChannel == nil, audiobookSession == nil {
-                    // parity-fu3: halt, no skip; copy as on Android.
-                    if neverPlayedAudio { failNeverPlayed() } else { error = Self.playbackErrorMessage }
-                    break
-                }
-                error = "Stream playback error"
-                if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
+                // parity-fu3: halt, no skip; copy as on Android. Ends the session (ba2o):
+                // libVLC's .stopped right after would raise the spinner under the error.
+                if !neverPlayedAudio, isSeekCutOff { audiobookConnectionLost() }
+                else { failPlayback(neverPlayedAudio ? Self.neverPlayedMessage : Self.playbackErrorMessage) }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false
