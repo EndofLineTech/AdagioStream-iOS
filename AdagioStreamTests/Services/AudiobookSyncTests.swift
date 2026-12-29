@@ -214,7 +214,7 @@ final class AudiobookSyncTests: XCTestCase {
     }
 
     func testDownloadedBookResumesAtQueuedPlaceWithoutPerUserPlace() {
-        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: 320, download: download(place: nil, by: []), users: ["id bob"], total: 1000)
+        let r = AudioPlayerService.downloadedBookResume(override: nil, pending: ABSProgressUpdate(libraryItemId: "book-1", currentTime: 320, duration: 1000), download: download(place: nil, by: []), users: ["id bob"], total: 1000)
         XCTAssertEqual(r, 320, accuracy: 0.001)
     }
 
@@ -243,6 +243,67 @@ final class AudiobookSyncTests: XCTestCase {
         XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: nil, saved: nil, listPlace: nil, total: 3600), 0)
         XCTAssertEqual(AudioPlayerService.episodeResume(here: 2000, pending: 1800, saved: nil, listPlace: 600, total: 3600), 2000)
         XCTAssertEqual(AudioPlayerService.episodeResume(here: nil, pending: 3595, saved: nil, listPlace: 600, total: 3600), 0)
+    }
+
+    // MARK: - parity-txt: an offline open starts from the newest place by time (Android's offlineStart)
+
+    private func list(_ time: Double?, at: Int64?, finished: Bool = false) -> ABSMediaProgressDTO {
+        ABSMediaProgressDTO(currentTime: time, isFinished: finished, lastUpdate: at)
+    }
+
+    /// Heard to 30:00 on another device, the list here shows it; the download's own place is 10:00, older.
+    func testANewerListPlaceBeatsAnOlderLocalOne() {
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: 1_000, list: list(1800, at: 2_000)), 1800)
+    }
+
+    /// This device's own newer listening is never rewound (parity-7nc); a tie keeps it too.
+    func testANewerOrEqualLocalPlaceBeatsTheList() {
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 1800, localAt: 3_000, list: list(600, at: 2_000)), 1800)
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 1800, localAt: 2_000, list: list(600, at: 2_000)), 1800)
+    }
+
+    /// Only timed places are compared, and a finished list place changes nothing.
+    func testAnUntimedOrFinishedListPlaceLeavesTheLocalOne() {
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: 1_000, list: list(1800, at: nil)), 600)
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: 1_000, list: list(nil, at: 2_000)), 600)
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: 1_000, list: list(1800, at: 2_000, finished: true)), 600)
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: nil, list: list(1800, at: 2_000)), 600)
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: 600, localAt: 1_000, list: nil), 600)
+    }
+
+    /// With no place of its own, a timed list place is used.
+    func testWithNoLocalPlaceTheListPlaceIsUsed() {
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: nil, localAt: nil, list: list(1800, at: 2_000)), 1800)
+        XCTAssertNil(AudioPlayerService.offlineStart(local: nil, localAt: nil, list: list(1800, at: 2_000, finished: true)))
+    }
+
+    /// The local place: queued (its lastUpdate), else the one heard here (now), else the download's (its row's
+    /// updatedAt, seconds, rounded up so it can only err newer).
+    func testTheLocalPlaceIsQueuedThenHeardHereThenTheDownloads() throws {
+        let queued = ABSProgressUpdate(libraryItemId: "b", currentTime: 900, duration: 3600, lastUpdate: 5_000)
+        let now = Date(timeIntervalSince1970: 100)
+        let a = try XCTUnwrap(AudioPlayerService.offlineLocal(pending: queued, here: 1000, saved: 1100, savedAt: 9, now: now))
+        XCTAssertEqual(a.place, 900); XCTAssertEqual(a.at, 5_000)
+        let b = try XCTUnwrap(AudioPlayerService.offlineLocal(pending: nil, here: 1000, saved: 1100, savedAt: 9, now: now))
+        XCTAssertEqual(b.place, 1000); XCTAssertEqual(b.at, 100_000)
+        let c = try XCTUnwrap(AudioPlayerService.offlineLocal(pending: nil, here: nil, saved: 1100, savedAt: 9, now: now))
+        XCTAssertEqual(c.place, 1100); XCTAssertEqual(c.at, 10_000)
+        XCTAssertNil(AudioPlayerService.offlineLocal(pending: nil, here: nil, saved: nil, savedAt: 9, now: now))
+    }
+
+    /// The place heard here, newer than the list's, wins over it.
+    func testAnInMemoryPlaceNewerThanTheListWins() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        let local = try XCTUnwrap(AudioPlayerService.offlineLocal(pending: nil, here: 1000, saved: 600, savedAt: 1, now: now))
+        XCTAssertEqual(AudioPlayerService.offlineStart(local: local.place, localAt: local.at, list: list(1800, at: 50_000)), 1000)
+    }
+
+    /// A book row's list place: lastUpdate 0 is no time.
+    func testABooksListPlaceHasNoTimeWhenUnknown() {
+        let book = Audiobook(id: "b", libraryItemId: "b", libraryId: "L", title: "T", currentTime: 60, isFinished: true, lastUpdate: 0, updatedAt: 0)
+        XCTAssertNil(book.listPlace.lastUpdate)
+        XCTAssertEqual(book.listPlace.currentTime, 60)
+        XCTAssertEqual(book.listPlace.isFinished, true)
     }
 }
 

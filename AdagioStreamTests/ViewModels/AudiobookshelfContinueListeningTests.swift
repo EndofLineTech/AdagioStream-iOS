@@ -164,7 +164,7 @@ final class AudiobookshelfContinueListeningTests: XCTestCase {
         let items = [episodeItem(showId: "show-a", showTitle: "Show A", episodeId: "ep-1")]
         let (_, episodes) = PodcastContinueListening.partition(items: items, updatedAt: 1)
         XCTAssertEqual(episodes.first?.progress, 0)
-        XCTAssertNil(episodes.first?.resumeTime)
+        XCTAssertNil(episodes.first?.listPlace?.currentTime)
         XCTAssertTrue(episodes.first?.isUnplayed ?? false)
     }
 
@@ -182,7 +182,7 @@ final class AudiobookshelfContinueListeningTests: XCTestCase {
         let hydrated = episodes.first!.withProgress(fetched)
         XCTAssertEqual(hydrated.progress, 0.6)
         XCTAssertEqual(hydrated.isFinished, false)
-        XCTAssertEqual(hydrated.resumeTime, 42.0)
+        XCTAssertEqual(hydrated.listPlace?.currentTime, 42.0)
         XCTAssertFalse(hydrated.isUnplayed)
     }
 
@@ -193,7 +193,7 @@ final class AudiobookshelfContinueListeningTests: XCTestCase {
         let (_, episodes) = PodcastContinueListening.partition(items: items, updatedAt: 1)
         let hydrated = episodes.first!.withProgress(nil)
         XCTAssertEqual(hydrated.progress, 0)
-        XCTAssertNil(hydrated.resumeTime)
+        XCTAssertNil(hydrated.listPlace?.currentTime)
         XCTAssertTrue(hydrated.isUnplayed)
     }
 }

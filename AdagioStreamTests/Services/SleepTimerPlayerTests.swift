@@ -2602,7 +2602,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         let justNow = Int64(Date().timeIntervalSince1970 * 1000)
         await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-q", episodeId: "ep", currentTime: 20, duration: 42.12, lastUpdate: justNow), via: account)
         let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: 42.12, pubDate: nil)
-        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-q", showTitle: "S", episodes: [episode]), listPlace: 5)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-q", showTitle: "S", episodes: [episode]), listPlace: ABSMediaProgressDTO(currentTime: 5))
         try await wait { service.audiobookSession?.book.id == "ep" }
         XCTAssertEqual(service.audiobookGlobalTime, 20, accuracy: 0.01)
         let paths = server.requests.map(\.path)
@@ -2637,10 +2637,47 @@ final class SleepTimerPlayerTests: XCTestCase {
         noSignal.withLock { $0 = true }
         defer { noSignal.withLock { $0 = false } }
         let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: length, pubDate: nil)
-        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-d", showTitle: "S", episodes: [episode]), listPlace: 1)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-d", showTitle: "S", episodes: [episode]), listPlace: ABSMediaProgressDTO(currentTime: 1, lastUpdate: justNow - 1_000))
         try await wait(15, "for the download") { service.audiobookSession?.isOffline == true && service.audiobookSession?.book.id == "ep" }
         XCTAssertEqual(service.audiobookGlobalTime, 3, accuracy: 0.01)
         await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    // MARK: parity-txt: an offline open starts from the newest place by time
+
+    /// A downloaded copy (saved place 1 s, saved long ago) of `item`, opened with no signal from a list that
+    /// shows 4 s, newer by time: it starts at 4 s, the list's.
+    private func openOfflineFromANewerList(item: String, file name: String, open: (AudiobookshelfAPI, ABSMediaProgressDTO) -> Void) async throws {
+        let store = NavidromeStore.shared
+        let file = try XCTUnwrap(DownloadManager.resolveStoredPath(name))
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try audio.write(to: file)
+        let part = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: length, localPath: name)
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: item, title: "T", status: .completed, files: [part], chapters: [], createdAt: 0, updatedAt: 0, currentTime: 1, accountID: "pid"))
+        defer {
+            try? store.deleteAudiobookDownload(forBook: item, accountID: "pid")
+            try? FileManager.default.removeItem(at: file)
+        }
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        open(episodeAPI(), ABSMediaProgressDTO(currentTime: 4, lastUpdate: Int64(Date().timeIntervalSince1970 * 1000)))
+        try await wait(15, "for the download") { service.audiobookSession?.isOffline == true }
+        XCTAssertEqual(service.audiobookGlobalTime, 4, accuracy: 0.01)
+        service.stopFromUser()
+    }
+
+    func testABookOpenedOfflineStartsAtTheNewerListPlace() async throws {
+        try await openOfflineFromANewerList(item: "txt-book", file: "txt-book.mp3") { api, list in
+            service.playAudiobook(Audiobook(id: "txt-book", libraryItemId: "txt-book", libraryId: "L", title: "B", updatedAt: 0), via: api, listPlace: list)
+        }
+    }
+
+    func testAnEpisodeOpenedOfflineStartsAtTheNewerListPlace() async throws {
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "txt-show", episodeID: "ep")
+        try await openOfflineFromANewerList(item: id, file: "txt-episode.mp3") { api, list in
+            let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: length, pubDate: nil)
+            service.playPodcastEpisode(episode, via: api, context: PodcastPlaybackContext(libraryItemId: "txt-show", showTitle: "S", episodes: [episode]), listPlace: list)
+        }
     }
 
     // MARK: beads_mobilemusic-emso (parity-t68.59): another app takes the sound for good
@@ -2880,7 +2917,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if id == "replay" {
                     service.playDownloadedAudiobook(book, download: download, via: api, startGlobalTime: start)
                 } else {
-                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, listPlace: start)
+                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, listPlace: start.map { ABSMediaProgressDTO(currentTime: $0) })
                 }
             }
             try play(at: 12)

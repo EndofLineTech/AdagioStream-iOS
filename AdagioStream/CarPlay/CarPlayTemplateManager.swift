@@ -780,7 +780,7 @@ class CarPlayTemplateManager: NSObject {
                 }
                 guard let (episode, context) = resolved, let self, self.mayStartCarPlayResume() else { return }
                 self.log.log("CarPlay reconnect resume (\(self.carPlayReconnectResume.rawValue)): auto-playing podcast episode \"\(episode.title ?? episode.id)\"", category: .carplay)
-                self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, listPlace: episode.userMediaProgress?.currentTime)
+                self.audioPlayer.playPodcastEpisode(episode, via: api, context: context)
             }
 
         case .libraryTrack(let id, let albumId):
