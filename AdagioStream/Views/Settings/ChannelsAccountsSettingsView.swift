@@ -31,14 +31,14 @@ struct ChannelsAccountsSettingsView: View {
             }
 
             Section {
-                Picker("Grouping", selection: groupingModeBinding) {
+                Picker("Channel Grouping", selection: groupingModeBinding) {
                     ForEach(ChannelGroupingMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
             } header: {
-                Text("Display")
+                Text("Channel Grouping")
             } footer: {
                 Text("All Groups merges channels from all accounts into shared groups. By Provider keeps each account's groups separate. By Source shows the original group from each account.")
             }

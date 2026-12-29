@@ -1490,24 +1490,28 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if playbackSource == nil, interruptedSource == nil { sleepTimer.playbackStopped() }
     }
 
-    public func playNext() {
+    public func playNext() { step(1) }
+
+    public func playPrevious() { step(-1) }
+
+    private func step(_ step: Int) {
         let list = channels.isEmpty ? ProviderManager.shared.channels : channels
-        guard !list.isEmpty,
-              let current = currentChannel ?? lastPlayedChannel,
-              let index = list.firstIndex(where: { $0.id == current.id }) else { return }
+        guard let current = currentChannel ?? lastPlayedChannel,
+              let index = Self.neighbourIndex(of: current.id, in: list, step: step) else { return }
         channels = list
-        let nextIndex = (index + 1) % list.count
-        play(channel: list[nextIndex])
+        play(channel: list[index])
     }
 
-    public func playPrevious() {
-        let list = channels.isEmpty ? ProviderManager.shared.channels : channels
-        guard !list.isEmpty,
-              let current = currentChannel ?? lastPlayedChannel,
-              let index = list.firstIndex(where: { $0.id == current.id }) else { return }
-        channels = list
-        let prevIndex = (index - 1 + list.count) % list.count
-        play(channel: list[prevIndex])
+    /// The index `step` (1 or -1) from `id`'s first row in `list`, wrapping, past its copies: one
+    /// entry can be in two playlists, so copies can sit side by side (beads_mobilemusic-wu6z).
+    nonisolated static func neighbourIndex(of id: String, in list: [Channel], step: Int) -> Int? {
+        guard let start = list.firstIndex(where: { $0.id == id }) else { return nil }
+        var index = start
+        for _ in list.indices {
+            index = (index + step + list.count) % list.count
+            if list[index].id != id { break }
+        }
+        return index
     }
 
     public func updateBufferDuration(_ duration: TimeInterval) {

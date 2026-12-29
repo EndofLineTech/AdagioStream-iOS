@@ -1497,14 +1497,15 @@ public final class ProviderManager: ObservableObject {
     private func appendCustomPlaylistChannels(from playlists: [CustomPlaylist]) {
         let sources = copySources(in: playlists)
         let favoriteSet = Set(favoriteOrder.map { favoriteKey($0, sources) })
-        var seenIDs = Set(providerRawChannels.map(\.id))
+        // One entry in two playlists shows once per playlist, as on Android (beads_mobilemusic-wu6z).
+        let providerIDs = Set(providerRawChannels.map(\.id))
         var customChannels: [Channel] = []
 
         for playlist in playlists {
             for group in playlist.groups {
                 for entry in group.entries {
                     let channel = entry.asChannel(groupName: group.name, playlistName: playlist.name)
-                    guard seenIDs.insert(channel.id).inserted else { continue }
+                    guard !providerIDs.contains(channel.id) else { continue }
                     var c = channel
                     c.isFavorite = favoriteSet.contains(sources[c.id] ?? c.id)
                     customChannels.append(c)
@@ -1557,11 +1558,12 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func setFavorite(_ isFavorite: Bool, forOneChannelID id: String) {
-        if let index = channels.firstIndex(where: { $0.id == id }) {
+        // Every copy: one entry can be in two playlists (beads_mobilemusic-wu6z).
+        for index in channels.indices where channels[index].id == id {
             channels[index].isFavorite = isFavorite
         }
-        if let rawIndex = rawChannels.firstIndex(where: { $0.id == id }) {
-            rawChannels[rawIndex].isFavorite = isFavorite
+        for index in rawChannels.indices where rawChannels[index].id == id {
+            rawChannels[index].isFavorite = isFavorite
         }
         if let provIndex = providerRawChannels.firstIndex(where: { $0.id == id }) {
             providerRawChannels[provIndex].isFavorite = isFavorite
