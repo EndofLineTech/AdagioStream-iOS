@@ -85,6 +85,12 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: the clock that decides which short-guide programmes have ended.
     var epgNow: () -> Date = { Date() }
     @Published public var isLoading = false
+    /// beads_mobilemusic-36v8 (parity-7ps, as Android #210): an account failed and waits for its retry, while the
+    /// others' channels are already shown. False again when its channels are in, set right after they publish, or
+    /// when the retry failed. The startup station and the car resume wait for it only while theirs is missing.
+    @Published public private(set) var isRetryingAccounts = false
+    /// Test seam: the pause before a failed account is tried again.
+    var channelRetryDelay: Duration = .seconds(2)
     @Published public var error: String?
     /// Channel-load-only error signal (beads_mobilemusic-uxf). `error` above is
     /// shared by unrelated background writers (favorite/group-order saves)
@@ -1170,49 +1176,74 @@ public final class ProviderManager: ObservableObject {
             category: .providers
         )
 
-        var allChannels: [Channel] = []
-        var loads: [(prefix: String, channels: [Channel])] = []
-        var errors: [String] = []
-        var counts: [UUID: Int] = [:]
-
+        defer { isRetryingAccounts = false } // stopped or replaced: nobody waits for it
+        var results: [AccountLoad] = []
         for provider in enabled {
-            let typeLabel: String = {
-                switch provider.type {
-                case .m3u: return "M3U"
-                case .xtreamCodes: return "XC"
-                case .subsonic: return "Subsonic"
-                case .audiobookshelf: return "Audiobookshelf"
-                }
-            }()
             DebugLogger.shared.log(
-                "loadChannels: loading \(typeLabel) provider \"\(provider.name)\"",
+                "loadChannels: loading \(provider.typeLabel) provider \"\(provider.name)\"",
                 category: .providers
             )
-            do {
-                guard let prefix = idRecord.idPrefix(of: provider) else {
-                    // Its channels can't get IDs that are surely its own (beads_mobilemusic-wejo).
-                    DebugLogger.shared.log("loadChannels: \"\(provider.name)\" skipped, not in the ID record", category: .providers)
-                    continue
-                }
-                let sent = try await loadChannelsWithRetry(from: provider, attempts: 2)
-                loads.append((prefix, sent))
-                let loaded = await Task.detached(priority: .userInitiated) {
-                    Self.channels(sent, of: provider, prefix: prefix)
-                }.value
-                counts[provider.id] = loaded.count
-                allChannels.append(contentsOf: loaded)
-                DebugLogger.shared.log(
-                    "loadChannels: \(typeLabel) \"\(provider.name)\" loaded \(loaded.count) channels",
-                    category: .providers
-                )
-            } catch {
-                errors.append("\(provider.name): \(error.localizedDescription)")
-                DebugLogger.shared.log(
-                    "loadChannels: \(typeLabel) \"\(provider.name)\" FAILED — \(error.redactedForLog)",
-                    category: .providers
-                )
+            guard let prefix = idRecord.idPrefix(of: provider) else {
+                // Its channels can't get IDs that are surely its own (beads_mobilemusic-wejo).
+                DebugLogger.shared.log("loadChannels: \"\(provider.name)\" skipped, not in the ID record", category: .providers)
+                continue
+            }
+            results.append(await loadAccount(provider, prefix: prefix))
+        }
+        // An account that failed is tried once more after a pause, one pause for all of them. Meanwhile the others'
+        // channels are shown; the retried ones join them in their place (beads_mobilemusic-36v8, as Android #210).
+        let retry = results.indices.filter { results[$0].result == nil }
+        if !retry.isEmpty {
+            if results.contains(where: { $0.result?.channels.isEmpty == false }) {
+                isRetryingAccounts = true
+                await publishChannels(results, final: false)
+            }
+            DebugLogger.shared.log("loadChannels: retrying \(retry.count) account(s)", category: .providers)
+            try? await Task.sleep(for: channelRetryDelay)
+            for i in retry {
+                guard !Task.isCancelled else { return }
+                results[i] = await loadAccount(results[i].provider, prefix: results[i].prefix)
             }
         }
+        await publishChannels(results, final: true)
+    }
+
+    private struct AccountLoad {
+        let provider: Provider
+        let prefix: String
+        /// Nil when it failed.
+        var result: (sent: [Channel], channels: [Channel])?
+        var error: String?
+    }
+
+    private func loadAccount(_ provider: Provider, prefix: String) async -> AccountLoad {
+        do {
+            let sent = try await loadChannelsWithRetry(from: provider, attempts: 1)
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Self.channels(sent, of: provider, prefix: prefix)
+            }.value
+            DebugLogger.shared.log(
+                "loadChannels: \(provider.typeLabel) \"\(provider.name)\" loaded \(loaded.count) channels",
+                category: .providers
+            )
+            return AccountLoad(provider: provider, prefix: prefix, result: (sent, loaded))
+        } catch {
+            DebugLogger.shared.log(
+                "loadChannels: \(provider.typeLabel) \"\(provider.name)\" FAILED — \(error.redactedForLog)",
+                category: .providers
+            )
+            return AccountLoad(provider: provider, prefix: prefix, error: "\(provider.name): \(error.localizedDescription)")
+        }
+    }
+
+    /// Publishes the channels of `results` in account order, a failed account's as missing, as one that is off.
+    /// Not `final`: before the retry, so errors, saved-ID moves, ESPN matching and "load finished" wait for it.
+    private func publishChannels(_ results: [AccountLoad], final: Bool) async {
+        let allChannels = results.flatMap { $0.result?.channels ?? [] }
+        let loads = results.compactMap { load in load.result.map { (prefix: load.prefix, channels: $0.sent) } }
+        let errors = results.compactMap(\.error)
+        var counts: [UUID: Int] = [:]
+        for load in results { if let loaded = load.result { counts[load.provider.id] = loaded.channels.count } }
         let (index, moved) = await Task.detached(priority: .userInitiated) { [allChannels, loads] in
             (ChannelIndex(allChannels), Self.movedIDs(loads))
         }.value
@@ -1220,16 +1251,18 @@ public final class ProviderManager: ObservableObject {
         guard !Task.isCancelled else { return }
         channelCountByProvider = counts
         DebugLogger.shared.log(
-            "loadChannels: done — \(allChannels.count) channels from \(counts.count)/\(enabled.count) providers, \(errors.count) failed",
+            "loadChannels: \(final ? "done" : "before the retry") — \(allChannels.count) channels from \(counts.count)/\(results.count) providers, \(errors.count) failed",
             category: .providers
         )
 
-        if !errors.isEmpty {
+        if final, !errors.isEmpty {
             self.error = errors.joined(separator: "\n")
             self.channelLoadError = self.error
         }
 
-        await moveSavedIDs(moved)
+        // ponytail: not before the retry. An ID without its account moves only when every loaded account agrees,
+        // which the missing one may not; a startup station or favourite with an old ID waits for the retry.
+        if final { await moveSavedIDs(moved) }
         guard !Task.isCancelled else { return }
 
         // A complete inventory includes persisted custom playlists, even when
@@ -1249,7 +1282,7 @@ public final class ProviderManager: ObservableObject {
         }
 
         appendCustomPlaylistChannels(from: customPlaylistManager.playlists)
-        didFinishChannelLoad = true
+        if final { didFinishChannelLoad = true }
         updateRawChannelGroupInventory(
             providerChannels: providerRawChannels,
             loadSucceeded: errors.isEmpty && customPlaylistManager.problem != .locked
@@ -1257,12 +1290,14 @@ public final class ProviderManager: ObservableObject {
 
         await reconcileGroupPreferences()
         applyGroupFilter()
+        // With the channels, before anyone looks at them: a missing startup station is none from here on.
+        if final { isRetryingAccounts = false }
 
         // Match every raw candidate, including groups hidden from display.
         refreshSXMChannelMatches()
 
         // Match sports channels to ESPN scoreboard for live scores
-        ESPNScoreService.shared.matchChannels(channels)
+        if final { ESPNScoreService.shared.matchChannels(channels) }
     }
 
     /// `sent` as the app shows it: with the account, and its scope in the channel's ID.
@@ -2175,5 +2210,17 @@ public final class ProviderManager: ObservableObject {
 
     private func loadFavoriteGroupOrder() async {
         if let stored = await readOnce(Constants.StorageKeys.favoriteGroups, default: [String]()) { favoriteGroupOrder = stored }
+    }
+}
+
+private extension Provider {
+    /// For the load log.
+    var typeLabel: String {
+        switch type {
+        case .m3u: return "M3U"
+        case .xtreamCodes: return "XC"
+        case .subsonic: return "Subsonic"
+        case .audiobookshelf: return "Audiobookshelf"
+        }
     }
 }
