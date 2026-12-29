@@ -153,6 +153,12 @@ extension AudioPlayerService {
         audiobookSession?.lostAt = lostAt
         movingOnSince = Date()
         error = "The connection was lost. Press Play to go on from here."
+        // The network changed while it played on from what it had: no change is
+        // coming that would open it again, so now. Out of syncState().
+        if Date().timeIntervalSince(lastPathTransition) < Self.networkCutWindow {
+            lastPathTransition = .distantPast
+            DispatchQueue.main.async { [weak self] in self?.retryLostAudiobook("the network changed before the cut") }
+        }
     }
 
     private func holdForSleep(at position: Double, end: Double?) {
