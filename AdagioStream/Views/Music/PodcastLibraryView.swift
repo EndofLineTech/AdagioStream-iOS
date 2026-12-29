@@ -346,7 +346,7 @@ struct PodcastEpisodeDetailView: View {
 
             Button {
                 guard let api = providerManager.audiobookshelfAPI else { return }
-                audioPlayer.playPodcastEpisode(episode, via: api, context: context)
+                audioPlayer.playPodcastEpisode(episode, via: api, context: context, listPlace: entry.listPlace)
             } label: {
                 Label(resumeLabel, systemImage: "play.fill")
                     .frame(maxWidth: .infinity)

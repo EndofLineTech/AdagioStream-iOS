@@ -179,7 +179,7 @@ private struct ContinueListeningShelf: View {
             HStack(alignment: .top, spacing: 16) {
                 ForEach(viewModel.inProgress, id: \.id) { book in
                     Button {
-                        audioPlayer.playAudiobook(book, via: viewModel.audiobookshelfAPI)
+                        audioPlayer.playAudiobook(book, via: viewModel.audiobookshelfAPI, listPlace: book.listPlace)
                     } label: {
                         ContinueListeningCard(title: book.title, coverURL: viewModel.coverURLs[book.id], progress: book.progress, placeholderIcon: "book.closed")
                     }
@@ -198,7 +198,7 @@ private struct ContinueListeningShelf: View {
                         // Resume from the hydrated progress — `entry.episode`
                         // itself carries none (ABS omits episode progress from
                         // the item response), so pass it explicitly.
-                        audioPlayer.playPodcastEpisode(entry.episode, via: viewModel.audiobookshelfAPI, context: context, listPlace: entry.resumeTime)
+                        audioPlayer.playPodcastEpisode(entry.episode, via: viewModel.audiobookshelfAPI, context: context, listPlace: entry.listPlace)
                     } label: {
                         ContinueListeningCard(
                             title: entry.episode.title ?? "Episode",
@@ -411,7 +411,7 @@ struct AudiobookDetailView: View {
     /// Resumes from the server position (`playAudiobook` seeds from /play, so no
     /// explicit start time is needed for the normal Resume/Play button).
     private func startPlayback(from global: Double? = nil) {
-        audioPlayer.playAudiobook(current, via: viewModel.audiobookshelfAPI, startGlobalTime: global)
+        audioPlayer.playAudiobook(current, via: viewModel.audiobookshelfAPI, startGlobalTime: global, listPlace: current.listPlace)
     }
 
     @ViewBuilder
