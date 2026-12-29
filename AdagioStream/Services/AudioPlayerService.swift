@@ -1550,11 +1550,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// j41: halt a source that stopped/ended without ever playing audio and
     /// tell the user, instead of silence or a silent auto-advance.
-    private func failNeverPlayed() { failPlayback(Self.neverPlayedMessage) }
+    private func failNeverPlayed() { failPlayback(played: false) }
 
-    /// Halts with `message`, no advance: nothing spins, Play reopens the item.
-    private func failPlayback(_ message: String) {
-        let played = message != Self.neverPlayedMessage
+    /// Halts, no advance: nothing spins, Play reopens the item. The copy says whether it had played.
+    private func failPlayback(played: Bool) {
         log.log("VLC \(vlcStateName(mediaPlayer.state)), \(played ? "after playing" : "never played") — halting, no advance", category: .vlcState)
         isActiveSession = false
         // As Android's Playing → Error syncNow(). After the line above: the place, not the dead player's time.
@@ -1564,7 +1563,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         endBufferingBackgroundTask()
         isPlaying = false
         isBuffering = false
-        error = message
+        error = played ? Self.playbackErrorMessage : Self.neverPlayedMessage
     }
 
     /// Radio connection ended (.stopped or .ended) before receiving any data —
@@ -1824,7 +1823,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 // parity-fu3: halt, no skip; copy as on Android. Ends the session (ba2o):
                 // libVLC's .stopped right after would raise the spinner under the error.
                 if !neverPlayedAudio, isSeekCutOff { audiobookConnectionLost() }
-                else { failPlayback(neverPlayedAudio ? Self.neverPlayedMessage : Self.playbackErrorMessage) }
+                else { failPlayback(played: !neverPlayedAudio) }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false

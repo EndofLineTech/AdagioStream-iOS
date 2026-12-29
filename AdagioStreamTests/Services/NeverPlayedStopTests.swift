@@ -221,7 +221,8 @@ final class NeverPlayedStopTests: XCTestCase {
         XCTAssertEqual(session.lastSyncDate, sent, "only once")
     }
 
-    private let bookOpened = Date(timeIntervalSinceNow: -1)
+    /// Set when the book opens: XCTest makes every test's instance up front, long before it runs.
+    private var bookOpened = Date.distantPast
 
     private func activateBook() {
         let host = URL(string: "http://127.0.0.1:9")!
@@ -234,6 +235,7 @@ final class NeverPlayedStopTests: XCTestCase {
         service.audiobookSession = AudiobookSession(book: book, sessionID: "", timeline: AudiobookTimeline(files: [file], chapters: []),
                                                     api: AudiobookshelfAPI(host: host, auth: auth), startFile: file, startGlobalTime: 0,
                                                     isOffline: true)
+        bookOpened = Date(timeIntervalSinceNow: -1)
         service.audiobookSession?.lastSyncDate = bookOpened  // recent: no periodic sync is due
         service.streamStartTime = Date()
         service.isActiveSession = true
