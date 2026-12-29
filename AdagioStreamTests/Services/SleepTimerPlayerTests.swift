@@ -99,10 +99,18 @@ final class SleepTimerPlayerTests: XCTestCase {
                 while path.contains("waiting"), holdsWaiting.withLock({ $0 }), !connection.isHungUp { usleep(5_000) }
                 return connection.reply(Data(Self.freshSession.utf8), type: "application/json")
             }
+            if let range = path.range(of: "/api/items/"), path.contains("include=progress") {  // an item, with this user's progress
+                let id = path[range.upperBound...].prefix { $0 != "?" }
+                let reply = #"{"id":"\#(id)","userMediaProgress":{"isFinished":\#(id.contains("finished"))}}"#
+                return connection.reply(Data(reply.utf8), type: "application/json")
+            }
             if let range = path.range(of: "/api/items/"), !path[range.upperBound...].contains("/") {  // the queue's item check
                 return connection.reply(Data(#"{"id":"\#(path[range.upperBound...])"}"#.utf8), type: "application/json")
             }
             if path.hasSuffix("/batch/update"), takesBatches.withLock({ $0 }) { return _ = connection.head("200 OK", ["Content-Length: 0"]) }
+            if path.contains("/me/progress/finished/") {  // a finished episode
+                return connection.reply(Data(#"{"currentTime": 42, "progress": 1, "isFinished": true}"#.utf8), type: "application/json")
+            }
             if path.contains("/me/progress/") { return _ = connection.head("404 Not Found", ["Content-Length: 0"]) }
             if path.contains("slow") { usleep(700_000) }
             guard connection.request.method == "GET" else { return _ = connection.head() }
@@ -2396,6 +2404,88 @@ final class SleepTimerPlayerTests: XCTestCase {
         for item in ["queued", "another"] {
             await queue.removeOutdated(ABSEpisodeProgressKey(libraryItemId: item), before: Date(), via: account)
         }
+    }
+
+    // MARK: beads_mobilemusic-d97g: what Play with nothing loaded reopens, which nobody tapped
+
+    private func unaskedAPI() -> AudiobookshelfAPI {
+        AudiobookshelfAPI(host: host, auth: AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+            loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in }))
+    }
+
+    private func finishedBook(_ id: String) -> Audiobook {
+        Audiobook(id: id, libraryItemId: id, libraryId: "L", title: "B", duration: 42.12, isFinished: true, updatedAt: 0)
+    }
+
+    /// As Android's resumeUnasked: a finished book isn't started over, and no session is opened for it.
+    func testAFinishedBookNobodyTappedStartsNothing() async throws {
+        service.playAudiobook(finishedBook("done"), via: unaskedAPI(), unasked: true)
+        try await wait { service.openingGeneration == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(service.audiobookSession)
+        XCTAssertNil(service.error)
+        XCTAssertFalse(server.requests.contains { $0.path.contains("/play") })
+    }
+
+    /// Finished on the server, then started again offline: the flush sends the queued place, and the
+    /// book opens, as on Android, where the check comes after the flush.
+    func testAFinishedBookStartedAgainOfflineReopens() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "again")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        takesBatches.withLock { $0 = true }
+        defer { takesBatches.withLock { $0 = false } }
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "again", currentTime: 5, duration: 42.12, lastUpdate: justNow), via: account)
+        service.playAudiobook(finishedBook("again"), via: unaskedAPI(), unasked: true)
+        try await wait { service.audiobookSession?.book.id == "again" }
+        XCTAssertTrue(server.requests.contains { $0.path.hasSuffix("/batch/update") }, "the place was sent")
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    /// Its end place was queued (finished offline), the flush sends it, and the server then says finished:
+    /// nothing starts, though the book's progress, fetched before the flush, didn't say so.
+    func testABookFinishedOfflineStartsNothingOnceTheFlushLands() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "finished-b")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        takesBatches.withLock { $0 = true }
+        defer { takesBatches.withLock { $0 = false } }
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "finished-b", currentTime: 42.12, duration: 42.12, isFinished: true, lastUpdate: justNow), via: account)
+        let book = Audiobook(id: "finished-b", libraryItemId: "finished-b", libraryId: "L", title: "B", duration: 42.12, updatedAt: 0)
+        service.playAudiobook(book, via: unaskedAPI(), unasked: true)
+        try await wait { service.openingGeneration == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(server.requests.contains { $0.path.hasSuffix("/batch/update") }, "the place was sent")
+        XCTAssertNil(service.audiobookSession)
+        XCTAssertNil(service.error)
+        XCTAssertFalse(server.requests.contains { $0.path.contains("/play") })
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    func testAFinishedEpisodeNobodyTappedStartsNothing() async throws {
+        let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: 42.12, pubDate: nil)
+        service.playPodcastEpisode(episode, via: unaskedAPI(), context: PodcastPlaybackContext(libraryItemId: "finished", showTitle: "S", episodes: [episode]),
+                                   unasked: true)
+        try await wait { service.openingGeneration == nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(service.audiobookSession)
+        XCTAssertNil(service.error)
+        XCTAssertFalse(server.requests.contains { $0.path.contains("/play") })
+    }
+
+    /// A book nobody tapped that can't be opened shows no error, as Android's resumeUnasked.
+    func testAnUnaskedBookThatFailsToOpenShowsNoError() async throws {
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        service.playAudiobook(Audiobook(id: "x", libraryItemId: "x", libraryId: "L", title: "X", updatedAt: 0), via: unaskedAPI(), unasked: true)
+        try await wait { server.requests.contains { $0.path.contains("/play") } }
+        try await wait { service.openingGeneration == nil }
+        XCTAssertNil(service.error)
+        XCTAssertNil(service.audiobookSession)
     }
 
     // MARK: beads_mobilemusic-mla2: switching books

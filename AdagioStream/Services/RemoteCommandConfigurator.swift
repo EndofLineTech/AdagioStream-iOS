@@ -21,7 +21,7 @@ extension MPRemoteCommand: RemoteCommandHandle {
 protocol RemoteCommandTarget: AnyObject {
     var playbackSource: PlaybackSource? { get }
     var currentAudiobook: Audiobook? { get }
-    func resume()
+    func playPressed()
     func pause()
     func togglePlayPause()
     func stopFromUser()
@@ -73,7 +73,7 @@ final class RemoteCommandConfigurator {
 
         register(commands.play) { [weak target] _ in
             DebugLogger.shared.log("Remote command: PLAY", category: .remoteCommand)
-            Task { @MainActor in target?.resume() }
+            Task { @MainActor in target?.playPressed() }
             return .success
         }
 

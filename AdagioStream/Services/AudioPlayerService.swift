@@ -427,6 +427,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// The listener's choice their pause kept from opening: their next Play opens it,
     /// if it comes soon. Android's `held` (beads_mobilemusic-vlda).
     internal var heldChoice: ListenerChoice?
+    /// Test seam: stands in for `reopenLastPlayed()`.
+    internal var reopenLastHook: (() -> Void)?
     /// Whether the account is still there. Test seam.
     internal var accountExists: @MainActor (String) -> Bool = { id in ProviderManager.shared.providers.contains { $0.id.uuidString == id } }
     /// Test seam: runs a try to open the next episode after the wait.
@@ -1303,7 +1305,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         // buffer) and lets resume() pick up cleanly.
     }
 
-    public func resume() {
+    /// Play on the lock screen, in Control Center, on headphones, in the car or from Siri.
+    public func playPressed() { resume(reopensLast: true) }
+
+    public func resume() { resume(reopensLast: false) }
+
+    /// - Parameter reopensLast: an explicit Play, which with nothing loaded reopens the last-played item,
+    ///   as Android's onPlaybackResumption (parity-c2a). Nothing else starts what nobody chose.
+    private func resume(reopensLast: Bool) {
         // In a call too, as Android's `listenerPlays`: the choice opens, and starts after the call (viaz).
         if let held = heldChoice {
             heldChoice = nil
@@ -1343,7 +1352,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         let channelName = (currentChannel ?? lastPlayedChannel)?.name ?? "nil"
         log.log("resume() channel=\"\(channelName)\"", category: .player)
         guard let channel = currentChannel ?? lastPlayedChannel else {
-            log.log("resume() aborted: no channel available", category: .player)
+            log.log("resume(): nothing loaded\(reopensLast ? ", reopening the last played" : "")", category: .player)
+            if reopensLast { reopenLastPlayed() }
             return
         }
         play(channel: channel)
@@ -1393,7 +1403,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 playsThroughCall = true
                 watchCall()  // which ends it with the call
             }
-            resume()
+            resume(reopensLast: true)
         }
     }
 
