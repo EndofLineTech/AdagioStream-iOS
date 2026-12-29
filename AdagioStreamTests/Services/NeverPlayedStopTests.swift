@@ -200,7 +200,28 @@ final class NeverPlayedStopTests: XCTestCase {
         activateBook()
         vlc(.error, readBytes: 0, playedBuffers: 0, timeMs: 0)
         assertErrorStaysStopped(neverPlayedMessage)
+        XCTAssertEqual(service.audiobookSession?.lastSyncDate, bookOpened, "nothing played: no place is sent")
     }
+
+    /// As Android's Playing → Error syncNow(): the book's place is sent once, where it was,
+    /// not the dead player's time.
+    func testBookErrorAfterPlayingSendsItsPlaceOnce() throws {
+        activateBook()
+        service.audiobookGlobalTime = 42
+        vlc(.error, readBytes: 600_000, playedBuffers: 425, timeMs: 17_929)
+
+        service.syncState()
+        let session = try XCTUnwrap(service.audiobookSession)
+        XCTAssertEqual(session.lastSyncedGlobalTime, 42, accuracy: 0.001)
+        let sent = session.lastSyncDate
+        XCTAssertNotEqual(sent, bookOpened, "the place is sent")
+
+        stub.stubState = .stopped
+        service.syncState()
+        XCTAssertEqual(session.lastSyncDate, sent, "only once")
+    }
+
+    private let bookOpened = Date(timeIntervalSinceNow: -1)
 
     private func activateBook() {
         let host = URL(string: "http://127.0.0.1:9")!
@@ -211,7 +232,9 @@ final class NeverPlayedStopTests: XCTestCase {
         service.currentChannel = nil
         service.playbackSource = .audiobook(book)
         service.audiobookSession = AudiobookSession(book: book, sessionID: "", timeline: AudiobookTimeline(files: [file], chapters: []),
-                                                    api: AudiobookshelfAPI(host: host, auth: auth), startFile: file, startGlobalTime: 0)
+                                                    api: AudiobookshelfAPI(host: host, auth: auth), startFile: file, startGlobalTime: 0,
+                                                    isOffline: true)
+        service.audiobookSession?.lastSyncDate = bookOpened  // recent: no periodic sync is due
         service.streamStartTime = Date()
         service.isActiveSession = true
     }

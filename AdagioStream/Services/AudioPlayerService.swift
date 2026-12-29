@@ -1554,8 +1554,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// Halts with `message`, no advance: nothing spins, Play reopens the item.
     private func failPlayback(_ message: String) {
-        log.log("VLC \(vlcStateName(mediaPlayer.state)), \(message == Self.neverPlayedMessage ? "never played" : "after playing") — halting, no advance", category: .vlcState)
+        let played = message != Self.neverPlayedMessage
+        log.log("VLC \(vlcStateName(mediaPlayer.state)), \(played ? "after playing" : "never played") — halting, no advance", category: .vlcState)
         isActiveSession = false
+        // As Android's Playing → Error syncNow(). After the line above: the place, not the dead player's time.
+        if audiobookSession != nil, played { syncAudiobookProgress(force: true) }
         stateTimer?.invalidate()
         stateTimer = nil
         endBufferingBackgroundTask()
