@@ -538,7 +538,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     func testBooksEpisodesAndDirectStationsAreHeardToTheEnd() async throws {
         let clip = self.clip
         server.stop()
-        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        // hrrk: a station's end is retried after asking the server (HEAD); a refusal ends it, so it plays once.
+        server = LocalStreamServer { $0.request.method == "HEAD" ? _ = $0.head("403 Forbidden") : $0.reply(clip, type: "audio/mpeg") }
         let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
         for kind in [AudiobookSessionKind.book, .podcast(episodeId: "b", context: context)] {
             try await playBook([], kind: kind, files: 1, path: "/clip", length: 5.04)

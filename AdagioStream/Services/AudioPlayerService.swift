@@ -344,6 +344,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var channelChangeRetryCount = 0
     internal var vlcZeroByteRetryCount = 0
     internal let maxVLCZeroByteRetries = 5
+    /// Since when the station has played without a break: 30 s of it reset
+    /// `vlcZeroByteRetryCount`, as Android's STABLE_PLAYBACK_RESET_MS (parity-dgz).
+    internal var playingSince: Date?
     internal var streamProbeTask: URLSessionDataTask?
     internal var probeStartTime: Date?
     internal let probeTimeout: TimeInterval = 45
@@ -1543,11 +1546,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// Radio connection ended (.stopped or .ended) before receiving any data —
     /// network unreachable, DNS failure, server not ready, or an Icecast server
-    /// at its listener cap closing with an empty body.  Probe the server with a
+    /// at its listener cap closing with an empty body — or dropped after it
+    /// played (hrrk, as Android's retryOrFail).  Probe the server with a
     /// lightweight HTTP request before retrying VLC, so we don't burn attempts
     /// on a dead network.
     internal func probeZeroByteRadio() {
-        log.log("Radio ended or got no data (VLC \(vlcStateName(mediaPlayer.state))) — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+        log.log("Radio ended, failed or got no data (VLC \(vlcStateName(mediaPlayer.state))) — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
@@ -1721,7 +1725,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isBuffering = true
             isPlaying = false
             let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
-            if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+            if bytesRead > 0 { hasReceivedData = true }
         } else if vlcState == .ended || vlcState == .error, reopenAfterSeek() {
             return
         } else {
@@ -1730,7 +1734,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isBuffering = true
                 // Track when data first arrives
                 let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
-                if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+                if bytesRead > 0 { hasReceivedData = true }
 
                 // Silent dropout watchdog: stream was previously playing
                 // (has received data, decoded audio frames) but data flow
@@ -1771,6 +1775,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
                         if bytesRead == 0 {
                             probeZeroByteRadio()
+                        } else if !neverPlayedAudio, audiobookSession == nil {
+                            // hrrk (parity-dgz): played, then dropped — retried as Android's retryOrFail.
+                            probeZeroByteRadio()
                         } else {
                             isBuffering = false
                             log.log("VLC stopped unexpectedly after \(bytesRead) bytes, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
@@ -1786,6 +1793,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
                 // Radio that couldn't be opened. libVLC goes on to .stopped at
                 // once, and this is the same as a 0-byte .stopped.
+                isPlaying = false
+                probeZeroByteRadio()
+            case .error where currentChannel != nil && audiobookSession == nil && !neverPlayedAudio:
+                // hrrk (parity-dgz): played, then failed — retried as Android's retryOrFail("Error").
                 isPlaying = false
                 probeZeroByteRadio()
             case .error:
@@ -1831,10 +1842,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // `default` (Swift cases don't fall through): a 0-byte end
                     // probes and retries (above); one that never played hits
                     // the j41 never-played branch; one after real playback
-                    // matches no branch here, so it only clears the
-                    // isPlaying/isBuffering flags above — the audio session
-                    // stays active, nothing reconnects, and the silent-dropout
-                    // watchdog doesn't run (it only runs on .buffering).
+                    // is retried by the currentChannel branch below (hrrk).
                     //
                     // Runaway-advance guard: we call advance() ONLY on
                     // .ended (genuine track completion), never on .error or
@@ -1853,12 +1861,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     log.log("Library track ended naturally — auto-advancing queue (d6q.3)", category: .player)
                     advance()
                 } else if currentChannel != nil {
-                    // n1y3: radio that played and then ended. Nothing reconnects,
-                    // so the session ends as for .stopped after data: Play reopens.
-                    log.log("Radio ended after playing, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
-                    isActiveSession = false
-                    stateTimer?.invalidate()
-                    stateTimer = nil
+                    // hrrk (parity-dgz): a live stream doesn't end — retried as Android's retryOrFail("Stream ended").
+                    probeZeroByteRadio()
                 }
             default:
                 break
@@ -1868,6 +1872,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isPlaying {
             finishRejoiningLive()
             movingOnSince = nil
+            let since = playingSince ?? Date()
+            playingSince = since
+            if Date().timeIntervalSince(since) >= 30 { vlcZeroByteRetryCount = 0 }
+        } else {
+            playingSince = nil
         }
 
         // 65x.1: Scrobble submission threshold check — library only.
