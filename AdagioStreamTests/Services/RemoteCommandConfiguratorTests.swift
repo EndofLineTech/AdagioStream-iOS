@@ -203,4 +203,31 @@ final class RemoteCommandConfiguratorTests: XCTestCase {
         await fulfillment(of: [exp], timeout: 2)
         XCTAssertEqual(target.calls, ["seek 42.0"])
     }
+
+    // MARK: - Books and episodes scrub the whole item (parity-1yf)
+
+    private func makeBook() -> Audiobook {
+        Audiobook(id: "b", libraryItemId: "b", libraryId: "l", title: "B", author: nil, updatedAt: 0)
+    }
+
+    func testUpdateForAudiobookEnablesScrubber() {
+        configurator.configure(target: target)
+        configurator.update(for: .audiobook(makeBook()))
+        XCTAssertTrue(c.changePlaybackPosition.isEnabled)
+        XCTAssertTrue(c.nextTrack.isEnabled)
+        XCTAssertTrue(c.previousTrack.isEnabled)
+
+        configurator.update(for: .radio(makeChannel()))
+        XCTAssertFalse(c.changePlaybackPosition.isEnabled)
+    }
+
+    func testChangePlaybackPositionSeeksInAudiobookMode() async {
+        configurator.configure(target: target)
+        target.playbackSource = .audiobook(makeBook())
+        let exp = expectation(description: "seek")
+        target.onCall = { exp.fulfill() }
+        XCTAssertEqual(fake(c.changePlaybackPosition).fire(positionTime: 3600), [.success])
+        await fulfillment(of: [exp], timeout: 2)
+        XCTAssertEqual(target.calls, ["seek 3600.0"])
+    }
 }

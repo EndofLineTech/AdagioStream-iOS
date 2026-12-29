@@ -324,6 +324,47 @@ final class DataExportServiceTests: XCTestCase {
         XCTAssertEqual(data.favorites.map(\.accountName), ["Den", "Den"])
     }
 
+    /// parity-0l4 (beads_mobilemusic-hgfa): a favourite of an account that is off or failed keeps its account
+    /// name, as on Android. iOS saves no channel name with a favourite, so it is named by its ID as sent.
+    @MainActor
+    func testAFavouriteOfAnAccountThatIsOffOrFailedNamesItsAccount() async throws {
+        let persistence = PersistenceService.shared
+        let file = Constants.StorageKeys.favorites
+        await persistence.delete(file, keepingCopy: false)
+        func account(_ name: String) throws -> Provider {
+            Provider(name: name, type: .m3u(url: try XCTUnwrap(URL(string: "http://list.example/\(name).m3u")), epgURL: nil))
+        }
+        let (home, den, attic) = (try account("Home"), try account("Den"), try account("Attic"))
+        var failing: Set<UUID> = []
+        let manager = ProviderManager(
+            automaticallyLoad: false, settingsFilename: "data-export-tests-settings.json",
+            customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+            store: .inMemory())
+        manager.sxmChannelMatcher = { _, _ in }
+        manager.providerChannelLoader = { provider in
+            if failing.contains(provider.id) { throw URLError(.notConnectedToInternet) }
+            return M3UParser.parse(content: """
+                #EXTINF:-1 tvg-id="\(provider.name)-jazz" group-title="G",Jazz
+                http://list.example/1.ts
+                """)
+        }
+        manager.providers = [home, den, attic]
+        await manager.loadChannels()
+        let ids = manager.channels.map(\.id)
+        XCTAssertEqual(ids.count, 3)
+        await manager.toggleProviderEnabled(den)
+        failing = [attic.id]
+        await manager.loadChannels()
+        XCTAssertEqual(manager.channels.map(\.id), [ids[0]])
+        try await persistence.save(ids + ["0F3C2B4E-8A6D-4C1B-9E7F-2D5A6B7C8D9E:gone"], to: file)
+
+        let data = try await DataExportService.exportAll(providerManager: manager, persistence: persistence)
+        await persistence.delete(file, keepingCopy: false)
+
+        XCTAssertEqual(data.favorites.map(\.channelName), ["Jazz", "Den-jazz", "Attic-jazz", "gone"])
+        XCTAssertEqual(data.favorites.map(\.accountName), ["Home", "Den", "Attic", nil])
+    }
+
     /// PR #102 review: a bad escape (`%zz`) doesn't skip the check of the decoded login, as Android's.
     func testAnAccountNameWithADecodedPasswordAfterABadEscapeFallsBack() throws {
         let host = try XCTUnwrap(URL(string: "http://xt.example"))

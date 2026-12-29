@@ -81,6 +81,13 @@ final class ProviderManagerTests: XCTestCase {
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("123 | CNN HD"), "CNN HD")
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("CNN HD"), "CNN HD")
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("999| ESPN"), "ESPN")
+        // parity-hma: Android's pattern (AccountManager.kt) — separators | : - .
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204 - ESPN"), "ESPN")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204: ESPN"), "ESPN")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204. ESPN"), "ESPN")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204 || ESPN"), "ESPN")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204 ESPN"), "5204 ESPN", "no separator, no strip")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("ESPN - 2"), "ESPN - 2")
     }
 
     // MARK: - Subsonic Codec Tests

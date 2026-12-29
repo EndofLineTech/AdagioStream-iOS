@@ -210,11 +210,12 @@ public struct DataExportService {
     }
 
     /// A favourite's channel and account name, never its ID (parity-a41), in a hidden group too. One whose channel isn't loaded (an account
-    /// that is off, or before the first load) is named by its ID as the server sent it.
+    /// that is off or failed, or before the first load) is named by its ID as the server sent it, as iOS saves no name with it, and by
+    /// the account of its scope (parity-0l4).
     @MainActor
     private static func exportedFavorite(_ saved: String, _ manager: ProviderManager) -> Favorite {
         let channel = manager.loadedChannel(savedAs: saved)
-        let account = manager.providers.first { $0.id == channel?.providerID }
+        let account = channel.map { channel in manager.providers.first { $0.id == channel.providerID } } ?? manager.provider(ofSaved: saved)
         return Favorite(channelName: exportedChannelName(channel?.name ?? Channel.sourceID(ofSaved: saved)),
                         accountName: account.map(exportedAccountName))
     }

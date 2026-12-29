@@ -144,7 +144,7 @@ final class RemoteCommandConfigurator {
         commands.seekBackward.isEnabled = false
 
         // Scrubber: enabled dynamically per source via update(for:).
-        // Disabled here at init; enabled when a library queue starts.
+        // Disabled here at init; enabled when a library queue or a book starts.
         commands.changePlaybackPosition.isEnabled = false
         register(commands.changePlaybackPosition) { [weak target] positionTime in
             guard target != nil, let positionSeconds = positionTime else {
@@ -152,7 +152,7 @@ final class RemoteCommandConfigurator {
             }
             DebugLogger.shared.log("Remote command: CHANGE_PLAYBACK_POSITION pos=\(String(format: "%.1f", positionSeconds))s", category: .remoteCommand)
             Task { @MainActor [weak target] in
-                guard let target, case .library = target.playbackSource else { return }
+                guard let target, RemoteCommandConfigurator.isScrubbable(target.playbackSource) else { return }
                 target.seekFromRemoteCommand(toSeconds: positionSeconds)
             }
             return .success
@@ -170,26 +170,30 @@ final class RemoteCommandConfigurator {
     /// Update the enable/disable state of source-dependent remote commands.
     ///
     /// Called whenever `playbackSource` changes (track start, radio start, stop).
-    /// Enables the library-specific scrubber only in `.library` mode, without
-    /// re-registering handlers (which would double-fire them).
+    /// Enables the scrubber for library tracks and books/episodes (not radio),
+    /// without re-registering handlers (which would double-fire them).
     func update(for source: PlaybackSource?) {
-        let isLibrary: Bool
-        if case .library = source {
-            isLibrary = true
-        } else {
-            isLibrary = false
-        }
+        let scrubbable = Self.isScrubbable(source)
 
         // next/prev: enabled for both modes (radio: channel cycling, library: queue nav).
         commands.nextTrack.isEnabled = true
         commands.previousTrack.isEnabled = true
 
-        // Scrubber (changePlaybackPosition): enabled only for finite library tracks.
+        // Scrubber (changePlaybackPosition): enabled for library tracks and for
+        // books/episodes across the whole item (parity-1yf, as Android).
         // Live radio is seekable=false at the VLC level and must NOT advertise
         // scrubbing — it would confuse the lock-screen and CarPlay UI.
-        commands.changePlaybackPosition.isEnabled = isLibrary
+        commands.changePlaybackPosition.isEnabled = scrubbable
 
-        log.log("RemoteCommands updated: isLibrary=\(isLibrary), changePlaybackPosition=\(isLibrary)", category: .remoteCommand)
+        log.log("RemoteCommands updated: changePlaybackPosition=\(scrubbable)", category: .remoteCommand)
+    }
+
+    /// Library tracks and books/episodes can be scrubbed; radio can't.
+    nonisolated static func isScrubbable(_ source: PlaybackSource?) -> Bool {
+        switch source {
+        case .library, .audiobook: return true
+        case .radio, .none: return false
+        }
     }
 
     private func register(

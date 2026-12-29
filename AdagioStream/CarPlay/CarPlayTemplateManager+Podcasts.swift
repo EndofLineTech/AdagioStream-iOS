@@ -141,7 +141,7 @@ extension CarPlayTemplateManager {
             defer { completion() }
             guard let self, let api = self.tapAccount(of: api) else { return }
             self.log.log("Podcasts: play \"\(episode.title ?? episode.id)\" from \"\(show.title)\"", category: .carplay)
-            self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, startGlobalTime: episode.userMediaProgress?.currentTime)
+            self.audioPlayer.playPodcastEpisode(episode, via: api, context: context, listPlace: episode.userMediaProgress?.currentTime)
             self.pushNowPlaying()
         }
         return item

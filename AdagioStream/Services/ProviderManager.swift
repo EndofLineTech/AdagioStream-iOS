@@ -14,15 +14,47 @@ public struct NewProviderInfo: Identifiable {
 
 /// Where the account list is stored: the Keychain, or a stand-in in tests.
 struct ProviderStore {
-    var read: @MainActor () async throws -> Data? = {
-        try KeychainService.read(for: Constants.StorageKeys.providers)
-    }
-    var save: @MainActor (Data) throws -> Void = {
-        try KeychainService.save($0, for: Constants.StorageKeys.providers)
-    }
+    var read: @MainActor () async throws -> Data?
+    var save: @MainActor (Data) throws -> Void
     /// Sets aside each stored account list that is not a list, keeping a copy; see
     /// `KeychainService.setAside`. One that is a list stays.
-    var setAside: @MainActor () throws -> Void = {
+    var setAside: @MainActor () throws -> Void
+    /// parity-373: this device's own copy of the list as last read or saved, which iCloud never
+    /// syncs or removes, so a list gone from iCloud can be told from no accounts. Nil deletes it.
+    var readCopy: @MainActor () throws -> Data?
+    var saveCopy: @MainActor (Data?) throws -> Void
+
+    /// The Keychain.
+    init() {
+        read = { try KeychainService.read(for: Constants.StorageKeys.providers) }
+        save = { try KeychainService.save($0, for: Constants.StorageKeys.providers) }
+        setAside = Self.keychainSetAside
+        readCopy = { try KeychainService.read(for: Constants.StorageKeys.providersOnThisDevice) }
+        saveCopy = { data in
+            guard let data else { return KeychainService.delete(for: Constants.StorageKeys.providersOnThisDevice) }
+            try KeychainService.save(data, for: Constants.StorageKeys.providersOnThisDevice, deviceOnly: true)
+        }
+    }
+
+    /// A stand-in. Without `readCopy` and `saveCopy` its copy is kept in memory.
+    init(
+        read: @escaping @MainActor () async throws -> Data?,
+        save: @escaping @MainActor (Data) throws -> Void,
+        setAside: @escaping @MainActor () throws -> Void = Self.keychainSetAside,
+        readCopy: (@MainActor () throws -> Data?)? = nil,
+        saveCopy: (@MainActor (Data?) throws -> Void)? = nil
+    ) {
+        self.read = read
+        self.save = save
+        self.setAside = setAside
+        let memory = Memory()
+        self.readCopy = readCopy ?? { memory.data }
+        self.saveCopy = saveCopy ?? { memory.data = $0 }
+    }
+
+    private final class Memory { var data: Data? }
+
+    static let keychainSetAside: @MainActor () throws -> Void = {
         try KeychainService.setAside(Constants.StorageKeys.providers) { AccountList.decode($0) != nil }
     }
 }
@@ -105,6 +137,8 @@ public final class ProviderManager: ObservableObject {
     @Published public private(set) var selectedSXMGroupNames: Set<String> = []
     @Published public var channelSortOrder: ChannelSortOrder = .providerOrder
     @Published public var groupSortOrder: ChannelSortOrder = .providerOrder
+    /// What channel names sort without (parity-efn). Mirrors AppSettings.sortPrefixes.
+    public var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     @Published public var channelGroupingMode: ChannelGroupingMode = .allGroups
     /// CarPlay root ordering of Navidrome music vs streaming channel groups
     /// (fnv.9). Mirrors AppSettings.carPlaySourceOrder; CarPlayTemplateManager
@@ -138,6 +172,10 @@ public final class ProviderManager: ObservableObject {
     /// Set while `providers` is empty although accounts are stored. Adding one is still
     /// possible if the others are in `undecodableProviders`.
     @Published public private(set) var accountsProblem: StoredAccountsProblem?
+    /// parity-373: the account list is gone from iCloud Keychain while this device still has
+    /// accounts. Ask whether to keep them here (`keepAccountsGoneFromICloud`) or remove them here
+    /// too (`removeAccountsGoneFromICloud`). Dismissing it asks again at the next launch.
+    @Published public var accountsGoneFromICloud = false
     /// Stored accounts this version can't decode (a type added by a newer one), as JSON.
     /// A save keeps them as stored; see `AccountList`.
     private var undecodableProviders: [Any] = []
@@ -169,6 +207,8 @@ public final class ProviderManager: ObservableObject {
     /// Test seam: an Audiobookshelf account is about to be saved as signed in as these users, its
     /// downloads' places stay its user's before (beads_mobilemusic-fj7w, -zytt).
     var keepDownloadPlaces: (ABSPlaceOwner, [String]) async throws -> Void = { try await DownloadManager.shared.keepPlaces(of: $0, editedTo: $1) }
+    /// Deletes an account's book and episode downloads (beads_mobilemusic-vlhf, Android beads_adagio-295).
+    var deleteDownloads: @MainActor (String) -> Void = { DownloadManager.shared.deleteAllForAccount($0) }
 
     public convenience init() {
         self.init(
@@ -244,6 +284,7 @@ public final class ProviderManager: ObservableObject {
         let settings: AppSettings = await read(settingsFilename) ?? .default
         channelSortOrder = settings.channelSortOrder
         groupSortOrder = settings.groupSortOrder
+        sortPrefixes = settings.sortPrefixes
         channelGroupingMode = settings.channelGroupingMode
         carPlaySourceOrder = settings.carPlaySourceOrder
         selectedSXMGroupNames = settings.selectedSXMGroupNames
@@ -342,11 +383,31 @@ public final class ProviderManager: ObservableObject {
         }
         undecodableProviders = []
         savedProviders = []
+        accountsGoneFromICloud = false
         guard let data else {
+            // A read that worked and found no list. Only then does this device's copy count.
+            let copyData: Data?
+            do { copyData = try store.readCopy() } catch {
+                // Unreadable like the list itself: never taken for no copy, nor saved over.
+                accountsProblem = .locked
+                return
+            }
+            if let copy = copyData.flatMap(AccountList.decode),
+               !copy.known.isEmpty || !copy.unknown.isEmpty {
+                DebugLogger.shared.log("loadProviders: the account list is gone from iCloud, asking", category: .providers)
+                providers = copy.known
+                undecodableProviders = copy.unknown
+                savedProviders = copy.known
+                accountsProblem = copy.known.isEmpty ? .undecodable : nil
+                accountsGoneFromICloud = true
+                giveOwnerlessDownloadsToTheOnlyABSAccount()
+                return
+            }
             await loadProvidersFromOldFile()
             return
         }
         let stored = AccountList.decode(data)
+        if stored != nil { keepCopy(data) }
         let decoded = stored?.known ?? []
         undecodableProviders = stored?.unknown ?? []
         savedProviders = decoded
@@ -397,7 +458,10 @@ public final class ProviderManager: ObservableObject {
         do {
             if let data = try await store.read() {
                 // Read again right here: a list synced meanwhile is never set aside.
-                if AccountList.decode(data) == nil { try store.setAside() }
+                if AccountList.decode(data) == nil {
+                    try store.setAside()
+                    try? store.saveCopy(nil)   // starting over: no question about an older list
+                }
             } else if await persistence.isDamaged(Constants.StorageKeys.providers) {
                 let url = await persistence.baseDirectoryURL().appendingPathComponent(Constants.StorageKeys.providers)
                 try persistence.setAsideFile(at: url)
@@ -641,8 +705,20 @@ public final class ProviderManager: ObservableObject {
     public func deleteProvider(_ provider: Provider) async -> Bool {
         guard await canChangeProviders(),
               await saveProviders(providers.filter { $0.id != provider.id }) else { return false }
-        removeEPG(for: provider.id)
-        await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens()
+        await forget([provider])
+        return true
+    }
+
+    /// What a delete removes besides the account itself: its guide, its downloads and, with `signIns`,
+    /// its sign-in. Sign-ins are synced to every device, so only a delete that syncs removes them.
+    private func forget(_ deleted: [Provider], signIns: Bool = true) async {
+        for provider in deleted {
+            removeEPG(for: provider.id)
+            // Its downloads go, finished or not, as on Android: no account would ever use them again. Unsent
+            // places stay (`ABSProgressSyncQueue`): only the same user added again takes them.
+            deleteDownloads(provider.id.uuidString)
+            if signIns { await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens() }
+        }
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
@@ -652,7 +728,6 @@ public final class ProviderManager: ObservableObject {
             error = nil
             await loadChannelsWithoutProviders()
         }
-        return true
     }
 
     /// See `addProvider` for the result.
@@ -804,9 +879,9 @@ public final class ProviderManager: ObservableObject {
     /// makes the result the list in memory. False, with `error` set and nothing stored, when
     /// the stored accounts can't be read or saved, or when an account changed here was deleted
     /// on another device; see `AccountList`.
-    private func saveProviders(_ changed: [Provider]) async -> Bool {
+    private func saveProviders(_ changed: [Provider], keepIfGone: Bool = false) async -> Bool {
         do {
-            try await storeProviders(changed)
+            try await storeProviders(changed, keepIfGone: keepIfGone)
             giveOwnerlessDownloadsToTheOnlyABSAccount()   // the first ABS account may just have come
             return true
         } catch let refused as AccountList.SaveError {
@@ -815,6 +890,9 @@ public final class ProviderManager: ObservableObject {
             case .deletedElsewhere:
                 await loadProviders()
                 error = "This account was deleted, so nothing was changed."
+            case .goneFromICloud:
+                accountsGoneFromICloud = true
+                error = "Your accounts are gone from iCloud, so nothing was changed."
             case .unreadable: error = StoredAccountsProblem.locked.message(for: "saved accounts")
             case .notAList: error = accountsMessage ?? StoredAccountsProblem.undecodable.message(for: "saved accounts")
             }
@@ -838,15 +916,78 @@ public final class ProviderManager: ObservableObject {
         giveOwnerlessDownloads(abs[0].id.uuidString)
     }
 
-    private func storeProviders(_ changed: [Provider]) async throws {
-        let saved = try await AccountList.save(changed, base: savedProviders, unknown: undecodableProviders, read: store.read, write: store.save)
+    private func storeProviders(_ changed: [Provider], keepIfGone: Bool = false) async throws {
+        let store = store
+        let saved = try await AccountList.save(
+            changed, base: savedProviders, unknown: undecodableProviders, keepIfGone: keepIfGone,
+            read: store.read, write: { try store.save($0); self.keepCopy($0) }
+        )
+        accountsGoneFromICloud = false
         providers = saved.known
         undecodableProviders = saved.unknown
         savedProviders = saved.known
         accountsProblem = saved.known.isEmpty && !saved.unknown.isEmpty ? .undecodable : nil
     }
 
-    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*\|\s*"#)
+    /// parity-373: the list stored or read is this device's copy now. A failure only means no
+    /// question if the list goes later, as before parity-373, so it is logged and ignored.
+    private func keepCopy(_ data: Data) {
+        guard (try? store.readCopy()) != data else { return }
+        do { try store.saveCopy(data) } catch {
+            DebugLogger.shared.log("keepCopy: FAILED — \(error.redactedForLog)", category: .providers)
+        }
+    }
+
+    /// parity-373 Keep: this device's accounts are written back to iCloud. Merged by ID with
+    /// whatever is stored by now, so no account is there twice. False, with `error` set, when not saved.
+    @discardableResult
+    func keepAccountsGoneFromICloud() async -> Bool {
+        await startup?.value
+        return await saveProviders(providers, keepIfGone: true)
+    }
+
+    /// parity-373 Remove: the accounts are removed here too, as a delete of each removes them,
+    /// but only on this device: nothing is written to iCloud, where the list is gone already, and
+    /// the synced sign-ins stay. A list that came back
+    /// meanwhile is read instead. False, with `error` set and nothing changed, when it can't be read.
+    @discardableResult
+    func removeAccountsGoneFromICloud() async -> Bool {
+        await startup?.value
+        let data: Data?
+        do { data = try await store.read() } catch {
+            self.error = StoredAccountsProblem.locked.message(for: "saved accounts")
+            return false
+        }
+        guard data == nil else {
+            await loadProviders()
+            return true
+        }
+        do { try store.saveCopy(nil) } catch {
+            DebugLogger.shared.log("removeAccountsGoneFromICloud: FAILED — \(error.redactedForLog)", category: .providers)
+            self.error = "Your accounts could not be removed, so nothing was changed. Try again."
+            return false
+        }
+        let gone = providers
+        providers = []
+        savedProviders = []
+        undecodableProviders = []
+        accountsProblem = nil
+        accountsGoneFromICloud = false
+        // Only this device: the sign-ins are synced (no copy on this device only), so they stay.
+        await forget(gone, signIns: false)
+        return true
+    }
+
+    /// The question's message, naming this device ("this iPhone", "this iPad").
+    /// Remove deletes their downloads too (`forget`), so it says so, as the delete confirmation does.
+    var accountsGoneMessage: String {
+        let device = UIDevice.current.model
+        return "Keep them on this \(device), or remove them here too? "
+            + "If you remove them, their downloaded audiobooks and podcast episodes will also be removed from this \(device)."
+    }
+
+    // parity-hma: Android's pattern (AccountManager.kt) — "5204 | ESPN", "5204 - ESPN", ":" and "." too.
+    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*[|:\-.]+\s*"#)
 
     public nonisolated static func stripStreamIDPrefix(_ name: String) -> String {
         let range = NSRange(name.startIndex..., in: name)
@@ -1251,6 +1392,12 @@ public final class ProviderManager: ObservableObject {
         return rawChannels.first { $0.id == channelID }
     }
 
+    /// The account whose channels `saved` is the ID of, by its scope: also one that is off or failed (parity-0l4).
+    func provider(ofSaved saved: String) -> Provider? {
+        let prefix = Channel.scopedID("", in: Channel.scope(ofSaved: saved))
+        return providers.first { $0.type.hasChannels && idRecord.idPrefix(of: $0) == prefix }
+    }
+
     /// For data saved with the name of its account. Only an older ID needs the name.
     func channel(savedAs saved: String, account name: String?) -> Channel? {
         let id = movedIDs[saved] ?? saved
@@ -1491,14 +1638,15 @@ public final class ProviderManager: ObservableObject {
     private func appendCustomPlaylistChannels(from playlists: [CustomPlaylist]) {
         let sources = copySources(in: playlists)
         let favoriteSet = Set(favoriteOrder.map { favoriteKey($0, sources) })
-        var seenIDs = Set(providerRawChannels.map(\.id))
+        // One entry in two playlists shows once per playlist, as on Android (beads_mobilemusic-wu6z).
+        let providerIDs = Set(providerRawChannels.map(\.id))
         var customChannels: [Channel] = []
 
         for playlist in playlists {
             for group in playlist.groups {
                 for entry in group.entries {
                     let channel = entry.asChannel(groupName: group.name, playlistName: playlist.name)
-                    guard seenIDs.insert(channel.id).inserted else { continue }
+                    guard !providerIDs.contains(channel.id) else { continue }
                     var c = channel
                     c.isFavorite = favoriteSet.contains(sources[c.id] ?? c.id)
                     customChannels.append(c)
@@ -1551,11 +1699,12 @@ public final class ProviderManager: ObservableObject {
     }
 
     private func setFavorite(_ isFavorite: Bool, forOneChannelID id: String) {
-        if let index = channels.firstIndex(where: { $0.id == id }) {
+        // Every copy: one entry can be in two playlists (beads_mobilemusic-wu6z).
+        for index in channels.indices where channels[index].id == id {
             channels[index].isFavorite = isFavorite
         }
-        if let rawIndex = rawChannels.firstIndex(where: { $0.id == id }) {
-            rawChannels[rawIndex].isFavorite = isFavorite
+        for index in rawChannels.indices where rawChannels[index].id == id {
+            rawChannels[index].isFavorite = isFavorite
         }
         if let provIndex = providerRawChannels.firstIndex(where: { $0.id == id }) {
             providerRawChannels[provIndex].isFavorite = isFavorite
@@ -1588,8 +1737,8 @@ public final class ProviderManager: ObservableObject {
         if newValue {
             if !favoriteOrder.contains(where: { favoriteKey($0, sources) == key }) { favoriteOrder.append(key) }
         } else {
-            // Copies in the row (same account or custom playlist) go too, or the row comes back;
-            // so does every ID of the favourite, also of an account that is gone.
+            // Every ID of the favourite goes (its row's, and one of an account that is gone), or the
+            // row comes back; a copy with the same address but another key stays, as on Android.
             let row = favoriteRows().first { $0.ids.contains { favoriteKey($0, sources) == key } }?.ids ?? []
             let ids = Set(row + favoriteOrder.filter { favoriteKey($0, sources) == key })
             for id in ids { setFavorite(false, forChannelID: channelID(savedAs: id)) }
@@ -1601,20 +1750,18 @@ public final class ProviderManager: ObservableObject {
 
     public var favoriteChannels: [Channel] { favoriteRows().map(\.channel) }
 
-    /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that
-    /// collapsed into the row (same stream URL), in `favoriteOrder` order. Copies
-    /// within one account and custom-playlist copies collapse; channels of two
-    /// accounts never do, so each account keeps its own star (beads_mobilemusic-00um).
-    /// A custom-playlist copy that knows the channel it was copied from goes only with that
-    /// channel, as on Android (beads_mobilemusic-srbr); one saved without it goes by address.
+    /// Displayed Favorites rows. `ids` holds every loaded `favoriteOrder` ID that is the
+    /// row's favourite (`favoriteKey`), in `favoriteOrder` order. As on Android's
+    /// FavoritesViewModel, rows merge only by that key: a custom-playlist copy that knows
+    /// the channel it was copied from goes with that channel (beads_mobilemusic-srbr, bj26);
+    /// copies with the same stream URL are each their own row (beads_mobilemusic-m51g).
     private func favoriteRows() -> [(channel: Channel, ids: [String])] {
         let channelMap = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let sources = copySources(in: customPlaylistManager.playlists)
         let copies = Dictionary(sources.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
-        // Deduplicate by stream URL — account channels take priority over custom playlist channels.
-        // `keys`: what the row's channels are favourites of, as Android's favoriteKey: a copy's
-        // channel, else the channel itself. `bySource`: it holds a copy that knows its channel.
-        var rows: [(channel: Channel, ids: [String], keys: Set<String>, bySource: Bool)] = []
+        // `key`: what the row's channel is a favourite of, as Android's favoriteKey: a copy's
+        // channel, else the channel itself. Account channels take priority over copies.
+        var rows: [(channel: Channel, ids: [String], key: String)] = []
         for id in favoriteOrder {
             // As on Android: a copy shows as its channel; a starred channel that isn't shown, such as
             // of a deleted account, as its copy.
@@ -1624,20 +1771,13 @@ public final class ProviderManager: ObservableObject {
             let source = channel.isCustomPlaylist ? sources[channel.id] : nil
             let key = source ?? channel.id
             // ponytail: linear scan, Favorites lists are short
-            if let idx = rows.firstIndex(where: { row in
-                if row.keys.contains(key) { return true }
-                guard source == nil, row.channel.streamURL == channel.streamURL else { return false }
-                if channel.isCustomPlaylist { return true } // saved without its channel: by address, as before
-                return row.channel.isCustomPlaylist ? !row.bySource : row.channel.providerID == channel.providerID
-            }) {
+            if let idx = rows.firstIndex(where: { $0.key == key }) {
                 rows[idx].ids.append(id)
-                rows[idx].keys.insert(key)
-                rows[idx].bySource = rows[idx].bySource || source != nil
                 if rows[idx].channel.isCustomPlaylist && !channel.isCustomPlaylist {
                     rows[idx].channel = channel
                 }
             } else {
-                rows.append((channel, [id], [key], source != nil))
+                rows.append((channel, [id], key))
             }
         }
         return rows.map { ($0.channel, $0.ids) }
@@ -1697,7 +1837,7 @@ public final class ProviderManager: ObservableObject {
     }
 
     public func removeFavorite(at offsets: IndexSet) {
-        // Map offsets through the deduped rows to every channel ID each row stands for
+        // Map offsets through the rows to every saved ID each row stands for
         let rows = favoriteRows()
         let idsToRemove = offsets.filter(rows.indices.contains).flatMap { rows[$0].ids }
         for id in idsToRemove {
@@ -1754,26 +1894,27 @@ public final class ProviderManager: ObservableObject {
             groupKeyPath = \.sourceGroupKey
         }
         let grouped = Dictionary(grouping: channels, by: { $0[keyPath: groupKeyPath] })
-        let chanSort = channelSortOrder
         let order = groupOrder(for: channels, by: groupKeyPath)
 
         sortedVisibleGroups = grouped.map { name, chans in
-            let sortedChans: [Channel]
-            switch chanSort {
-            case .providerOrder:
-                sortedChans = chans
-            case .natural:
-                sortedChans = chans.sorted {
-                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                }
-            case .alphabetical:
-                sortedChans = chans.sorted {
-                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-                }
-            }
-            return ChannelGroup(name: name, channels: sortedChans, isFavorite: favoriteGroupOrder.contains(name))
+            ChannelGroup(name: name, channels: sortedChannels(chans), isFavorite: favoriteGroupOrder.contains(name))
         }
         .sorted { order($0.name, $1.name) }
+    }
+
+    /// `channels` in `channelSortOrder`, names compared without `sortPrefixes` (parity-efn). Each name is
+    /// stripped once, not on every compare: lists run to 10k+ channels.
+    func sortedChannels(_ channels: [Channel]) -> [Channel] {
+        let compare: (String, String) -> ComparisonResult
+        switch channelSortOrder {
+        case .providerOrder: return channels
+        case .natural: compare = { $0.localizedStandardCompare($1) }
+        case .alphabetical: compare = { $0.localizedCaseInsensitiveCompare($1) }
+        }
+        let prefixes = sortPrefixes
+        return channels.map { ($0, $0.name.sortName(strippingPrefixes: prefixes)) }
+            .sorted { compare($0.1, $1.1) == .orderedAscending }
+            .map(\.0)
     }
 
     /// Group order of the channel list, the Guide and CarPlay: favourites first, then `groupSortOrder`.

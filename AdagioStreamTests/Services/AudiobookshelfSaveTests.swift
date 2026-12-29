@@ -124,6 +124,17 @@ final class AudiobookshelfSaveTests: XCTestCase {
         }
     }
 
+    /// beads_mobilemusic-vlhf (Android beads_adagio-295): its downloads go with it; not when nothing was deleted.
+    func testDeletingAnAccountDeletesItsDownloads() async {
+        for isWritable in [true, false] {
+            let manager = makeManager(stored: account("good"), isWritable: isWritable)
+            var deleted: [String] = []
+            manager.deleteDownloads = { deleted.append($0) }
+            await manager.deleteProvider(account("good"))
+            XCTAssertEqual(deleted, isWritable ? [account("good").id.uuidString] : [])
+        }
+    }
+
     /// beads_mobilemusic-yf64: each screen has its own `AudiobookshelfAuth`, so a refresh can
     /// end after another one deleted the account.
     func testARefreshThatEndsAfterTheDeleteStoresNothing() async throws {

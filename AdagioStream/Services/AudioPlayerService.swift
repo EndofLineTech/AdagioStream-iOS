@@ -67,7 +67,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     @Published public var isPlaying = false
     @Published public var isBuffering = false
-    @Published public var error: String?
+    @Published public var error: String? {
+        // A book's lock screen line shows it (parity-1yf); set after a pause has published.
+        didSet { if error != oldValue, audiobookSession != nil { updateNowPlayingInfoForAudiobook() } }
+    }
     @Published public var streamBitrateKbps: Double = 0
     @Published public var statusText: String = ""
     /// beads_mobilemusic-via1: what was chosen during a call waits for its end. Shown as `startsAfterCallText`.
@@ -157,6 +160,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         didSet {
             // The last one's place and end aren't the new one's.
             guard audiobookSession !== oldValue else { return }
+            // viaz: the listener's choice opens during a call: it starts after it, as Android's playAudiobookFile marks it.
+            // Only while interrupted or in a call: `callHolds` may activate the session. Not the counts, which
+            // a stray `.ended` puts off for good (see CarPlay's `isInterrupted` note).
+            if openingChoice != nil, audiobookSession != nil, !startsAfterCall,
+               isInCall || AudioOutput.shared.isInterrupted, callHolds { markChoice() }
             sleepHold = nil
             hasPlayerEnded = false
             openingGeneration = nil
@@ -336,6 +344,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     internal var channelChangeRetryCount = 0
     internal var vlcZeroByteRetryCount = 0
     internal let maxVLCZeroByteRetries = 5
+    /// Since when the station has played without a break: 30 s of it reset
+    /// `vlcZeroByteRetryCount`, as Android's STABLE_PLAYBACK_RESET_MS (parity-dgz).
+    internal var playingSince: Date?
     internal var streamProbeTask: URLSessionDataTask?
     internal var probeStartTime: Date?
     internal let probeTimeout: TimeInterval = 45
@@ -1043,8 +1054,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     public func setBackgroundMode(_ background: Bool) {
         isInBackground = background
         // Audiobookshelf E2 (yu8.3): flush progress when backgrounding so the
-        // server has an up-to-date position if the app is suspended.
-        if background, audiobookSession != nil { syncAudiobookProgress(force: true) }
+        // server has an up-to-date position if the app is suspended. Then every
+        // account's queued places (parity-nwl), as on Android.
+        if background { sendPlacesInBackground(after: audiobookSession != nil ? syncAudiobookProgress(force: true) : nil) }
         if background {
             if !isOpening { adjustPollRate(to: backgroundPollInterval) }
         } else {
@@ -1054,6 +1066,42 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 adjustPollRate(to: fastPollInterval)
             }
             recoverStaleInterruption()
+        }
+    }
+
+    /// Sends the playing item's place (`sync`), then each account's queued places, in a background
+    /// task so it can finish once the app is in the background.
+    private func sendPlacesInBackground(after sync: Task<Void, Never>?) {
+        #if os(iOS)
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "BookPlaces") {
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        #endif
+        let offline = settingsViewModel?.settings.offlineMode ?? false
+        Task {
+            await Self.flushQueuedPlaces(after: sync, offline: offline) { id in
+                ProviderManager.shared.providers.first { $0.id.uuidString == id }
+                    .flatMap { provider in ProviderManager.audiobookshelfAPI(for: provider).map { ($0, provider.isEnabled) } }
+            }
+            #if os(iOS)
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            #endif
+        }
+    }
+
+    /// Flushes the queued places of each account that has some, after `sync`: it takes older places
+    /// out of the queue (Android's `onAppBackground`, `sendAllQueuedPlaces`). Each goes only to its own
+    /// account (the flush's own-places rule). None in offline mode; a deleted (`account` nil) or switched-off
+    /// account is skipped, its places stay queued.
+    static func flushQueuedPlaces(after sync: Task<Void, Never>? = nil, queue: ABSProgressSyncQueue = .shared, offline: Bool = false,
+                                  account: @MainActor (String) -> (api: AudiobookshelfAPI, isEnabled: Bool)?) async {
+        await sync?.value
+        guard !offline else { return }
+        for id in await queue.queuedAccounts().sorted() {
+            guard let (api, isEnabled) = account(id), isEnabled else { continue }
+            await queue.flush(via: api)
         }
     }
 
@@ -1265,8 +1313,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// - Parameter reopensLast: an explicit Play, which with nothing loaded reopens the last-played item,
     ///   as Android's onPlaybackResumption (parity-c2a). Nothing else starts what nobody chose.
     private func resume(reopensLast: Bool) {
-        // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
-        if callHolds { return log.log("resume() held back — in a call", category: .player) }
+        // In a call too, as Android's `listenerPlays`: the choice opens, and starts after the call (viaz).
         if let held = heldChoice {
             heldChoice = nil
             if Date() < held.heldUntil, accountExists(held.account) {
@@ -1274,6 +1321,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 return held.open()
             }
         }
+        // Not a headset's or the car's Play, nor what follows an end: nothing starts in a call (via1).
+        if callHolds { return log.log("resume() held back — in a call", category: .player) }
         if resumeAfterEndOfItem() { return }
         // Audiobookshelf E2: a paused audiobook reloads its current file at the
         // saved book-global position (pause() called mediaPlayer.stop()).
@@ -1454,24 +1503,28 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if playbackSource == nil, interruptedSource == nil { sleepTimer.playbackStopped() }
     }
 
-    public func playNext() {
+    public func playNext() { step(1) }
+
+    public func playPrevious() { step(-1) }
+
+    private func step(_ step: Int) {
         let list = channels.isEmpty ? ProviderManager.shared.channels : channels
-        guard !list.isEmpty,
-              let current = currentChannel ?? lastPlayedChannel,
-              let index = list.firstIndex(where: { $0.id == current.id }) else { return }
+        guard let current = currentChannel ?? lastPlayedChannel,
+              let index = Self.neighbourIndex(of: current.id, in: list, step: step) else { return }
         channels = list
-        let nextIndex = (index + 1) % list.count
-        play(channel: list[nextIndex])
+        play(channel: list[index])
     }
 
-    public func playPrevious() {
-        let list = channels.isEmpty ? ProviderManager.shared.channels : channels
-        guard !list.isEmpty,
-              let current = currentChannel ?? lastPlayedChannel,
-              let index = list.firstIndex(where: { $0.id == current.id }) else { return }
-        channels = list
-        let prevIndex = (index - 1 + list.count) % list.count
-        play(channel: list[prevIndex])
+    /// The index `step` (1 or -1) from `id`'s first row in `list`, wrapping, past its copies: one
+    /// entry can be in two playlists, so copies can sit side by side (beads_mobilemusic-wu6z).
+    nonisolated static func neighbourIndex(of id: String, in list: [Channel], step: Int) -> Int? {
+        guard let start = list.firstIndex(where: { $0.id == id }) else { return nil }
+        var index = start
+        for _ in list.indices {
+            index = (index + step + list.count) % list.count
+            if list[index].id != id { break }
+        }
+        return index
     }
 
     public func updateBufferDuration(_ duration: TimeInterval) {
@@ -1503,11 +1556,12 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// Radio connection ended (.stopped or .ended) before receiving any data —
     /// network unreachable, DNS failure, server not ready, or an Icecast server
-    /// at its listener cap closing with an empty body.  Probe the server with a
+    /// at its listener cap closing with an empty body — or dropped after it
+    /// played (hrrk, as Android's retryOrFail).  Probe the server with a
     /// lightweight HTTP request before retrying VLC, so we don't burn attempts
     /// on a dead network.
     internal func probeZeroByteRadio() {
-        log.log("Radio ended or got no data (VLC \(vlcStateName(mediaPlayer.state))) — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
+        log.log("Radio ended, failed or got no data (VLC \(vlcStateName(mediaPlayer.state))) — probing server reachability, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
         isActiveSession = false
         stateTimer?.invalidate()
         stateTimer = nil
@@ -1681,7 +1735,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isBuffering = true
             isPlaying = false
             let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
-            if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+            if bytesRead > 0 { hasReceivedData = true }
         } else if vlcState == .ended || vlcState == .error, reopenAfterSeek() {
             return
         } else {
@@ -1690,7 +1744,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                 isBuffering = true
                 // Track when data first arrives
                 let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
-                if bytesRead > 0 { hasReceivedData = true; vlcZeroByteRetryCount = 0 }
+                if bytesRead > 0 { hasReceivedData = true }
 
                 // Silent dropout watchdog: stream was previously playing
                 // (has received data, decoded audio frames) but data flow
@@ -1731,6 +1785,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         let bytesRead = mediaPlayer.media?.statistics.readBytes ?? 0
                         if bytesRead == 0 {
                             probeZeroByteRadio()
+                        } else if !neverPlayedAudio, audiobookSession == nil {
+                            // hrrk (parity-dgz): played, then dropped — retried as Android's retryOrFail.
+                            probeZeroByteRadio()
                         } else {
                             isBuffering = false
                             log.log("VLC stopped unexpectedly after \(bytesRead) bytes, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
@@ -1746,6 +1803,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
                 // Radio that couldn't be opened. libVLC goes on to .stopped at
                 // once, and this is the same as a 0-byte .stopped.
+                isPlaying = false
+                probeZeroByteRadio()
+            case .error where currentChannel != nil && audiobookSession == nil && !neverPlayedAudio:
+                // hrrk (parity-dgz): played, then failed — retried as Android's retryOrFail("Error").
                 isPlaying = false
                 probeZeroByteRadio()
             case .error:
@@ -1791,10 +1852,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     // `default` (Swift cases don't fall through): a 0-byte end
                     // probes and retries (above); one that never played hits
                     // the j41 never-played branch; one after real playback
-                    // matches no branch here, so it only clears the
-                    // isPlaying/isBuffering flags above — the audio session
-                    // stays active, nothing reconnects, and the silent-dropout
-                    // watchdog doesn't run (it only runs on .buffering).
+                    // is retried by the currentChannel branch below (hrrk).
                     //
                     // Runaway-advance guard: we call advance() ONLY on
                     // .ended (genuine track completion), never on .error or
@@ -1813,12 +1871,8 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                     log.log("Library track ended naturally — auto-advancing queue (d6q.3)", category: .player)
                     advance()
                 } else if currentChannel != nil {
-                    // n1y3: radio that played and then ended. Nothing reconnects,
-                    // so the session ends as for .stopped after data: Play reopens.
-                    log.log("Radio ended after playing, channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
-                    isActiveSession = false
-                    stateTimer?.invalidate()
-                    stateTimer = nil
+                    // hrrk (parity-dgz): a live stream doesn't end — retried as Android's retryOrFail("Stream ended").
+                    probeZeroByteRadio()
                 }
             default:
                 break
@@ -1828,6 +1882,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if isPlaying {
             finishRejoiningLive()
             movingOnSince = nil
+            let since = playingSince ?? Date()
+            playingSince = since
+            if Date().timeIntervalSince(since) >= 30 { vlcZeroByteRetryCount = 0 }
+        } else {
+            playingSince = nil
         }
 
         // 65x.1: Scrobble submission threshold check — library only.

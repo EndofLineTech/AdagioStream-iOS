@@ -30,7 +30,7 @@ class CarPlayTemplateManager: NSObject {
             audioPlayer: audioPlayer,
             providerManager: providerManager,
             pushNowPlaying: { [weak self] in self?.pushNowPlaying() },
-            sortPrefixesProvider: { [weak self] in self?.sortPrefixes ?? AppSettings.default.sortPrefixes }
+            sortPrefixesProvider: { [weak self] in self?.providerManager.sortPrefixes ?? AppSettings.default.sortPrefixes }
         )
     }()
     let customPlaylistManager = CustomPlaylistManager.shared
@@ -65,7 +65,6 @@ class CarPlayTemplateManager: NSObject {
     /// Maps CPListItem identity to channel ID for live detail text updates.
     private var itemChannelMap: [ObjectIdentifier: String] = [:]
     private let channelSearch = CarPlayChannelSearch()
-    private var sortPrefixes: [String] = AppSettings.default.sortPrefixes
     private var settingsReread: AnyCancellable?
     private(set) var startupStreamID: String?
     private var hasAttemptedStartupStream = false
@@ -498,7 +497,6 @@ class CarPlayTemplateManager: NSObject {
                 .sink { [weak self] _ in Task { @MainActor in await self?.loadSettings() } }
             return
         }
-        sortPrefixes = settings.sortPrefixes
         startupStreamID = settings.startupStreamID
         carPlayReconnectResume = settings.carPlayReconnectResume
         carPlayReconnectSpecificChannel = settings.carPlayReconnectSpecificChannel
@@ -944,11 +942,14 @@ class CarPlayTemplateManager: NSObject {
     /// and the old radio branch's button silently no-op'd every tap since its
     /// handler guards on `currentChannel` (nil for books). No Up Next either:
     /// chapter/episode skip already works via the standard next/prev track
-    /// remote commands (MPRemoteCommandCenter), so no extra CarPlay button is
-    /// needed beyond the built-in play/pause/skip transport.
+    /// remote commands (MPRemoteCommandCenter). One button: the system's
+    /// speed button, cycling the app's speeds, as Android's (parity-8ce).
     private func updateNowPlayingButtonsForAudiobook(_ nowPlaying: CPNowPlayingTemplate) {
         nowPlaying.isUpNextButtonEnabled = false
-        nowPlaying.updateNowPlayingButtons([])
+        let speed = CPNowPlayingPlaybackRateButton { [weak self] _ in
+            Task { @MainActor in self?.audioPlayer.cycleAudiobookPlaybackRate() }
+        }
+        nowPlaying.updateNowPlayingButtons([speed])
     }
 
     private static func renderSFSymbol(_ name: String, size: CGSize) -> UIImage {
@@ -1007,7 +1008,7 @@ class CarPlayTemplateManager: NSObject {
                     completion()
                     return
                 }
-                self.pushChannelList(title: group, channels: channels)
+                self.pushChannelList(title: group, channels: self.providerManager.sortedChannels(channels))
                 completion()
             }
             items.append(item)
@@ -1339,16 +1340,8 @@ class CarPlayTemplateManager: NSObject {
     /// letter's (e.g. "É" and "E" sort as distinct buckets) — pinned as
     /// current behavior, not necessarily ideal, by the truth-table tests.
     nonisolated static func letterIndexBuckets(for names: [String], sortPrefixes: [String]) -> [(letter: String, indices: [Int])] {
-        func sortableName(_ name: String) -> String {
-            for prefix in sortPrefixes {
-                if name.hasPrefix(prefix) {
-                    return String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                }
-            }
-            return name
-        }
         let grouped = Dictionary(grouping: Array(names.enumerated())) { entry -> String in
-            let first = sortableName(entry.element).prefix(1).uppercased()
+            let first = entry.element.sortName(strippingPrefixes: sortPrefixes).prefix(1).uppercased()
             return first.first?.isLetter == true ? first : "#"
         }
         let sortedKeys = grouped.keys.sorted { a, b in
@@ -1393,7 +1386,7 @@ class CarPlayTemplateManager: NSObject {
             return (channel.name, item)
         }
 
-        let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: sortPrefixes))
+        let template = CPListTemplate(title: title, sections: Self.letterIndexedSections(pairs, sortPrefixes: providerManager.sortPrefixes))
         interfaceController.pushTemplate(template, animated: true, completion: nil)
     }
 

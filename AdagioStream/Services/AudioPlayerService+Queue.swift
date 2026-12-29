@@ -388,8 +388,14 @@ extension AudioPlayerService {
     /// to the now-playing track, and the relative playback order of upcoming
     /// shuffled tracks is preserved.
     ///
-    /// No-op when not in `.library` mode or when either index is out of bounds.
+    /// No-op when not in `.library` mode, when either index is out of bounds,
+    /// or while shuffle is on (parity-xzb, as on Android: Up Next hides the
+    /// reorder controls then).
     public func moveQueueItem(from sourceIndex: Int, to destinationIndex: Int) {
+        guard playbackQueue.canReorder else {
+            log.log("moveQueueItem: shuffle on — no-op", category: .player)
+            return
+        }
         guard case .library(let queue, let playingIndex) = playbackSource,
               queueAPI != nil else {
             log.log("moveQueueItem: not in library mode — no-op", category: .player)

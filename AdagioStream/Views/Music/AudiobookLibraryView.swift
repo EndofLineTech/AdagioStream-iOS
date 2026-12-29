@@ -198,7 +198,7 @@ private struct ContinueListeningShelf: View {
                         // Resume from the hydrated progress — `entry.episode`
                         // itself carries none (ABS omits episode progress from
                         // the item response), so pass it explicitly.
-                        audioPlayer.playPodcastEpisode(entry.episode, via: viewModel.audiobookshelfAPI, context: context, startGlobalTime: entry.resumeTime)
+                        audioPlayer.playPodcastEpisode(entry.episode, via: viewModel.audiobookshelfAPI, context: context, listPlace: entry.resumeTime)
                     } label: {
                         ContinueListeningCard(
                             title: entry.episode.title ?? "Episode",
@@ -348,6 +348,14 @@ struct AudiobookDetailView: View {
                 .accessibilityLabel(resumeLabel)
 
                 downloadControl
+
+                // As Android's detail screen (parity-x75): bar and badge, nothing when unstarted.
+                if let badge = current.progressBadge {
+                    ProgressView(value: min(1, max(0, current.progress)))
+                        .progressViewStyle(.linear)
+                        .accessibilityHidden(true)
+                    Text(badge).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.vertical, 4)

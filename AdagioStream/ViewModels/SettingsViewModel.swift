@@ -313,6 +313,12 @@ public final class SettingsViewModel: ObservableObject {
         providerManager.rebuildVisibleGroups()
     }
 
+    public func updateSortPrefixes(_ prefixes: [String], providerManager: ProviderManager) async {
+        guard await change({ $0.sortPrefixes = prefixes }) else { return }
+        providerManager.sortPrefixes = prefixes
+        providerManager.rebuildVisibleGroups()
+    }
+
     public func updateGroupSortOrder(_ order: ChannelSortOrder, providerManager: ProviderManager) async {
         guard await change({ $0.groupSortOrder = order }) else { return }
         providerManager.groupSortOrder = order

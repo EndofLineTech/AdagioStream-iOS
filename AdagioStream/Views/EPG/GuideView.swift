@@ -77,7 +77,8 @@ struct GuideView: View {
                 List {
                     ForEach(providerManager.sortedVisibleGroups) { group in
                         Section {
-                            ForEach(group.channels) { channel in
+                            ForEach(group.channels.rows) { row in
+                                let channel = row.channel
                                 GuideRow(channel: channel) {
                                     audioPlayer.channels = GuideSelection.playbackQueue(for: group)
                                     audioPlayer.play(channel: channel)

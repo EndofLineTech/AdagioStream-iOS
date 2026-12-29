@@ -44,6 +44,29 @@ final class AudiobookshelfModelsTests: XCTestCase {
         XCTAssertEqual(book.updatedAt, 42)
     }
 
+    /// parity-x75: a book within 10 s of its end is finished, as an episode (and Android's isFinishedBook).
+    func testABookWithin10SecondsOfItsEndIsFinished() throws {
+        func book(at time: Double) throws -> Audiobook {
+            let json = itemJSON.replacingOccurrences(of: "\"currentTime\": 1350.5, \"progress\": 0.375",
+                                                     with: "\"currentTime\": \(time), \"progress\": \(time / 3600)")
+            return try JSONDecoder().decode(ABSLibraryItemDTO.self, from: Data(json.utf8))
+                .toRecord(libraryIdFallback: "", updatedAt: 0)
+        }
+        XCTAssertTrue(try book(at: 3591).isFinished)
+        XCTAssertFalse(try book(at: 3580).isFinished)
+    }
+
+    /// parity-x75: the detail screen's badge, as Android's progressBadge.
+    func testProgressBadge() {
+        func book(_ progress: Double, finished: Bool = false) -> Audiobook {
+            Audiobook(id: "b", libraryItemId: "b", libraryId: "l", title: "T", progress: progress, isFinished: finished, updatedAt: 0)
+        }
+        XCTAssertNil(book(0).progressBadge)
+        XCTAssertEqual(book(0.424).progressBadge, "42% listened")
+        XCTAssertEqual(book(1.2).progressBadge, "100% listened")
+        XCTAssertEqual(book(0.9, finished: true).progressBadge, "Finished")
+    }
+
     func testChaptersUseGlobalTimeline() throws {
         let dto = try JSONDecoder().decode(ABSLibraryItemDTO.self, from: Data(itemJSON.utf8))
         let chapters = dto.chapters()

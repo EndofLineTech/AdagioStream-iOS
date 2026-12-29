@@ -546,7 +546,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     func testBooksEpisodesAndDirectStationsAreHeardToTheEnd() async throws {
         let clip = self.clip
         server.stop()
-        server = LocalStreamServer { $0.reply(clip, type: "audio/mpeg") }
+        // hrrk: a station's end is retried after asking the server (HEAD); a refusal ends it, so it plays once.
+        server = LocalStreamServer { $0.request.method == "HEAD" ? _ = $0.head("403 Forbidden") : $0.reply(clip, type: "audio/mpeg") }
         let context = PodcastPlaybackContext(libraryItemId: "sleep-test", showTitle: "Show", episodes: [])
         for kind in [AudiobookSessionKind.book, .podcast(episodeId: "b", context: context)] {
             try await playBook([], kind: kind, files: 1, path: "/clip", length: 5.04)
@@ -857,6 +858,29 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertGreaterThan(lowest, 19.5)
     }
 
+    /// parity-1yf: a lock screen scrub is book-global, as the in-app seek. Past the end of
+    /// the first file it opens the second there, and the place is saved.
+    func testARemoteScrubOpensTheRightFileAndSavesThePlace() async throws {
+        let item = "scrub-\(UUID().uuidString)"
+        try openBook([], files: 2, at: 2, item: item)
+        let session = try XCTUnwrap(service.audiobookSession)
+        try await waitForSound()
+        XCTAssertEqual(session.currentFile.index, 0)
+        service.seekFromRemoteCommand(toSeconds: length + 5)
+        XCTAssertEqual(session.currentFile.index, 1)
+        XCTAssertEqual(service.audiobookGlobalTime, length + 5, accuracy: 0.01)
+        XCTAssertEqual(session.lastSyncedGlobalTime, length + 5, accuracy: 0.01)
+        let api = session.api
+        var queued: Double?
+        for _ in 0..<40 where queued == nil {
+            queued = await ABSProgressSyncQueue.shared.pendingPosition(forBook: item, via: api)
+            if queued == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        XCTAssertEqual(queued ?? 0, length + 5, accuracy: 0.01, "the place is saved")
+        try await wait { service.isPlaying && service.audiobookGlobalTime > length + 5.3 }
+        XCTAssertLessThan(service.audiobookGlobalTime, length + 8, "plays on from the scrubbed place")
+    }
+
     /// The same after later seeks, and while the next file opens.
     func testNothingSavesAnotherPlaceWhileMoving() async throws {
         try openBook([], files: 3, at: 2, path: "/slow")
@@ -1052,6 +1076,83 @@ final class SleepTimerPlayerTests: XCTestCase {
         try await wait { choiceOpens > opens }
         try await post(.began)
         XCTAssertNil(service.heldChoice)
+    }
+
+    /// A call comes while the listener's choice opens: it still opens, waits, and starts after the call instead of the
+    /// book or station the call interrupted, as on Android (beads_mobilemusic-viaz). The call's end starts it, as Android's does,
+    /// whether or not iOS says to resume. The interrupted book's place stays.
+    func testACallWhileAChoiceOpensStartsItAfterTheCall() async throws {
+        let auth = AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+                                      loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in })
+        try await post(.ended)  // a stray one, as on CI after other suites: the counts of each never match again
+        // A song rides the call out, and with nothing playing nothing pauses: the open goes on by itself there.
+        for (interrupted, shouldResume) in [("book", true), ("book", false), ("station", true), ("song", true), ("nothing", true)] {
+            let label = "\(interrupted), shouldResume \(shouldResume)"
+            service.stopFromUser()
+            switch interrupted {
+            case "book": try await playBook([], at: 2, path: "/file")
+            case "station": try await playRadio()
+            case "song": try await playTracks()
+            default: break
+            }
+            let old = service.audiobookSession
+            holdsWaiting.withLock { $0 = true }
+            defer { holdsWaiting.withLock { $0 = false } }
+            let opens = choiceOpens
+            service.playAudiobook(Audiobook(id: "waiting", libraryItemId: "waiting", libraryId: "L", title: "Chosen", updatedAt: 0),
+                                  via: old?.api ?? AudiobookshelfAPI(host: host, auth: auth))
+            try await wait { choiceOpens > opens }
+            service.sessionAvailableOverride = false  // the call
+            try await post(.began)
+            let place = old?.lastSyncedGlobalTime
+            holdsWaiting.withLock { $0 = false }
+            // Held, not just opened: a song that rides the call out goes on until the choice's file replaces it.
+            try await wait(5, "for the choice, \(label)") {
+                service.audiobookSession?.book.id == "waiting" && service.audiobookSession?.phase == .ready && !service.isBuffering
+            }
+            XCTAssertTrue(service.startsAfterCall, label)
+            XCTAssertNil(service.interruptedSource, "what the call interrupted doesn't come back, \(label)")
+            try await assertSilent(for: 1, label)
+            service.sessionAvailableOverride = nil
+            try await post(.ended, shouldResume: shouldResume)
+            try await wait(5, "for the choice to play, \(label)") { service.isPlaying && service.audiobookSession?.book.id == "waiting" }
+            XCTAssertNil(service.currentChannel, label)
+            if let old, let place { XCTAssertEqual(old.lastSyncedGlobalTime, place, accuracy: 0.01, "the interrupted book's place stays") }
+        }
+    }
+
+    /// Play during a call opens the choice a pause held, which starts after the call, as Android's `listenerPlays`.
+    /// One whose hold is over, or whose account is gone, opens nothing, and nothing starts after the call.
+    func testPlayDuringACallOpensAHeldChoiceAfterIt() async throws {
+        for way in ["held", "expired", "account removed"] {
+            service.stopFromUser()
+            let old = try await pauseWhileAChoiceOpens()
+            let place = old.lastSyncedGlobalTime
+            let opens = choiceOpens
+            if way == "expired" { service.heldChoice?.heldUntil = Date().addingTimeInterval(-1) }
+            if way == "account removed" { service.accountExists = { $0 != "pid" } }
+            defer { service.accountExists = { _ in true } }
+            service.sessionAvailableOverride = false  // the call
+            try await post(.began)
+            service.resume()
+            XCTAssertNil(service.heldChoice, way)
+            if way == "held" {
+                try await wait(5, "for the choice") { service.audiobookSession?.book.id == "waiting" }
+                XCTAssertEqual(choiceOpens, opens + 1)
+                XCTAssertTrue(service.startsAfterCall)
+            }
+            try await assertSilent(for: 1, way)
+            service.sessionAvailableOverride = nil
+            try await post(.ended, shouldResume: true)
+            if way == "held" {
+                try await wait(5, "for the choice to play") { service.isPlaying }
+            } else {
+                try await assertSilent(for: 1.5, way)
+                XCTAssertTrue(service.audiobookSession === old, way)
+                XCTAssertEqual(choiceOpens, opens, way)
+            }
+            XCTAssertEqual(old.lastSyncedGlobalTime, place, accuracy: 0.01, way)
+        }
     }
 
     /// The headphones go while the next episode is looked up or opened: it doesn't start on the speaker,
@@ -2483,6 +2584,44 @@ final class SleepTimerPlayerTests: XCTestCase {
         await queue.removeOutdated(key, before: Date(), via: account)
     }
 
+    /// parity-b0w: a seek forward isn't listened to (Android's seekTo). Played a moment from 2 and
+    /// moved to 400: what is sent as listened is at most the time gone by, not the 395 s skipped.
+    /// Then back to 5: the time played before it counts.
+    func testASeekForwardIsNotCountedAsListened() async throws {
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")  // the book's
+        let key = ABSEpisodeProgressKey(libraryItemId: "skipped")
+        let rate = AudioPlayerService.playbackRate
+        AudioPlayerService.playbackRate = 1  // a rate left by another run
+        defer { AudioPlayerService.playbackRate = rate }
+        let opened = Date()
+        try openBook([], files: 1, at: 5, path: "/range", length: 421, sessionID: "skipped", item: "skipped")
+        try await waitForSound()
+        try await wait(8, "for the place to move on") { service.audiobookCurrentGlobalTime > 6.5 }
+        let before = syncs(of: "skipped").count
+        let played = service.audiobookCurrentGlobalTime - 5
+        service.seekAudiobook(toGlobal: 400)
+        try await wait(2, "for the seek's sync") { syncs(of: "skipped").count > before }
+        let body = try XCTUnwrap(server.requests.last { $0.path.hasSuffix("/session/skipped/sync") }?.body)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let listened = try XCTUnwrap(sent["timeListened"] as? Double)
+        XCTAssertGreaterThan(listened, 1, "what was played counts")
+        XCTAssertLessThanOrEqual(listened, Date().timeIntervalSince(opened), "no more than the time gone by")
+        XCTAssertEqual(listened, played, accuracy: 0.3, "what was played, up to the seek; not the time it took to open")
+        XCTAssertEqual(try XCTUnwrap(sent["currentTime"] as? Double), 400, accuracy: 0.5)
+
+        // Back: what was played from 400 up to the seek counts, the jump back is no time.
+        try await wait(8, "for the place to move on from 400") { service.audiobookCurrentGlobalTime > 401.5 }
+        let synced = syncs(of: "skipped").count
+        let playedOn = service.audiobookCurrentGlobalTime - 400
+        service.seekAudiobook(toGlobal: 5)
+        try await wait(2, "for the seek back's sync") { syncs(of: "skipped").count > synced }
+        let back = try XCTUnwrap(server.requests.last { $0.path.hasSuffix("/session/skipped/sync") }?.body)
+        let backSent = try XCTUnwrap(JSONSerialization.jsonObject(with: back) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(backSent["timeListened"] as? Double), playedOn, accuracy: 0.3)
+        service.stopFromUser()
+        await ABSProgressSyncQueue.shared.removeOutdated(key, before: Date(), via: account)
+    }
+
     /// Stopped while an older place is on its way: the last one goes at once, the session is closed
     /// after it, and it is sent again once the older one is done (Android's kpl5), also when a
     /// library flush sent it from the queue meanwhile (review of PR #62, F1).
@@ -2534,6 +2673,64 @@ final class SleepTimerPlayerTests: XCTestCase {
         service.playAudiobook(Audiobook(id: "again", libraryItemId: "again", libraryId: "L", title: "Book", updatedAt: 0), via: api)
         try await wait { service.audiobookSession?.sessionID == "fresh" }
         XCTAssertGreaterThan(service.audiobookGlobalTime, picked - 0.5, "the server says 0")
+    }
+
+    // MARK: beads_mobilemusic-no7b: an episode opens at its queued place, never the list's older one
+
+    private func episodeAPI() -> AudiobookshelfAPI {
+        AudiobookshelfAPI(host: host, auth: AudiobookshelfAuth(host: host, username: "u", password: "p", providerID: "pid",
+            loadTokens: { _ in .init(accessToken: "t", refreshToken: "t") }, saveTokens: { _, _ in }, clearTokens: { _ in }))
+    }
+
+    /// Heard offline to 20 s and queued; opened online from a list that says 5 s (the server, 0): the queue
+    /// goes out before the session opens, and as the server didn't take it, the episode starts at 20 s.
+    func testAnEpisodeOpenedOnlineSendsTheQueueAndStartsAtTheQueuedPlace() async throws {
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "show-q", episodeId: "ep")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-q", episodeId: "ep", currentTime: 20, duration: 42.12, lastUpdate: justNow), via: account)
+        let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: 42.12, pubDate: nil)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-q", showTitle: "S", episodes: [episode]), listPlace: 5)
+        try await wait { service.audiobookSession?.book.id == "ep" }
+        XCTAssertEqual(service.audiobookGlobalTime, 20, accuracy: 0.01)
+        let paths = server.requests.map(\.path)
+        let batch = paths.firstIndex { $0.hasSuffix("/batch/update") }
+        let play = paths.firstIndex { $0.contains("/play") }
+        XCTAssertNotNil(batch, "the queue was sent")
+        XCTAssertLessThan(batch ?? .max, play ?? -1, "before the session opened")
+        await queue.removeOutdated(key, before: Date(), via: account)
+    }
+
+    /// Offline (the server can't be reached), a row loaded at 1 s is tapped again after the downloaded
+    /// episode was heard to 3 s and queued: it starts at 3 s, and the next sync can't put 1 s in the queue.
+    /// (Past 4 s, 10 s from the end of the 14 s file, it would start over.)
+    func testAnEpisodesDownloadFallbackStartsAtTheQueuedPlaceNotTheLists() async throws {
+        let store = NavidromeStore.shared
+        let file = try XCTUnwrap(DownloadManager.resolveStoredPath("no7b.mp3"))
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try audio.write(to: file)
+        let id = AudiobookDownloadRecord.episodeRecordID(showID: "show-d", episodeID: "ep")
+        let part = AudiobookDownloadFile(index: 0, ino: "1", startOffset: 0, duration: length, localPath: "no7b.mp3")
+        try store.upsert(audiobookDownload: AudiobookDownloadRecord(id: id, title: "E", status: .completed, files: [part], chapters: [], createdAt: 0, updatedAt: 0, accountID: "pid"))
+        defer {
+            try? store.deleteAudiobookDownload(forBook: id, accountID: "pid")
+            try? FileManager.default.removeItem(at: file)
+        }
+        let queue = ABSProgressSyncQueue.shared
+        let account = AudiobookshelfAPI.queueTest(host: host.absoluteString, name: "u", account: "pid")
+        let key = ABSEpisodeProgressKey(libraryItemId: "show-d", episodeId: "ep")
+        await queue.removeOutdated(key, before: Date(), via: account)
+        let justNow = Int64(Date().timeIntervalSince1970 * 1000)
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "show-d", episodeId: "ep", currentTime: 3, duration: length, lastUpdate: justNow), via: account)
+        noSignal.withLock { $0 = true }
+        defer { noSignal.withLock { $0 = false } }
+        let episode = ABSEpisodeDTO(id: "ep", title: "E", duration: length, pubDate: nil)
+        service.playPodcastEpisode(episode, via: episodeAPI(), context: PodcastPlaybackContext(libraryItemId: "show-d", showTitle: "S", episodes: [episode]), listPlace: 1)
+        try await wait(15, "for the download") { service.audiobookSession?.isOffline == true && service.audiobookSession?.book.id == "ep" }
+        XCTAssertEqual(service.audiobookGlobalTime, 3, accuracy: 0.01)
+        await queue.removeOutdated(key, before: Date(), via: account)
     }
 
     // MARK: beads_mobilemusic-emso (parity-t68.59): another app takes the sound for good
@@ -2773,7 +2970,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 if id == "replay" {
                     service.playDownloadedAudiobook(book, download: download, via: api, startGlobalTime: start)
                 } else {
-                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, startGlobalTime: start)
+                    service.playDownloadedEpisode(episode, download: download, via: api, context: context, listPlace: start)
                 }
             }
             try play(at: 12)

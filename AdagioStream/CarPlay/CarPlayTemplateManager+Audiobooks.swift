@@ -119,14 +119,7 @@ extension CarPlayTemplateManager {
     /// label logic is unit-testable without a live template manager.
     nonisolated static func audiobookRowDetail(_ book: Audiobook) -> String? {
         let author = (book.author?.isEmpty == false) ? book.author : nil
-        let status: String?
-        if book.isFinished {
-            status = "Finished"
-        } else if book.progress > 0 {
-            status = "\(Int((min(1, book.progress) * 100).rounded()))% listened"
-        } else {
-            status = nil
-        }
+        let status = book.progressBadge
         switch (author, status) {
         case let (author?, status?): return "\(author) · \(status)"
         case let (author?, nil): return author
