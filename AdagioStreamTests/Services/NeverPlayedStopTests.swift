@@ -38,6 +38,8 @@ final class NeverPlayedStopTests: XCTestCase {
         service.wasAwaitingInitialBuffer = false
         service.error = nil
         service.releaseReconnectGuard()
+        // The shared service keeps the last server answer of an earlier test's probe.
+        service.lastProbeHTTPStatus = nil
 
         // play() (time-shift buffer ended) persists the last-played
         // channel; keep it off the simulator app's real defaults.
@@ -291,17 +293,24 @@ final class NeverPlayedStopTests: XCTestCase {
 
     /// Android StationConnect.MAX_RETRIES (5): the next drop gives up with the server's last answer.
     func testRadioDropAfterTheLastRetryGivesUp() {
-        activateRadio(decodedSoFar: 500)
-        service.vlcZeroByteRetryCount = service.maxVLCZeroByteRetries
-        vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
+        for (status, message) in [
+            (nil, "Stream unavailable — try again or switch channels."),
+            (503, "Server error (HTTP 503) — the provider may be having issues. Try again later."),
+        ] as [(Int?, String)] {
+            activateRadio(decodedSoFar: 500)
+            service.vlcZeroByteRetryCount = service.maxVLCZeroByteRetries
+            service.lastProbeHTTPStatus = status  // what the server answered the last retry
+            vlc(.ended, readBytes: 907_986, playedBuffers: 250, timeMs: 6_000)
 
-        service.syncState()
+            service.syncState()
 
-        XCTAssertEqual(service.error, "Stream unavailable — try again or switch channels.")
-        XCTAssertFalse(service.isBuffering)
-        XCTAssertNil(service.probeStartTime)
-        XCTAssertNil(service.reconnectInFlightSince)
-        XCTAssertFalse(service.buttonPauses)
+            XCTAssertEqual(service.error, message)
+            XCTAssertFalse(service.isBuffering)
+            XCTAssertNil(service.probeStartTime)
+            XCTAssertNil(service.reconnectInFlightSince)
+            XCTAssertFalse(service.buttonPauses)
+            service.error = nil
+        }
     }
 
     /// Data on a retry doesn't reset the count (a stream that plays a moment and drops would retry forever).

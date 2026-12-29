@@ -1734,7 +1734,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                             isActiveSession = false
                             stateTimer?.invalidate()
                             stateTimer = nil
-                            error = Self.neverPlayedMessage
+                            if neverPlayedAudio { error = Self.neverPlayedMessage }
                         }
                     } else {
                         isBuffering = false
