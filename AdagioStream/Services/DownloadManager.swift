@@ -835,6 +835,21 @@ public final class DownloadManager: NSObject, ObservableObject {
         removeDownload(id: itemID, owner: accountID)
     }
 
+    /// A deleted account's books and episodes, in flight too (beads_mobilemusic-vlhf, Android
+    /// beads_adagio-295). Another account's copy, also on the same server, and rows with no owner stay.
+    func deleteAllForAccount(_ accountID: String) {
+        let records: [AudiobookDownloadRecord]
+        do {
+            records = try store.allAudiobookDownloads()
+        } catch {
+            DebugLogger.shared.log("Deleted account's downloads not read, none deleted: \(type(of: error))", category: .providers)
+            return
+        }
+        for record in records where record.accountID == accountID {
+            removeDownload(id: record.id, owner: accountID)
+        }
+    }
+
     /// The storage screen's delete: the row it lists, whoever it belongs to,
     /// a row with no owner included.
     public func deleteDownload(_ record: AudiobookDownloadRecord) {

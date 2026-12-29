@@ -112,7 +112,7 @@ struct ProviderManagementView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if let provider = providerToDelete {
-                Text(deleteConfirmationMessage(for: provider))
+                Text(Self.deleteConfirmationMessage(for: provider))
             }
         }
         .alert("Start over with accounts only?", isPresented: $confirmingStartOver) {
@@ -133,14 +133,16 @@ struct ProviderManagementView: View {
     /// channels to the live pipeline (ProviderManager.loadChannels(from:)
     /// returns [] for both) — "Its channels will be removed" is wrong for
     /// them, so word the confirmation per provider type.
-    private func deleteConfirmationMessage(for provider: Provider) -> String {
+    static func deleteConfirmationMessage(for provider: Provider) -> String {
         switch provider.type {
         case .m3u, .xtreamCodes:
             return "Are you sure you want to delete \"\(provider.name)\"? Its channels will be removed."
         case .subsonic:
             return "Are you sure you want to delete \"\(provider.name)\"? You'll lose access to its Navidrome library."
         case .audiobookshelf:
-            return "Are you sure you want to delete \"\(provider.name)\"? You'll lose access to its Audiobookshelf library."
+            // beads_mobilemusic-vlhf: its downloads go too (Android's `deleteAccountMessage`).
+            return "Are you sure you want to delete \"\(provider.name)\"? You'll lose access to its Audiobookshelf library. "
+                + "Its downloaded audiobooks and podcast episodes will also be removed from this device."
         }
     }
 
