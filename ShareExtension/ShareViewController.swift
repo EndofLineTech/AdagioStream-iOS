@@ -38,6 +38,17 @@ class ShareViewController: SLComposeServiceViewController {
         super.viewWillAppear(animated)
         sharedText = textView?.text ?? ""
         guard !urlProviders.isEmpty else {
+            // Text alone (9pfm, as Android): its one link, the words around it the name; several, the alert on screen.
+            if ShareURLValidation.links(text: sharedText, urls: []).count > 1 {
+                hasSeveralLinks = true
+                return
+            }
+            if let url = ShareURLValidation.textLink(sharedText) {
+                sharedURL = url
+                textView.text = ShareURLValidation.sharedName(sharedText, url: url) ?? ""
+                validateContent()
+                return
+            }
             // No link, nothing to save: Post stays off and says why (parity-2gs, Android's copy).
             textView.text = ""
             textView.isEditable = false
@@ -51,6 +62,10 @@ class ShareViewController: SLComposeServiceViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         let providers = urlProviders
+        if providers.isEmpty, hasSeveralLinks {
+            showSeveralLinksAlert()
+            return
+        }
         guard !providers.isEmpty, sharedURL == nil else { return }
         let shown = textView.text
         var urls = [URL?](repeating: nil, count: providers.count)
@@ -89,7 +104,7 @@ class ShareViewController: SLComposeServiceViewController {
     }
 
     override func isContentValid() -> Bool {
-        ShareURLValidation.hasURLAttachment(in: allAttachments) && !hasSeveralLinks
+        (ShareURLValidation.hasURLAttachment(in: allAttachments) || sharedURL != nil) && !hasSeveralLinks
     }
 
     override func didSelectPost() {
@@ -100,7 +115,13 @@ class ShareViewController: SLComposeServiceViewController {
         guard let provider = allAttachments.first(
             where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
         ) else {
-            showNothingFoundAlert()
+            // A text-only share's link was read on appear.
+            if let sharedURL {
+                saveSharedURL(sharedURL)
+                extensionContext?.completeRequest(returningItems: nil)
+            } else {
+                showNothingFoundAlert()
+            }
             return
         }
 

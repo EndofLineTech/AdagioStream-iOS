@@ -225,4 +225,21 @@ final class ShareURLValidationTests: XCTestCase {
         let long = Array(repeating: "Jazz", count: 100).joined(separator: " ")
         XCTAssertEqual(try XCTUnwrap(ShareURLValidation.sharedName("\(long) \(url.absoluteString)", url: url)).count, 200)
     }
+
+    /// 9pfm, as Android's sharedStreamUrl: a text-only share with one link, words around it, takes that link.
+    func testTextLinkTakesTheOneLinkInPlainText() {
+        XCTAssertEqual(ShareURLValidation.textLink("Listen to Jazz FM http://h.example/live.m3u8 now"),
+                       URL(string: "http://h.example/live.m3u8"))
+        XCTAssertEqual(ShareURLValidation.textLink("(https://h.example/a.mp3)."), URL(string: "https://h.example/a.mp3"))
+    }
+
+    /// Several links or none: no link (the several-links alert or the no-link hint shows instead).
+    func testTextLinkIsNilForSeveralLinksOrNone() {
+        XCTAssertNil(ShareURLValidation.textLink("http://a.example/1.ts and http://b.example/2.ts"))
+        XCTAssertNil(ShareURLValidation.textLink("no link here"))
+        XCTAssertNil(ShareURLValidation.textLink("ftp://h.example/a.mp3"))
+        XCTAssertNil(ShareURLValidation.textLink(nil))
+        // As Android's MAX_SHARED_URL_LENGTH.
+        XCTAssertNil(ShareURLValidation.textLink("http://h.example/" + String(repeating: "a", count: 8192)))
+    }
 }
