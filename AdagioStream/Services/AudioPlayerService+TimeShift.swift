@@ -123,7 +123,11 @@ extension AudioPlayerService {
             closeLiveStream()
             probeZeroByteRadio()
         case .title(let title):
-            if radioHold == nil, stream.delay == 0 { applyStreamTitle(title) }
+            if radioHold == nil, stream.delay == 0 {
+                applyStreamTitle(title)
+            } else {
+                lastStreamTitle = Self.splitStreamTitle(title)  // for Back to live (parity-2lq)
+            }
         }
     }
 
@@ -380,11 +384,10 @@ extension AudioPlayerService {
         lastDataFlowTime = nil
         error = nil
         listeningStartDate = now
-        if delay > 0 {
-            // Titles aren't followed while behind, so this one would go stale.
-            streamTitle = nil
-            streamArtist = nil
-        }
+        // Titles aren't followed while behind, so one would go stale. At live,
+        // the newest the capture saw, which may have aired during the pause (parity-2lq).
+        streamTitle = delay > 0 ? nil : lastStreamTitle?.title
+        streamArtist = delay > 0 ? nil : lastStreamTitle?.artist
         assertSessionOwnership(context: "resumeFromBuffer")
         VLCAudioCallbackBridge.resetRenderCounters()
         isActiveSession = true

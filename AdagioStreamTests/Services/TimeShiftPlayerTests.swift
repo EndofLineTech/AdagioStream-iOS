@@ -147,6 +147,72 @@ final class TimeShiftPlayerTests: XCTestCase {
         XCTAssertEqual(server.maxOpen, 1)
     }
 
+    /// parity-2lq: ICY sends a title only when the song changes, so back at
+    /// live the last one the capture saw shows until the next.
+    func testBackToLiveAndResumeShowTheLastTitleTheCaptureSaw() async throws {
+        try await playLive()
+        service.handleCapture(.title("A1 - T1"), streamID: service.liveStreamID)
+        XCTAssertEqual(service.streamTitle, "T1")
+        service.pause()
+        service.handleCapture(.title("A2 - T2"), streamID: service.liveStreamID)  // aired while paused
+        age(45)
+        service.resume()
+        XCTAssertNil(service.streamTitle, "behind live: unchanged")
+        service.skipToLive()
+        XCTAssertEqual(service.streamTitle, "T2")
+        XCTAssertEqual(service.streamArtist, "A2")
+        try await waitForSound()
+        XCTAssertEqual(service.streamTitle, "T2", "kept until a new title arrives")
+
+        // Resume that plays live (no saved audio).
+        service.pause(bufferingRadio: false)
+        service.resume()
+        XCTAssertEqual(service.streamTitle, "T2")
+        try await waitForSound()
+
+        // Another channel never shows it, nor does the same one after Stop.
+        service.play(channel: Channel(id: "ts2", name: "TS2", streamURL: server.url("/other")))
+        XCTAssertNil(service.streamTitle)
+        try await waitForSound()
+        service.handleCapture(.title("A3 - T3"), streamID: service.liveStreamID)
+        service.stopFromUser()
+        service.play(channel: Channel(id: "ts2", name: "TS2", streamURL: server.url("/other")))
+        XCTAssertNil(service.streamTitle)
+    }
+
+    /// parity-2lq: a title from the previous channel, late after a switch, is never kept.
+    func testALateTitleFromThePreviousChannelIsNotKept() async throws {
+        try await playLive()
+        let oldID = service.liveStreamID
+        let oldMedia = try XCTUnwrap(service.mediaPlayer.media)
+        service.play(channel: Channel(id: "ts2", name: "TS2", streamURL: server.url("/other")))
+        service.handleCapture(.title("Old - Song"), streamID: oldID)
+        oldMedia.metaData.title = "Old song"
+        service.mediaMetaDataDidChange(oldMedia)
+        try await waitForSound()
+        XCTAssertNil(service.streamTitle)
+        service.pause(bufferingRadio: false)
+        service.resume()
+        XCTAssertNil(service.streamTitle)
+    }
+
+    /// parity-2lq: a blank title replaces the kept one; a short pause resumes with the newest.
+    func testBlankTitleReplacesTheKeptOneAndAShortPauseShowsTheNewest() async throws {
+        try await playLive()
+        service.handleCapture(.title("A1 - T1"), streamID: service.liveStreamID)
+        service.pause()
+        service.handleCapture(.title("A2 - T2"), streamID: service.liveStreamID)  // aired while paused
+        service.resume()  // under the minimum: back at live
+        XCTAssertEqual(service.radioDelay, 0)
+        XCTAssertEqual(service.streamTitle, "T2")
+        XCTAssertEqual(service.streamArtist, "A2")
+        service.pause()
+        service.handleCapture(.title(""), streamID: service.liveStreamID)
+        service.resume()
+        XCTAssertNil(service.streamTitle)
+        XCTAssertNil(service.streamArtist)
+    }
+
     func testPausingTwiceKeepsTheBuffer() async throws {
         try await playLive()
         service.pause()

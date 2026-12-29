@@ -77,6 +77,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     @Published public internal(set) var startsAfterCall = false
     @Published public var streamTitle: String?
     @Published public var streamArtist: String?
+    /// The last title this station sent, shown again on rejoining live: ICY
+    /// sends one only when the song changes (parity-2lq). Dropped on another
+    /// channel or Stop.
+    internal var lastStreamTitle: (title: String?, artist: String?)?
     /// Use `listeningStartDate` and `accumulatedListeningTime` to compute duration in views.
     public internal(set) var listeningStartDate: Date?
     public internal(set) var accumulatedListeningTime: TimeInterval = 0
@@ -805,6 +809,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
 
         let channelChanged = currentChannel?.id != channel.id
+        let sameStation = !channelChanged && currentChannel?.providerID == channel.providerID  // id + account
         currentChannel = channel
         playbackSource = .radio(channel)   // d6q.7: mirror into PlaybackSource seam
         // d6q.5: disable scrubber for radio (live streams are not seekable).
@@ -817,8 +822,9 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         error = nil
         streamBitrateKbps = 0
         statusText = ""
-        streamTitle = nil
-        streamArtist = nil
+        if !sameStation { lastStreamTitle = nil }
+        streamTitle = lastStreamTitle?.title
+        streamArtist = lastStreamTitle?.artist
         vlcZeroByteRetryCount = 0
         if channelChanged {
             channelChangeRetryCount = 0
@@ -1489,6 +1495,7 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         finishGenuineStopTeardown()
         streamTitle = nil
         streamArtist = nil
+        lastStreamTitle = nil
         clearNowPlayingInfo()
     }
 
