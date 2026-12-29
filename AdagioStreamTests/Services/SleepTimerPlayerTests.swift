@@ -41,8 +41,11 @@ final class SleepTimerPlayerTests: XCTestCase {
     private var nextTry: (@MainActor () -> Void)?
     private var previousRetry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)?
     private var previousAccountExists: (@MainActor (String) -> Bool)?
+    private var wasLogging = false
 
     override func setUp() async throws {
+        wasLogging = DebugLogger.shared.isEnabled
+        DebugLogger.shared.isEnabled = true  // for `dueTry` to show on CI (beads_mobilemusic-134b)
         ABSPlaceSalt.useFixedForTests()
         LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         service.stopFromUser()
@@ -140,6 +143,7 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     override func tearDown() async throws {
         defer { ABSPlaceSalt.restoreForTests() }
+        DebugLogger.shared.isEnabled = wasLogging
         service.stopFromUser()
         if let previousRetry { service.retryNextAfter = previousRetry }
         if let previousAccountExists { service.accountExists = previousAccountExists }
@@ -1174,12 +1178,12 @@ final class SleepTimerPlayerTests: XCTestCase {
                 try await wait { server.requests.contains { $0.path.contains("/play") } }
             }
             XCTAssertTrue(service.isPlaying || service.isBuffering, "plays or opens: \(item)")
-            speaker.clear()
             unplug()
             // The output is held from the unplug until its pause has run (beads_mobilemusic-v6u1).
-            // Only "slow" has nothing playing before it, so all of it counts there.
+            // Counted from when the hold is on: "b" may still play until then (beads_mobilemusic-134b).
+            speaker.clear()
             try await wait { !service.isPlaying && !service.isBuffering }
-            if item == "slow" { XCTAssertEqual(speaker.seconds, 0, "nothing starts before the pause") }
+            XCTAssertEqual(speaker.seconds, 0, "nothing is heard before the pause: \(item)")
             try await assertSilent(for: 1.5, item)
             XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
         }
@@ -1575,6 +1579,10 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// The try to open the next episode that is due, once one is.
     private func dueTry(_ what: String = "", line: UInt = #line) async throws -> @MainActor () -> Void {
         try await wait(15, "for a try to be due, \(what)", line: line) { nextTry != nil }
+        if nextTry == nil, let file = await DebugLogger.shared.shareableLogFile(), let log = try? String(contentsOf: file, encoding: .utf8) {
+            // beads_mobilemusic-134b: seen only on CI, where the session was replaced instead of tried again.
+            print("The player's log before the missing try (\(what)):\n" + log.split(separator: "\n").suffix(80).joined(separator: "\n"))
+        }
         defer { nextTry = nil }
         return try XCTUnwrap(nextTry, line: line)
     }
