@@ -214,7 +214,8 @@ struct ChannelListView: View {
             ForEach(groups) { group in
                 Section {
                     if isExpanded(group.name) {
-                        ForEach(group.channels) { channel in
+                        ForEach(group.channels.rows) { row in
+                            let channel = row.channel
                             ChannelRowView(
                                 channel: channel,
                                 nowPlayingTrack: sxmService.feedTracks[channel.id],
