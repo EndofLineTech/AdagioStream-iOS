@@ -153,6 +153,19 @@ extension AudioPlayerService {
     public func setPlaybackRate(_ rate: Float) {
         AudioPlayerService.playbackRate = rate
         applyPlaybackRateToPlayer()
+        updateNowPlayingInfoForAudiobook()  // the lock screen moves at the new speed
+    }
+
+    /// The menu step after `rate`, wrapping; the first step when `rate` is off
+    /// the menu. Android's `cycleSpeed` (parity-8ce): CarPlay's speed button.
+    static func nextPlaybackRate(after rate: Float) -> Float {
+        let index = playbackRateSteps.firstIndex { abs($0 - rate) < 0.01 } ?? -1
+        return playbackRateSteps[(index + 1) % playbackRateSteps.count]
+    }
+
+    /// CarPlay's speed button: the next speed, saved like one picked in the app.
+    public func cycleAudiobookPlaybackRate() {
+        setPlaybackRate(Self.nextPlaybackRate(after: Self.playbackRate))
     }
 
     /// Re-applies the persisted rate to `mediaPlayer.rate`. Called after every
@@ -642,6 +655,7 @@ extension AudioPlayerService {
         // podcast episodes (audiobookSession.book is the episode-shaped
         // Audiobook record for a podcast — see AudiobookSessionKind).
         playbackSource = .audiobook(session.book)
+        remoteCommands.update(for: playbackSource)  // the whole item can be scrubbed (parity-1yf)
         // Offline: contentPath is an absolute local file path → play it directly.
         if session.isOffline {
             startAudiobookStream(url: URL(fileURLWithPath: file.contentPath), seekTo: fileOffset)
@@ -1236,6 +1250,7 @@ extension AudioPlayerService {
         audiobookGlobalTime = 0
         currentChapter = nil
         playbackSource = nil   // uxa.1: mirror into PlaybackSource seam (matches stop()'s d6q.7 clear)
+        remoteCommands.update(for: nil)
     }
 
     /// Before the session is replaced or stopped: sends (or queues) its last place, then closes
@@ -1267,14 +1282,23 @@ extension AudioPlayerService {
         let rate: Double = isPlaying ? Double(AudioPlayerService.playbackRate) : 0.0
         let state = NowPlayingInfoBuilder.playbackState(buttonPauses: buttonPauses)
 
-        let info = NowPlayingInfoBuilder.info(for: .init(
-            title: title, artist: startsAfterCall ? Self.startsAfterCallText : session.book.author ?? "", albumTitle: session.book.title,
-            isLive: false, rate: rate, elapsed: global,
+        var info = NowPlayingInfoBuilder.info(for: .init(
+            title: title, artist: Self.audiobookStatusLine(error: error, startsAfterCall: startsAfterCall, author: session.book.author),
+            albumTitle: session.book.title, isLive: false, rate: rate, elapsed: global,
             duration: session.timeline.totalDuration, artwork: currentTrackArtwork
         ))
+        // The chosen speed while paused too: CarPlay's speed button shows it.
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(AudioPlayerService.playbackRate)
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = state
+    }
+
+    /// The artist line of a book or episode: why it is paused or failed takes it
+    /// over while that shows, then the author returns (parity-1yf, Android's
+    /// `pausedMessage ?: author`). Same order as the mini player.
+    nonisolated static func audiobookStatusLine(error: String?, startsAfterCall: Bool, author: String?) -> String {
+        error ?? (startsAfterCall ? startsAfterCallText : author ?? "")
     }
 
     /// Loads the book cover into `currentTrackArtwork` for the lock screen /

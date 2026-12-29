@@ -67,7 +67,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     @Published public var isPlaying = false
     @Published public var isBuffering = false
-    @Published public var error: String?
+    @Published public var error: String? {
+        // A book's lock screen line shows it (parity-1yf); set after a pause has published.
+        didSet { if error != oldValue, audiobookSession != nil { updateNowPlayingInfoForAudiobook() } }
+    }
     @Published public var streamBitrateKbps: Double = 0
     @Published public var statusText: String = ""
     /// beads_mobilemusic-via1: what was chosen during a call waits for its end. Shown as `startsAfterCallText`.
