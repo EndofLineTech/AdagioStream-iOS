@@ -451,8 +451,37 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
     /// to join offsets. No-op if the episode has no audio file. `static` (no
     /// view-model instance needed) so download buttons on episode rows can call
     /// it directly with just the `AudiobookshelfAPI` from `ProviderManager`.
+    /// The user's server place is saved with it, as a book's (w3qj), so an offline open with no
+    /// server data starts there, not at 0 (beads_mobilemusic-v0u5). Unread: no place, as before.
     @MainActor
-    public static func downloadEpisode(_ episode: ABSEpisodeDTO, show: PodcastShow, using downloadManager: DownloadManager, via api: AudiobookshelfAPI) {
+    public static func downloadEpisode(_ episode: ABSEpisodeDTO, show: PodcastShow, using downloadManager: DownloadManager, via api: AudiobookshelfAPI) async {
+        guard episode.audioFile != nil else { return }
+        let progress = await api.episodeProgress(libraryItemId: show.id, episodeId: episode.id)
+        startEpisodeDownload(episode, show: show, progress: progress, users: await api.auth.users(), using: downloadManager, via: api)
+    }
+
+    /// Download All / Latest 5: every place in one read (`GET /api/me`), then every download at once.
+    /// A failed read starts them with no place.
+    @MainActor
+    public static func downloadEpisodes(_ episodes: [ABSEpisodeDTO], show: PodcastShow, using downloadManager: DownloadManager, via api: AudiobookshelfAPI) async {
+        let index = ABSEpisodeProgressIndex.build(from: await api.allMediaProgress())
+        let users = await api.auth.users()
+        for episode in episodes {
+            let progress = index[ABSEpisodeProgressKey(libraryItemId: show.id, episodeId: episode.id)]
+            startEpisodeDownload(episode, show: show, progress: progress, users: users, using: downloadManager, via: api)
+        }
+    }
+
+    /// The place a download saves from the server's `progress`: 0 when finished, as `/play` gives a
+    /// finished book and the online episode start, else its `currentTime`. No progress: no place.
+    nonisolated static func downloadPlace(_ progress: ABSMediaProgressDTO?) -> Double? {
+        guard let progress else { return nil }
+        return PodcastPlaybackContext.isFinished(progress) ? 0 : progress.currentTime
+    }
+
+    @MainActor
+    private static func startEpisodeDownload(_ episode: ABSEpisodeDTO, show: PodcastShow, progress: ABSMediaProgressDTO?, users: [String],
+                                             using downloadManager: DownloadManager, via api: AudiobookshelfAPI) {
         guard let record = AudiobookDownloadRecord.forEpisode(
             showID: show.id,
             showTitle: show.title,
@@ -470,6 +499,7 @@ public final class AudiobookshelfLibraryViewModel: ObservableObject {
             duration: record.duration,
             files: record.files,
             chapters: record.chapters,
+            place: downloadPlace(progress).map { ($0, users) },
             via: api
         )
     }

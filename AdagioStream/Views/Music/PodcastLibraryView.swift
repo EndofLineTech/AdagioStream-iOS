@@ -152,9 +152,7 @@ struct PodcastEpisodeListView: View {
 
     private func bulkDownload(episodes: [ABSEpisodeDTO]) {
         guard let api = providerManager.audiobookshelfAPI else { return }
-        for episode in episodes {
-            AudiobookshelfLibraryViewModel.downloadEpisode(episode, show: show, using: downloadManager, via: api)
-        }
+        Task { await AudiobookshelfLibraryViewModel.downloadEpisodes(episodes, show: show, using: downloadManager, via: api) }
     }
 }
 
@@ -410,7 +408,7 @@ struct EpisodeDownloadButton: View {
 
     private func startDownload() {
         guard let api = providerManager.audiobookshelfAPI else { return }
-        AudiobookshelfLibraryViewModel.downloadEpisode(episode, show: show, using: downloadManager, via: api)
+        Task { await AudiobookshelfLibraryViewModel.downloadEpisode(episode, show: show, using: downloadManager, via: api) }
     }
 
     @ViewBuilder
