@@ -1391,10 +1391,11 @@ final class ProgressQueueLeftoversTests: XCTestCase {
     // MARK: beads_mobilemusic-7vac: a place from an earlier run goes only when the server has nothing newer
 
     /// The server's progress for an item, last updated at `lastUpdate`.
-    private func serverHas(_ item: String, at time: Double = 5, lastUpdate: Int64) {
-        let body: [String: Any] = ["libraryItemId": item, "currentTime": time, "lastUpdate": lastUpdate]
+    private func serverHas(_ item: String, episode: String? = nil, at time: Double = 5, isFinished: Bool = false, lastUpdate: Int64) {
+        var body: [String: Any] = ["libraryItemId": item, "currentTime": time, "isFinished": isFinished, "lastUpdate": lastUpdate]
+        body["episodeId"] = episode
         let json = String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self)
-        progress.update { $0[item] = .init(json: json) }
+        progress.update { $0[episode ?? item] = .init(json: json) }
     }
 
     /// A place left by an app that was killed, read now from the file: the server has newer progress from
@@ -1474,6 +1475,44 @@ final class ProgressQueueLeftoversTests: XCTestCase {
         let newer = place("b", at: 50, daysOld: 0)
         await queue.enqueue(newer, via: ann)
         serverHas("b", at: 20, lastUpdate: newer.lastUpdate + 5000)
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [["b"]])
+        XCTAssertEqual(try stored(), [])
+    }
+
+    /// Marked finished on the web (beads_mobilemusic-tykh, parity-85g): the server keeps this app's own last
+    /// position, 100, with isFinished and a later lastUpdate. The older place queued offline, 300, is dropped:
+    /// sent, it would undo the finish. For a book and an episode alike.
+    func testAFinishFromAnotherDeviceIsNotUndoneByAnOlderQueuedPlace() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        let synced = nowMillis - 3000
+        for episode in [nil, "e1"] as [String?] {
+            // Online at 100 (the server took it), then offline to 300.
+            await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", episodeId: episode, currentTime: 100, duration: 1000,
+                                                  lastUpdate: synced), via: ann)
+            await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", episodeId: episode, currentTime: 300, duration: 1000,
+                                                  lastUpdate: synced + 1000), via: ann)
+            serverHas("b", episode: episode, at: 100, isFinished: true, lastUpdate: synced + 2000)
+        }
+
+        let wasSent = await queue.flush(via: ann)
+        XCTAssertTrue(wasSent)
+        XCTAssertEqual(sent.value, [], "the finish stays")
+        XCTAssertEqual(try stored(), [], "dropped")
+    }
+
+    /// Started again on this device after it was finished elsewhere: the queued place is newer than the finish,
+    /// so it is sent.
+    func testAPlaceNewerThanAFinishIsSent() async throws {
+        let ann = AudiobookshelfAPI.queueTest(name: "ann", userID: "user-ann")
+        await have([ann])
+        let queue = queue()
+        await queue.enqueue(ABSProgressUpdate(libraryItemId: "b", currentTime: 40, duration: 1000, lastUpdate: nowMillis), via: ann)
+        serverHas("b", at: 100, isFinished: true, lastUpdate: nowMillis - 5000)
 
         let wasSent = await queue.flush(via: ann)
         XCTAssertTrue(wasSent)

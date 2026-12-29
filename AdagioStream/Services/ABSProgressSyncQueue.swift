@@ -411,12 +411,14 @@ public actor ABSProgressSyncQueue {
             // beads_adagio-u5bp, beads_mobilemusic-7vac). Also one queued in this run: an app can stay suspended
             // for days (parity-4vw, beads_mobilemusic-nr6o). A session sync is stamped with the server's clock, so
             // this app's own older one landing late looks newer (kpl5): one at a position this app queued this run
-            // doesn't count, see `ownPlaces`. A failed check stops the flush: every place is kept.
+            // doesn't count, see `ownPlaces`. Unless it is finished: marked finished elsewhere (the web), the server
+            // keeps this app's position, and an older place would undo it (beads_mobilemusic-tykh, parity-85g).
+            // A failed check stops the flush: every place is kept.
             var newest: [ABSProgressUpdate] = []
             for place in batch {
                 let key = ABSEpisodeProgressKey(libraryItemId: place.libraryItemId, episodeId: place.episodeId)
-                if let there = try await api.progress(for: key), there.lastUpdate ?? 0 > place.lastUpdate,
-                   !(there.currentTime.map { ownPlaces[Self.ownKey(owner.account, place)]?.contains($0) == true } ?? false) {
+                if let there = try await api.progress(for: key), there.lastUpdate ?? 0 > place.lastUpdate, there.isFinished == true
+                    || !(there.currentTime.map { ownPlaces[Self.ownKey(owner.account, place)]?.contains($0) == true } ?? false) {
                     continue
                 }
                 newest.append(place)
