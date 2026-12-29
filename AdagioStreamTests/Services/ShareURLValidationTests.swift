@@ -233,6 +233,21 @@ final class ShareURLValidationTests: XCTestCase {
         XCTAssertEqual(ShareURLValidation.textLink("(https://h.example/a.mp3)."), URL(string: "https://h.example/a.mp3"))
     }
 
+    /// The same link twice is one link.
+    func testTextLinkCountsTheSameLinkOnce() {
+        XCTAssertEqual(ShareURLValidation.textLink("http://h.example/a.ts again http://h.example/a.ts"),
+                       URL(string: "http://h.example/a.ts"))
+    }
+
+    /// The words around the link name it; the login never does.
+    func testTextLinkNameDropsTheLogin() throws {
+        let text = "Jazz http://bob:hunter22@h/x.ts"
+        let url = try XCTUnwrap(ShareURLValidation.textLink(text))
+        let name = ShareURLValidation.sharedName(text, url: url)
+        XCTAssertEqual(name, "Jazz")
+        XCTAssertFalse(name?.contains("hunter22") ?? false)
+    }
+
     /// Several links or none: no link (the several-links alert or the no-link hint shows instead).
     func testTextLinkIsNilForSeveralLinksOrNone() {
         XCTAssertNil(ShareURLValidation.textLink("http://a.example/1.ts and http://b.example/2.ts"))
