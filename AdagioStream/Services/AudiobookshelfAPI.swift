@@ -30,7 +30,8 @@ public struct AudiobookshelfAPI {
             case .invalidURL: return "Invalid server URL."
             case .auth(let e): return e.errorDescription
             case .serverError(let code): return "Server error (HTTP \(code))."
-            case .decodingError(let e): return "Data error: \(e.localizedDescription)"
+            // Fixed text, as Android: the decoder's own text is not ours to show (vvo9).
+            case .decodingError: return "Data error: The server sent an unexpected response."
             }
         }
     }
