@@ -151,6 +151,8 @@ extension AudioPlayerService {
         Task { @MainActor [weak self] in
             // While behind live, song info shows what's airing (Q3), not this.
             guard let self, self.radioDelay == 0 else { return }
+            // Only the playing media's: the previous channel's may still report after a switch.
+            guard aMedia === self.mediaPlayer.media else { return }
             var (title, artist) = nowPlaying.map(Self.splitStreamTitle) ?? (nil, nil)
 
             // ID3 tags take precedence if available. VLC reports the URL's last
@@ -189,6 +191,7 @@ extension AudioPlayerService {
     }
 
     private func setStreamTitle(_ title: String?, artist: String?) {
+        lastStreamTitle = (title, artist)  // a blank one too: no older song on rejoining live
         guard title != streamTitle || artist != streamArtist else { return }
         streamTitle = title
         streamArtist = artist
