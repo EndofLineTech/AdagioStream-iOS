@@ -12,8 +12,10 @@ import Foundation
 /// - Of an account changed here, the top-level fields that differ from `base` replace the
 ///   stored ones; its other fields keep the stored values, with any edit made elsewhere.
 /// - Nothing stored although something was read before: the Keychain may have dropped the item, which
-///   can't be told from a Delete All on another device. Then `base` and `unknown` count as
-///   stored, so this device keeps its accounts, with its own changes.
+///   can't be told from a Delete All on another device, so the user decides (parity-373). Refused
+///   with `goneFromICloud`; with `keepIfGone` (they chose Keep) `base` and `unknown` count as
+///   stored, so this device keeps its accounts, with its own changes. Keep never drops one of
+///   this device's accounts, also when a list was stored meanwhile: they are all added to it.
 /// Nothing new is stored, so older builds read the list as before.
 /// The stored format must stay a JSON array for good: anything else is taken as damaged, which
 /// start over with accounts only sets aside (parity-t68.67).
@@ -25,6 +27,8 @@ enum AccountList {
         case notAList
         /// An account changed here was deleted on another device meanwhile.
         case deletedElsewhere
+        /// Nothing is stored although this device read accounts; see the type's comment.
+        case goneFromICloud
     }
 
     /// The accounts this version knows, and the stored entries it doesn't, as they are.
@@ -51,7 +55,7 @@ enum AccountList {
     /// merge is refused; a failed `write` throws its own error.
     @MainActor
     static func save(
-        _ local: [Provider], base: [Provider], unknown: [Any],
+        _ local: [Provider], base: [Provider], unknown: [Any], keepIfGone: Bool = false,
         read: @MainActor () async throws -> Data?, write: @MainActor (Data) throws -> Void
     ) async throws -> (known: [Provider], unknown: [Any]) {
         // ponytail: no lock between the read and the write. The Keychain read doesn't suspend,
@@ -63,9 +67,15 @@ enum AccountList {
             guard let list = try? JSONSerialization.jsonObject(with: current) as? [Any] else { throw SaveError.notAList }
             stored = list
         } else {
+            guard keepIfGone || (base.isEmpty && unknown.isEmpty) else { throw SaveError.goneFromICloud }
             stored = try base.map(encoded) + unknown
         }
-        let data = try JSONSerialization.data(withJSONObject: merge(local, base: base, stored: stored))
+        // Keep: an account here missing from a list that came back meanwhile counts as added,
+        // never as deleted elsewhere; one on both sides gets the usual three-way merge, so an
+        // edit made elsewhere since stays (review of #136).
+        let storedIDs = Set(stored.compactMap { (($0 as? [String: Any])?["id"] as? String).flatMap(UUID.init(uuidString:)) })
+        let mergeBase = keepIfGone ? base.filter { storedIDs.contains($0.id) } : base
+        let data = try JSONSerialization.data(withJSONObject: merge(local, base: mergeBase, stored: stored))
         try write(data)
         return decode(data) ?? ([], [])
     }

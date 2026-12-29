@@ -25,6 +25,8 @@ public enum Constants {
     /// Do NOT rename these — they identify persisted user data.
     public enum StorageKeys {
         public static let providers = "providers.json"
+        /// parity-373: this device's own copy of the account list, never synced.
+        static let providersOnThisDevice = "providers.json.thisDevice"
         public static let favorites = "favorites.json"
         static let channelIDs = "channelIDs.json"
         public static let settings = "settings.json"
