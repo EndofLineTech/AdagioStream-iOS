@@ -881,6 +881,34 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertLessThan(service.audiobookGlobalTime, length + 8, "plays on from the scrubbed place")
     }
 
+    /// beads_mobilemusic-h9wk: paused, a seek into another file waits there, as one within the file,
+    /// and so does one while the sleep timer holds it. Only Play starts it, at the new place.
+    func testAPausedSeekIntoAnotherFileStaysPaused() async throws {
+        try await playBook([], at: 2)
+        let session = try XCTUnwrap(service.audiobookSession)
+        for (bySleepTimer, target) in [(false, length + 5), (true, 3)] {
+            if bySleepTimer {
+                countDown(1)
+                try await waitForFire()
+            } else {
+                service.pause()
+            }
+            service.seekAudiobook(toGlobal: target)
+            XCTAssertFalse(service.buttonPauses)
+            XCTAssertEqual(service.audiobookGlobalTime, target, accuracy: 0.01)
+            XCTAssertEqual(session.lastSyncedGlobalTime, target, accuracy: 0.01, "the place is saved")
+            let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+            XCTAssertEqual(info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double ?? 0, target, accuracy: 0.01)
+            XCTAssertEqual(info?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+            try await assertSilent(for: 1, "it stays paused")
+            XCTAssertFalse(service.buttonPauses)
+            service.resume()
+            try await wait { service.isPlaying && service.audiobookGlobalTime > target + 0.3 }
+            XCTAssertEqual(session.currentFile.index, target > length ? 1 : 0)
+            XCTAssertLessThan(service.audiobookGlobalTime, target + 3, "plays on from the new place")
+        }
+    }
+
     /// The same after later seeks, and while the next file opens.
     func testNothingSavesAnotherPlaceWhileMoving() async throws {
         try openBook([], files: 3, at: 2, path: "/slow")
