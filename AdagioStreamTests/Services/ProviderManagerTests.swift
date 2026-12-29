@@ -88,6 +88,11 @@ final class ProviderManagerTests: XCTestCase {
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204 || ESPN"), "ESPN")
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5204 ESPN"), "5204 ESPN", "no separator, no strip")
         XCTAssertEqual(ProviderManager.stripStreamIDPrefix("ESPN - 2"), "ESPN - 2")
+        // parity-3c9: a decimal point is not a separator.
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("24.7 News"), "24.7 News")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("101. Rock"), "Rock")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("12 | Jazz"), "Jazz")
+        XCTAssertEqual(ProviderManager.stripStreamIDPrefix("5- Talk"), "Talk")
     }
 
     // MARK: - Subsonic Codec Tests

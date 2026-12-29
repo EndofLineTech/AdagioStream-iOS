@@ -725,6 +725,14 @@ public final class ProviderManager: ObservableObject {
             deleteDownloads(provider.id.uuidString)
             if signIns { await auth(toCheck: provider, ssoTokens: nil)?.deleteTokens() }
         }
+        // parity-9f5: its starred By Source groups ("account — group") go with it, else the export names it.
+        await loadFavoriteGroupOrder()
+        let prefixes = deleted.map { $0.name + " — " }
+        let kept = favoriteGroupOrder.filter { group in !prefixes.contains { group.hasPrefix($0) } }
+        if kept != favoriteGroupOrder {
+            favoriteGroupOrder = kept
+            await saveFavoriteGroupOrder()
+        }
         if providers.isEmpty {
             providerRawChannels = []
             rawChannels = []
@@ -993,7 +1001,8 @@ public final class ProviderManager: ObservableObject {
     }
 
     // parity-hma: Android's pattern (AccountManager.kt) — "5204 | ESPN", "5204 - ESPN", ":" and "." too.
-    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*[|:\-.]+\s*"#)
+    // parity-3c9: a "." is a separator only when no digit follows, so "24.7 News" stays.
+    nonisolated private static let streamIDPrefixPattern = try! NSRegularExpression(pattern: #"^\d+\s*(?:[|:\-]|\.(?!\d))+\s*"#)
 
     public nonisolated static func stripStreamIDPrefix(_ name: String) -> String {
         let range = NSRange(name.startIndex..., in: name)
