@@ -24,6 +24,8 @@ final class SleepTimerPlayerTests: XCTestCase {
     private let isCutShort = OSAllocatedUnfairLock(initialState: false)
     /// After what it sends of "/long", it keeps the connection open and sends nothing more.
     private let goesQuiet = OSAllocatedUnfairLock(initialState: false)
+    /// How much of "/long" it sends then, unless it is cut short.
+    private let quietPart = OSAllocatedUnfairLock(initialState: 0.5)
     /// The only access token it takes, nil for any.
     private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// It refuses every part of "/range" but the start, and to refresh a token.
@@ -70,7 +72,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, goesQuiet, validToken, refusesSeeks, checks, takesBatches, holdsBroken, holdsWaiting] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, goesQuiet, quietPart, validToken, refusesSeeks, checks, takesBatches, holdsBroken, holdsWaiting] connection in
             let path = connection.request.path
             if path.contains("/me/progress/") {
                 let number = checks.withLock { $0.count += 1; return $0.count - 1 }
@@ -132,7 +134,8 @@ final class SleepTimerPlayerTests: XCTestCase {
                 let long = Data(Array(repeating: audio, count: path.hasPrefix("/longer") ? 30 : 3).joined())
                 connection.head("200 OK", ["Content-Type: audio/mpeg"] + (path.contains("unsized") ? [] : ["Content-Length: \(long.count)"]))
                 let quiet = goesQuiet.withLock { $0 }
-                connection.send(isCutShort.withLock { $0 } ? long.prefix(long.count / 2) : long)
+                let part = isCutShort.withLock { $0 } ? 0.5 : quiet ? quietPart.withLock { $0 } : 1
+                connection.send(long.prefix(Int(Double(long.count) * part)))
                 while quiet, !connection.isHungUp { usleep(50_000) }
             } else if connection.request.path.contains("live") {
                 connection.head("200 OK", ["Content-Type: audio/mpeg"])
@@ -1885,7 +1888,7 @@ final class SleepTimerPlayerTests: XCTestCase {
                 } else {
                     service.sleepPause(.minutes(5))
                 }
-                try await Task.sleep(nanoseconds: 3_000_000_000)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
                 XCTAssertNil(service.audiobookSession, what)
                 if way == "station" {
                     try await waitForSound()
@@ -2341,16 +2344,20 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// cellular. It counts as cut off, as on Android: shown paused, and opened again at the place
     /// heard, at once when the network changed meanwhile, else when it does.
     func testABookWhoseConnectionGoesQuietOpensAgainByItself() async throws {
-        defer { isCutShort.withLock { $0 = false }; goesQuiet.withLock { $0 = false } }
-        for way in ["changed before", "changed after", "paused"] {
+        defer { isCutShort.withLock { $0 = false }; goesQuiet.withLock { $0 = false }; quietPart.withLock { $0 = 0.5 } }
+        // "long before": 28 s were received at once, which play on for longer than the 30 s window
+        // after the change before the cut.
+        for way in ["changed before", "changed long before", "changed after", "paused"] {
             service.stopFromUser()
             service.error = nil
             service.lastPathTransition = .distantPast
-            isCutShort.withLock { $0 = true }
+            let isLong = way == "changed long before"
+            quietPart.withLock { $0 = 2.0 / 3 }
+            isCutShort.withLock { $0 = !isLong }
             goesQuiet.withLock { $0 = true }
-            try openBook([], at: 17, path: "/long", length: length * 3, item: "item")
+            try openBook([], at: isLong ? 0 : 17, path: "/long", length: length * 3, item: "item")
             try await waitForSound()
-            if way == "changed before" { service.networkPathMonitor.onTransition?("test") }
+            if way.hasPrefix("changed") && way.hasSuffix("before") { service.networkPathMonitor.onTransition?("test") }
             XCTAssertTrue(service.isActiveSession, way)
             isCutShort.withLock { $0 = false }
             goesQuiet.withLock { $0 = false }  // the next connection is fine
@@ -2375,11 +2382,11 @@ final class SleepTimerPlayerTests: XCTestCase {
                 try await assertSilent(for: 1, way)
                 service.networkPathMonitor.onTransition?("test")
             }
-            // Where the first connection's 21 s ran out, not earlier.
-            try await wait(25, "for the book to go on, \(way)") {
+            // Where the first connection's 21 s (28 s) ran out, not earlier.
+            try await wait(isLong ? 45 : 25, "for the book to go on, \(way)") {
                 service.isPlaying && server.requests.filter { $0.path.hasPrefix("/long") }.count > opens
             }
-            XCTAssertEqual(service.audiobookGlobalTime, 21, accuracy: 1.5, way)
+            XCTAssertEqual(service.audiobookGlobalTime, isLong ? 28 : 21, accuracy: 1.5, way)
             try await waitForSound()
             XCTAssertEqual(server.requests.filter { $0.path.hasPrefix("/long") }.count, opens + 1, way)
             XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, way)
