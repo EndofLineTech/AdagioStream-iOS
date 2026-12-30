@@ -350,7 +350,7 @@ struct PodcastEpisodeDetailView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(providerManager.audiobookshelfAPI == nil)
+            .disabled(providerManager.audiobookshelfAccountID == nil)
             .accessibilityLabel(resumeLabel)
 
             EpisodeDownloadButton(show: show, episode: episode, compact: false)
