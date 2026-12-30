@@ -412,6 +412,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// back goes on by itself, but only for a while, and not once the listener
     /// has paused or chosen something else.
     internal var movingOnSince: Date?
+    /// When the network last changed or came back.
+    internal var lastPathTransition = Date.distantPast
+    /// What the player of a streamed book had received, and since when.
+    private var bookIntake: (bytes: Int32, frames: Int, bytesSince: Date, framesSince: Date)?
+    /// A cut whose last data came this soon after the network changed is opened
+    /// again at once: the player had played on from what it had. Android's `NETWORK_CUT_MS`.
+    nonisolated static let networkCutWindow: TimeInterval = 30
     /// Waits between tries to open the next episode, the last one repeated
     /// until `movingOnSince` is 5 minutes old. Android's `NEXT_RETRY_MS`
     /// (beads_mobilemusic-d56f).
@@ -1624,6 +1631,30 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         }
     }
 
+    /// beads_mobilemusic-6ccp: a streamed book or episode that should be playing has
+    /// had nothing from the server and nothing to play for `dataFlowStaleTimeout`,
+    /// after it played. Its connection went quiet without closing (Wi-Fi to
+    /// cellular, a tunnel): a cut, as on Android, whose system closes such a
+    /// connection. libVLC only waits, showing Buffering, and keeps its last bitrates.
+    /// Returns when the last data came, or nil.
+    private func bookConnectionWentQuiet(_ state: VLCMediaPlayerState) -> Date? {
+        guard currentChannel == nil, audiobookSession?.phase == .ready, !hasPlayerEnded,
+              let media = mediaPlayer.media, media.url?.isFileURL == false, media.statistics.decodedAudio > 0,
+              [.playing, .buffering, .opening].contains(state) else {
+            bookIntake = nil
+            return nil
+        }
+        // Followed while it plays too: what was received may play on for long after the last data.
+        let now = Date(), bytes = media.statistics.readBytes, frames = VLCAudioCallbackBridge.totalReceivedFrames
+        var intake = bookIntake ?? (bytes, frames, now, now)
+        if intake.bytes != bytes { (intake.bytes, intake.bytesSince) = (bytes, now) }
+        if intake.frames != frames { (intake.frames, intake.framesSince) = (frames, now) }
+        bookIntake = intake
+        guard VLCAudioCallbackBridge.bufferedFrames == 0,
+              now.timeIntervalSince(max(intake.bytesSince, intake.framesSince)) > dataFlowStaleTimeout else { return nil }
+        return intake.bytesSince
+    }
+
     /// libVLC is done 1 to 2 s before the listener is. True: not all has been
     /// heard, so nothing next may cut it off yet. syncState() runs again then.
     private func waitForLastOfSound() -> Bool {
@@ -1705,6 +1736,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if hasDataFlow || vlcIsPlaying {
             lastDataFlowTime = Date()
             lastActiveDecodedAudio = audioDecoded
+        }
+
+        if let lastData = bookConnectionWentQuiet(vlcState) {
+            log.log("audiobook: nothing received or to play for \(Int(dataFlowStaleTimeout))s — the connection went quiet", category: .player)
+            return audiobookConnectionLost(lastData: lastData)
         }
 
         // Log when the initial buffer fill completes (awaitingInitialBuffer flips true→false).
