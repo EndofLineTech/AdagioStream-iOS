@@ -38,19 +38,54 @@ class ShareViewController: SLComposeServiceViewController {
         super.viewWillAppear(animated)
         sharedText = textView?.text ?? ""
         guard !urlProviders.isEmpty else {
-            // No link, nothing to save: Post stays off and says why (parity-2gs, Android's copy).
+            // Text alone (9pfm): off screen and read-only until read, as it can hold the address and its login.
             textView.text = ""
             textView.isEditable = false
-            placeholder = "No stream link found. Share a link to a stream to save it."
+            let textProvider = allAttachments.first { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }
+            if sharedText.isEmpty, let textProvider {
+                // A String passed to UIActivityViewController may come only as a plain-text attachment.
+                textProvider.loadItem(forTypeIdentifier: UTType.plainText.identifier) { [weak self] data, _ in
+                    let text = (data as? String) ?? (data as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    DispatchQueue.main.async { self?.takeSharedText(text) }
+                }
+            } else {
+                takeSharedText(sharedText)
+            }
             return
         }
         clearTextThatIsNotAName()
     }
 
+    /// A text-only share (9pfm): its one link, the words around it the name; several, the alert; none, the hint.
+    private func takeSharedText(_ text: String) {
+        sharedText = text
+        if ShareURLValidation.links(text: text, urls: []).count > 1 {
+            hasSeveralLinks = true
+            validateContent()
+            // Else viewDidAppear shows it, once there is a view to show it on.
+            if hasAppeared { showSeveralLinksAlert() }
+        } else if let url = ShareURLValidation.textLink(text) {
+            sharedURL = url
+            textView.isEditable = true
+            textView.text = ShareURLValidation.sharedName(text, url: url) ?? ""
+            validateContent()
+        } else {
+            // No link, nothing to save: Post stays off and says why (parity-2gs, Android's copy).
+            placeholder = "No stream link found. Share a link to a stream to save it."
+        }
+    }
+
+    private var hasAppeared = false
+
     /// Loaded once on screen, so the several-links alert has a view to show on.
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
         let providers = urlProviders
+        if providers.isEmpty, hasSeveralLinks {
+            showSeveralLinksAlert()
+            return
+        }
         guard !providers.isEmpty, sharedURL == nil else { return }
         let shown = textView.text
         var urls = [URL?](repeating: nil, count: providers.count)
@@ -89,7 +124,7 @@ class ShareViewController: SLComposeServiceViewController {
     }
 
     override func isContentValid() -> Bool {
-        ShareURLValidation.hasURLAttachment(in: allAttachments) && !hasSeveralLinks
+        (ShareURLValidation.hasURLAttachment(in: allAttachments) || sharedURL != nil) && !hasSeveralLinks
     }
 
     override func didSelectPost() {
@@ -100,7 +135,13 @@ class ShareViewController: SLComposeServiceViewController {
         guard let provider = allAttachments.first(
             where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }
         ) else {
-            showNothingFoundAlert()
+            // A text-only share's link was read on appear.
+            if let sharedURL {
+                saveSharedURL(sharedURL)
+                extensionContext?.completeRequest(returningItems: nil)
+            } else {
+                showNothingFoundAlert()
+            }
             return
         }
 

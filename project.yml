@@ -151,6 +151,8 @@ targets:
           NSExtensionAttributes:
             NSExtensionActivationRule:
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              # Text alone too, as Android: its one link is taken (9pfm).
+              NSExtensionActivationSupportsText: true
     entitlements:
       path: ShareExtension/ShareExtension.entitlements
       properties:
