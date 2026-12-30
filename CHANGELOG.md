@@ -100,8 +100,8 @@ large jumps that delay ASC processing.
 - Settings → Downloads lists audiobook and episode downloads in every state, not only
   finished ones, each with its size and its account's name. Storage Used now counts them
   and their covers. (#110, #117, #125)
-- Favourites belong to one account. Two accounts with the same login no longer share
-  favourites, and each account's channels are listed. (#111)
+- Favorites belong to one account. Two accounts with the same login no longer share
+  favorites, and each account's channels are listed. (#111)
 - A custom playlist copy of a channel shares that channel's star in Favorites. Other
   copies of the same stream each get their own row, and un-starring one leaves the
   rest. (#116, #122, #128)
@@ -114,7 +114,7 @@ large jumps that delay ASC processing.
   as "5204 - " and "101. ", while names like "24.7 News" stay as they are. (#131, #134, #144)
 - When one account fails to load, the other accounts' channels show while it is tried
   again. (#140)
-- Favourites, last played, playlist entries and the startup channel for M3U channels
+- Favorites, last played, playlist entries and the startup channel for M3U channels
   without a guide ID now survive a change of login in the playlist address. (#98)
 - A live station that drops after playing now shows Buffering and reconnects by itself,
   up to 5 times, then shows why it stopped. (#138, #150)
@@ -135,13 +135,15 @@ large jumps that delay ASC processing.
   the network." A library song that fails shows "This stream couldn't be played." or
   "Playback error" and stops there. The buffer can be set from 2 to 15 seconds (1 to 15 on
   Apple TV). (#90)
-- Export My Data is shorter and holds no addresses: accounts, favourites, saved songs and
+- Export My Data is shorter and holds no addresses: accounts, favorites, saved songs and
   custom playlists only. Account names that look like a login show as the account type,
-  and a deleted account's favourite groups are left out. (#102, #134, #144)
+  and a deleted account's favorite groups are left out. (#102, #134, #144)
 - Audiobookshelf sign-in tokens now stay on each device and no longer sync through iCloud.
-  Other devices sign in again once: password accounts by themselves, single sign-on
-  accounts with one sign-in. On Apple TV a single sign-on account needs a username and
-  password. The privacy text describes what syncs. (#156)
+  Your accounts still sync through iCloud Keychain when it is on. Other devices sign in
+  again once: password accounts by themselves, single sign-on accounts with one sign-in.
+  On Apple TV, a single sign-on account asks to be added with a username and password.
+  The privacy text now says what syncs, that sign-in tokens stay on each device, and that
+  nothing is sent to the developer. (#156)
 - Audiobookshelf sign-in and connection errors show fixed text, such as "Cannot reach the
   server. Check your network and server address." (#153)
 - New Group in Add to Playlist and in the share sheet also adds the item to the new
@@ -196,7 +198,7 @@ large jumps that delay ASC processing.
 - On a server playlist, Remove is disabled while a removal runs, instead of doing
   nothing. (#158)
 - A login written in escaped text is now hidden in the debug log. (#95)
-- Searching for a saved song uses "artist title". (#95)
+- Searching for a saved song looks up the artist and title together. (#95)
 - With two Audiobookshelf accounts, a place saved offline now goes only to the account
   and server it was played with, also for a single sign-on account with no user name,
   and for two servers on one machine (another port or path). The same user's account
@@ -227,12 +229,7 @@ large jumps that delay ASC processing.
 - Logins no longer reach the debug log, a shared log or an error message. The log
   names only a server's address and port; a shared log is cleaned again first, so
   lines from older versions are covered too.
-- The data export hides passwords and tokens. In every address it writes (servers,
-  playlists, logos and artwork), it keeps only the scheme, server and port, and the
-  last part of the path when it's a stream number such as `12` or `12.ts`; any login,
-  the rest of the path, the parameters and anything after `#` show as `***`. An
-  address whose login can't be told from its server shows as `http://***`. Account
-  user names are still exported.
+- The data export holds no passwords, tokens or logins.
 - The debug log and its previous copy are always left out of backups, and a new log
   starts with its header again. Before, the crash reporter created the file first,
   so neither happened.
