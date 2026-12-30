@@ -73,11 +73,41 @@ final class LastPlayedItemTests: XCTestCase {
         LastPlayedItem.clear()
         LastPlayedItem.libraryTrack(id: "trk-1", albumId: "alb-1").save()
 
-        guard case .libraryTrack(let id, let albumId) = LastPlayedItem.load() else {
+        guard case .libraryTrack(let id, let albumId, let queue, let index) = LastPlayedItem.load() else {
             XCTFail("Expected .libraryTrack"); return
         }
         XCTAssertEqual(id, "trk-1")
         XCTAssertEqual(albumId, "alb-1")
+        XCTAssertNil(queue)
+        XCTAssertNil(index)
+    }
+
+    // MARK: - A song keeps its queue and place (beads_mobilemusic-vb7j, Android LastPlayed.LibraryTrack)
+
+    private let queue = (1...2).map {
+        Track(id: "t\($0)", albumId: "al", artistId: "ar", title: "T\($0)", coverArt: "c\($0)", path: "A/B/\($0).flac", updatedAt: 0)
+    }
+
+    func testLibraryTrackKeepsItsQueueAndIndexWithoutLoginsOrURLs() throws {
+        LastPlayedItem.libraryTrack(id: "t2", albumId: "al", queue: queue, index: 1).save()
+        XCTAssertEqual(LastPlayedItem.load(), .libraryTrack(id: "t2", albumId: "al", queue: queue, index: 1))
+        let stored = String(decoding: try XCTUnwrap(suite.data(forKey: "lastPlayedItem")), as: UTF8.self)
+        for leak in ["http", "u=", "p=", "t=", "s=", "password", "token"] {
+            XCTAssertFalse(stored.contains(leak), "IDs and titles only: \(leak)")
+        }
+    }
+
+    func testALibraryTrackSavedBeforeTheQueueStillLoads() {
+        suite.set(Data(#"{"libraryTrack":{"id":"t","albumId":"a"}}"#.utf8), forKey: "lastPlayedItem")
+        XCTAssertEqual(LastPlayedItem.load(), .libraryTrack(id: "t", albumId: "a"))
+    }
+
+    func testThePlaceIsTheLastPlayedSongs() {
+        LastPlayedItem.savePlace(42, trackID: "t2")
+        XCTAssertEqual(LastPlayedItem.place(trackID: "t2"), 42)
+        XCTAssertNil(LastPlayedItem.place(trackID: "t1"), "another song's place")
+        LastPlayedItem.clear()
+        XCTAssertNil(LastPlayedItem.place(trackID: "t2"))
     }
 
     func testPodcastEpisodeRoundTrips() {

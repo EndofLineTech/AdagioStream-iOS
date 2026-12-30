@@ -31,6 +31,15 @@ enum ShareURLValidation {
         return found
     }
 
+    /// The link of a text-only share (no URL attachment) (9pfm): the one stream link among its words, or nil for none
+    /// or several. At most 8192 characters (Android's MAX_SHARED_URL_LENGTH). Unlike Android's `sharedStreamUrl`, the
+    /// brackets and punctuation around a link are trimmed first (`links`).
+    static func textLink(_ text: String?) -> URL? {
+        let found = links(text: text, urls: [])
+        guard found.count == 1, found[0].count <= 8192 else { return nil }
+        return URL(string: found[0])
+    }
+
     /// The name a shared stream starts with: the words shared around `url`, without it, or nil (the app then names it
     /// by host). As Android's `sharedStreamName` (4uvu): words holding any 4+ character piece of the link (its host,
     /// path, query, user name or password, raw or decoded) count as none; then `usableName`, then any other login hidden.

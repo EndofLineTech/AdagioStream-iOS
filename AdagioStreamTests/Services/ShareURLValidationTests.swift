@@ -225,4 +225,36 @@ final class ShareURLValidationTests: XCTestCase {
         let long = Array(repeating: "Jazz", count: 100).joined(separator: " ")
         XCTAssertEqual(try XCTUnwrap(ShareURLValidation.sharedName("\(long) \(url.absoluteString)", url: url)).count, 200)
     }
+
+    /// 9pfm, as Android's sharedStreamUrl: a text-only share with one link, words around it, takes that link.
+    func testTextLinkTakesTheOneLinkInPlainText() {
+        XCTAssertEqual(ShareURLValidation.textLink("Listen to Jazz FM http://h.example/live.m3u8 now"),
+                       URL(string: "http://h.example/live.m3u8"))
+        XCTAssertEqual(ShareURLValidation.textLink("(https://h.example/a.mp3)."), URL(string: "https://h.example/a.mp3"))
+    }
+
+    /// The same link twice is one link.
+    func testTextLinkCountsTheSameLinkOnce() {
+        XCTAssertEqual(ShareURLValidation.textLink("http://h.example/a.ts again http://h.example/a.ts"),
+                       URL(string: "http://h.example/a.ts"))
+    }
+
+    /// The words around the link name it; the login never does.
+    func testTextLinkNameDropsTheLogin() throws {
+        let text = "Jazz http://bob:hunter22@h/x.ts"
+        let url = try XCTUnwrap(ShareURLValidation.textLink(text))
+        let name = ShareURLValidation.sharedName(text, url: url)
+        XCTAssertEqual(name, "Jazz")
+        XCTAssertFalse(name?.contains("hunter22") ?? false)
+    }
+
+    /// Several links or none: no link (the several-links alert or the no-link hint shows instead).
+    func testTextLinkIsNilForSeveralLinksOrNone() {
+        XCTAssertNil(ShareURLValidation.textLink("http://a.example/1.ts and http://b.example/2.ts"))
+        XCTAssertNil(ShareURLValidation.textLink("no link here"))
+        XCTAssertNil(ShareURLValidation.textLink("ftp://h.example/a.mp3"))
+        XCTAssertNil(ShareURLValidation.textLink(nil))
+        // As Android's MAX_SHARED_URL_LENGTH.
+        XCTAssertNil(ShareURLValidation.textLink("http://h.example/" + String(repeating: "a", count: 8192)))
+    }
 }

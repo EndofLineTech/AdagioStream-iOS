@@ -165,7 +165,8 @@ public actor AudiobookshelfAuth {
         case tokensNotStored
         /// An SSO account without tokens on Apple TV, which can't sign in with SSO (beads_mobilemusic-fhvr).
         case ssoNotSupported
-        case network(Error)
+        /// Keeps no underlying error: Apple's text can name the host (beads_mobilemusic-vvo9).
+        case network
 
         public var errorDescription: String? {
             switch self {
@@ -176,7 +177,8 @@ public actor AudiobookshelfAuth {
             case .malformedResponse: return "The server response was not in the expected format."
             case .tokensNotStored: return "The sign-in could not be stored on this device. The account was not saved."
             case .ssoNotSupported: return "Single sign-on isn't supported on Apple TV. Add this Audiobookshelf account with a username and password to use it here."
-            case .network(let e): return "Cannot reach the server: \(e.localizedDescription)"
+            // Fixed text, as Android and NavidromeAPI: Apple's own text can name the host.
+            case .network: return "Cannot reach the server. Check your network and server address."
             }
         }
     }
@@ -547,10 +549,7 @@ public actor AudiobookshelfAuth {
         do {
             return try await session.data(for: req)
         } catch {
-            // Without the address, which would end up in the log.
-            let error = error as NSError
-            throw AuthError.network(NSError(domain: error.domain, code: error.code,
-                                            userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]))
+            throw AuthError.network
         }
     }
 

@@ -222,6 +222,7 @@
 		8432DCB7AEC1149AD0CE3B16 /* CarPlayMusicBrowseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 625B0047A466E4C6BA6ACCFA /* CarPlayMusicBrowseTests.swift */; };
 		8461E560C0C931A864585018 /* StellarTunerLogModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA62448598BDC0B80D2333F3 /* StellarTunerLogModelsTests.swift */; };
 		852CBCEA973A3313D827AA98 /* PlaybackSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81245276C98A5709B721113 /* PlaybackSource.swift */; };
+		8685659DB1D80BF428ECE6F4 /* UnopenableItemPlayerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBEE85ACED6E988BEBB210DF /* UnopenableItemPlayerTests.swift */; };
 		869E94FB9A071DEF1720CE95 /* ABSProgressSyncQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C842BACDD8184A281E2496 /* ABSProgressSyncQueue.swift */; };
 		877C934280C4239CFAEB9AE7 /* ESPNScoreService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 128F1C09A21166CCFBD59403 /* ESPNScoreService.swift */; };
 		8810480575451E75374E2776 /* NavidromeLibraryViewModel+Search.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDDBBEF041B221D7F5989B92 /* NavidromeLibraryViewModel+Search.swift */; };
@@ -720,6 +721,7 @@
 		DA065964186B0E7C83D9191E /* AudiobookshelfOIDCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookshelfOIDCTests.swift; sourceTree = "<group>"; };
 		DA62448598BDC0B80D2333F3 /* StellarTunerLogModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StellarTunerLogModelsTests.swift; sourceTree = "<group>"; };
 		DBE8A28F0EA7A77587F5E65F /* M3UParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M3UParser.swift; sourceTree = "<group>"; };
+		DBEE85ACED6E988BEBB210DF /* UnopenableItemPlayerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnopenableItemPlayerTests.swift; sourceTree = "<group>"; };
 		DC965CA67735F73D26E34C17 /* NoProvidersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoProvidersView.swift; sourceTree = "<group>"; };
 		DCD7BB0FA774DFA42439B662 /* NetworkPathMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathMonitorTests.swift; sourceTree = "<group>"; };
 		DD655FE0B0CC486FB1E43572 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -888,6 +890,7 @@
 				86794A47A0D4AEF3575DC4B0 /* SXMMetadataRetryTests.swift */,
 				8B2BFB9FAB9533F6BD9EDDA6 /* TimeShiftPlayerTests.swift */,
 				A516638D03D7DED8BBF492A5 /* TimeShiftTests.swift */,
+				DBEE85ACED6E988BEBB210DF /* UnopenableItemPlayerTests.swift */,
 				B16C9A86BC5B1A8A69872A16 /* UnreadableFilesTests.swift */,
 				C2C8A4504713FA41C5B7DF02 /* VLCPlayerOptionsTests.swift */,
 				9F0B5B96D1BAC2865F5B524D /* XtreamCodesAPITests.swift */,
@@ -1720,6 +1723,7 @@
 				D0E96C3A7AD3014F41C42A61 /* TimeShiftPlayerTests.swift in Sources */,
 				438773881A2CE7859C4E0BC4 /* TimeShiftTests.swift in Sources */,
 				6264C9210FBB43F11223820E /* TrackFixtures.swift in Sources */,
+				8685659DB1D80BF428ECE6F4 /* UnopenableItemPlayerTests.swift in Sources */,
 				B002E9CC696EFF50E381E25E /* UnreadableFilesTests.swift in Sources */,
 				33166310FDF976486822159F /* VLCPlayerOptionsTests.swift in Sources */,
 				1B7FBCE2515815B7E0C64087 /* XtreamCodesAPITests.swift in Sources */,

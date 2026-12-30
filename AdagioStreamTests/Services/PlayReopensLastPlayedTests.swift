@@ -118,6 +118,40 @@ final class PlayReopensLastPlayedTests: XCTestCase {
         XCTAssertNil(afterStop)
     }
 
+    // MARK: - A song reopens in its queue at its place, with no server call (beads_mobilemusic-vb7j)
+    // Android's ResumeLibraryTrack: the saved queue and index, from the saved position; a download plays
+    // from its file (resolvePlaybackURL), so offline needs nothing from the server.
+
+    func testASongReopensInItsSavedQueueAtItsPlaceWithoutTheServer() {
+        let suiteName = "PlayReopensLastPlayedTests.song"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        LastPlayedItem.defaults = suite
+        defer { LastPlayedItem.defaults = .standard; suite.removePersistentDomain(forName: suiteName) }
+        let queue = (1...3).map { Track(id: "t\($0)", albumId: "al", artistId: "ar", title: "T\($0)", duration: 200, updatedAt: 0) }
+        LastPlayedItem.savePlace(42, trackID: "t2")
+        let providers = ProviderManager(automaticallyLoad: false, customPlaylistManager: CustomPlaylistManager(playlistLoader: { [] }, playlistSaver: { _ in }),
+                                        store: .inMemory())
+        // Nothing listens here: an album request can never answer.
+        providers.providers = [Provider(name: "Music", type: .subsonic(host: URL(string: "http://127.0.0.1:9")!, username: "u", password: "p"))]
+
+        service.openUnasked(.libraryTrack(id: "t2", albumId: "al", queue: queue, index: 1), providers: providers) { true }
+
+        XCTAssertEqual(service.currentTrack?.id, "t2")
+        guard case .library(let reopened, let index) = service.playbackSource else { return XCTFail("no song reopened") }
+        XCTAssertEqual(reopened.map(\.id), ["t1", "t2", "t3"], "its queue, not the album's")
+        XCTAssertEqual(index, 1)
+        XCTAssertEqual(service.sleepHoldPosition, 42, "at its place")
+        XCTAssertEqual(LastPlayedItem.place(trackID: "t2"), 42, "the place is kept until it plays on")
+    }
+
+    func testASongAtItsEndReopensFromTheStart() {
+        XCTAssertEqual(AudioPlayerService.songPlace(42, duration: 200), 42)
+        XCTAssertEqual(AudioPlayerService.songPlace(199.5, duration: 200), 0, "paused at the very end")
+        XCTAssertEqual(AudioPlayerService.songPlace(nil, duration: 200), 0)
+        XCTAssertEqual(AudioPlayerService.songPlace(42, duration: nil), 42, "an unknown length")
+    }
+
     func testPlayWithSomethingLoadedResumesThatInstead() {
         var reopened = 0, opened = 0
         service.reopenLastHook = { reopened += 1 }

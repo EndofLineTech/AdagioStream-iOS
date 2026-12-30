@@ -22,6 +22,10 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// It sends only the first half of "/long", 42 s, and "/longer", 421 s.
     /// With "-unsized" it doesn't say how much there is.
     private let isCutShort = OSAllocatedUnfairLock(initialState: false)
+    /// After what it sends of "/long", it keeps the connection open and sends nothing more.
+    private let goesQuiet = OSAllocatedUnfairLock(initialState: false)
+    /// How much of "/long" it sends then, unless it is cut short.
+    private let quietPart = OSAllocatedUnfairLock(initialState: 0.5)
     /// The only access token it takes, nil for any.
     private let validToken = OSAllocatedUnfairLock<String?>(initialState: nil)
     /// It refuses every part of "/range" but the start, and to refresh a token.
@@ -41,14 +45,18 @@ final class SleepTimerPlayerTests: XCTestCase {
     private var nextTry: (@MainActor () -> Void)?
     private var previousRetry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)?
     private var previousAccountExists: (@MainActor (String) -> Bool)?
+    private var wasLogging = false
 
     override func setUp() async throws {
+        wasLogging = DebugLogger.shared.isEnabled
+        DebugLogger.shared.isEnabled = true  // for `dueTry` to show on CI (beads_mobilemusic-134b)
         ABSPlaceSalt.useFixedForTests()
         LastPlayedItem.defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         service.stopFromUser()
         service.audiobookSession = nil
         service.retirePlayer()  // the old one's last state change may still come
         service.lastTeardownTime = .distantPast
+        service.lastPathTransition = .distantPast
         service.otherAudioPlayingOverride = false
         service.applyQueuePreferences(repeatMode: .off, shuffleEnabled: false)
         retryWaits = []
@@ -67,7 +75,7 @@ final class SleepTimerPlayerTests: XCTestCase {
         speaker = TestSpeaker()
         let audio = try Data(contentsOf: fixture)
         self.audio = audio
-        server = LocalStreamServer { [noSignal, isCutShort, validToken, refusesSeeks, checks, takesBatches, holdsBroken, holdsWaiting] connection in
+        server = LocalStreamServer { [noSignal, isCutShort, goesQuiet, quietPart, validToken, refusesSeeks, checks, takesBatches, holdsBroken, holdsWaiting] connection in
             let path = connection.request.path
             if path.contains("/me/progress/") {
                 let number = checks.withLock { $0.count += 1; return $0.count - 1 }
@@ -128,7 +136,10 @@ final class SleepTimerPlayerTests: XCTestCase {
             if path.hasPrefix("/long") {
                 let long = Data(Array(repeating: audio, count: path.hasPrefix("/longer") ? 30 : 3).joined())
                 connection.head("200 OK", ["Content-Type: audio/mpeg"] + (path.contains("unsized") ? [] : ["Content-Length: \(long.count)"]))
-                connection.send(isCutShort.withLock { $0 } ? long.prefix(long.count / 2) : long)
+                let quiet = goesQuiet.withLock { $0 }
+                let part = isCutShort.withLock { $0 } ? 0.5 : quiet ? quietPart.withLock { $0 } : 1
+                connection.send(long.prefix(Int(Double(long.count) * part)))
+                while quiet, !connection.isHungUp { usleep(50_000) }
             } else if connection.request.path.contains("live") {
                 connection.head("200 OK", ["Content-Type: audio/mpeg"])
                 connection.stream(audio + audio + audio, bytesPerSecond: 8000, burst: 2)
@@ -140,6 +151,7 @@ final class SleepTimerPlayerTests: XCTestCase {
 
     override func tearDown() async throws {
         defer { ABSPlaceSalt.restoreForTests() }
+        DebugLogger.shared.isEnabled = wasLogging
         service.stopFromUser()
         if let previousRetry { service.retryNextAfter = previousRetry }
         if let previousAccountExists { service.accountExists = previousAccountExists }
@@ -881,6 +893,34 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertLessThan(service.audiobookGlobalTime, length + 8, "plays on from the scrubbed place")
     }
 
+    /// beads_mobilemusic-h9wk: paused, a seek into another file waits there, as one within the file,
+    /// and so does one while the sleep timer holds it. Only Play starts it, at the new place.
+    func testAPausedSeekIntoAnotherFileStaysPaused() async throws {
+        try await playBook([], at: 2)
+        let session = try XCTUnwrap(service.audiobookSession)
+        for (bySleepTimer, target) in [(false, length + 5), (true, 3)] {
+            if bySleepTimer {
+                countDown(1)
+                try await waitForFire()
+            } else {
+                service.pause()
+            }
+            service.seekAudiobook(toGlobal: target)
+            XCTAssertFalse(service.buttonPauses)
+            XCTAssertEqual(service.audiobookGlobalTime, target, accuracy: 0.01)
+            XCTAssertEqual(session.lastSyncedGlobalTime, target, accuracy: 0.01, "the place is saved")
+            let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+            XCTAssertEqual(info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double ?? 0, target, accuracy: 0.01)
+            XCTAssertEqual(info?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+            try await assertSilent(for: 1, "it stays paused")
+            XCTAssertFalse(service.buttonPauses)
+            service.resume()
+            try await wait { service.isPlaying && service.audiobookGlobalTime > target + 0.3 }
+            XCTAssertEqual(session.currentFile.index, target > length ? 1 : 0)
+            XCTAssertLessThan(service.audiobookGlobalTime, target + 3, "plays on from the new place")
+        }
+    }
+
     /// The same after later seeks, and while the next file opens.
     func testNothingSavesAnotherPlaceWhileMoving() async throws {
         try openBook([], files: 3, at: 2, path: "/slow")
@@ -1174,12 +1214,12 @@ final class SleepTimerPlayerTests: XCTestCase {
                 try await wait { server.requests.contains { $0.path.contains("/play") } }
             }
             XCTAssertTrue(service.isPlaying || service.isBuffering, "plays or opens: \(item)")
-            speaker.clear()
             unplug()
             // The output is held from the unplug until its pause has run (beads_mobilemusic-v6u1).
-            // Only "slow" has nothing playing before it, so all of it counts there.
+            // Counted from when the hold is on: "b" may still play until then (beads_mobilemusic-134b).
+            speaker.clear()
             try await wait { !service.isPlaying && !service.isBuffering }
-            if item == "slow" { XCTAssertEqual(speaker.seconds, 0, "nothing starts before the pause") }
+            XCTAssertEqual(speaker.seconds, 0, "nothing is heard before the pause: \(item)")
             try await assertSilent(for: 1.5, item)
             XCTAssertEqual(service.audiobookSession?.book.id, "b", item)
         }
@@ -1575,6 +1615,10 @@ final class SleepTimerPlayerTests: XCTestCase {
     /// The try to open the next episode that is due, once one is.
     private func dueTry(_ what: String = "", line: UInt = #line) async throws -> @MainActor () -> Void {
         try await wait(15, "for a try to be due, \(what)", line: line) { nextTry != nil }
+        if nextTry == nil, let file = await DebugLogger.shared.shareableLogFile(), let log = try? String(contentsOf: file, encoding: .utf8) {
+            // beads_mobilemusic-134b: seen only on CI, where the session was replaced instead of tried again.
+            print("The player's log before the missing try (\(what)):\n" + log.split(separator: "\n").suffix(80).joined(separator: "\n"))
+        }
         defer { nextTry = nil }
         return try XCTUnwrap(nextTry, line: line)
     }
@@ -2330,6 +2374,60 @@ final class SleepTimerPlayerTests: XCTestCase {
         XCTAssertFalse(service.isSecondEnd(at: 7.1))
         service.networkPathMonitor.changes += 1
         XCTAssertFalse(service.isSecondEnd(at: 5))
+    }
+
+    /// beads_mobilemusic-6ccp: the connection goes quiet without closing, as when Wi-Fi gives way to
+    /// cellular. It counts as cut off, as on Android: shown paused, and opened again at the place
+    /// heard, at once when the network changed meanwhile, else when it does.
+    func testABookWhoseConnectionGoesQuietOpensAgainByItself() async throws {
+        defer { isCutShort.withLock { $0 = false }; goesQuiet.withLock { $0 = false }; quietPart.withLock { $0 = 0.5 } }
+        // "long before": 28 s were received at once, which play on for longer than the 30 s window
+        // after the change before the cut.
+        for way in ["changed before", "changed long before", "changed after", "paused"] {
+            service.stopFromUser()
+            service.error = nil
+            service.lastPathTransition = .distantPast
+            let isLong = way == "changed long before"
+            quietPart.withLock { $0 = 2.0 / 3 }
+            isCutShort.withLock { $0 = !isLong }
+            goesQuiet.withLock { $0 = true }
+            try openBook([], at: isLong ? 0 : 17, path: "/long", length: length * 3, item: "item")
+            try await waitForSound()
+            if way.hasPrefix("changed") && way.hasSuffix("before") { service.networkPathMonitor.onTransition?("test") }
+            XCTAssertTrue(service.isActiveSession, way)
+            isCutShort.withLock { $0 = false }
+            goesQuiet.withLock { $0 = false }  // the next connection is fine
+            let opens = server.requests.filter { $0.path.hasPrefix("/long") }.count
+            if way == "paused" {  // while it waits for more: it stays paused
+                try await wait(12, "for the stall, at \(service.audiobookGlobalTime)") { service.audiobookGlobalTime > 19.5 }
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                service.pause()
+                service.networkPathMonitor.onTransition?("test")
+                try await assertSilent(for: 10, way)
+                XCTAssertNil(service.error, way)
+                XCTAssertEqual(server.requests.filter { $0.path.hasPrefix("/long") }.count, opens, way)
+                XCTAssertEqual(service.audiobookGlobalTime, 21, accuracy: 1.5, way)
+                continue
+            }
+            if way == "changed after" {
+                try await wait(25, "for the cut, \(way)") { service.error != nil && !service.isActiveSession }
+                XCTAssertEqual(service.error, "The connection was lost. Press Play to go on from here.", way)
+                XCTAssertFalse(service.isBuffering, way)
+                XCTAssertEqual(service.audiobookGlobalTime, 21, accuracy: 1.5, way)
+                XCTAssertEqual(service.audiobookSession?.lastSyncedGlobalTime ?? 0, service.audiobookGlobalTime, accuracy: 0.01, way)
+                try await assertSilent(for: 1, way)
+                service.networkPathMonitor.onTransition?("test")
+            }
+            // Where the first connection's 21 s (28 s) ran out, not earlier.
+            try await wait(isLong ? 45 : 25, "for the book to go on, \(way)") {
+                service.isPlaying && server.requests.filter { $0.path.hasPrefix("/long") }.count > opens
+            }
+            XCTAssertEqual(service.audiobookGlobalTime, isLong ? 28 : 21, accuracy: 1.5, way)
+            try await waitForSound()
+            XCTAssertEqual(server.requests.filter { $0.path.hasPrefix("/long") }.count, opens + 1, way)
+            XCTAssertEqual(service.audiobookSession?.currentFile.index, 0, way)
+            XCTAssertNil(service.error, way)
+        }
     }
 
     /// beads_mobilemusic-zzfn: nothing that was on its way starts or queues a place afterwards.

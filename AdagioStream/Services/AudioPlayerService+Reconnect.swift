@@ -93,17 +93,9 @@ extension AudioPlayerService {
     /// Reconnect policy for a path transition NetworkPathMonitor reported
     /// (already logged there as "Path transition: ...").
     private func handlePathTransition(reason: String) {
+        lastPathTransition = Date()
         // The station a book is being opened over isn't reconnected.
-        guard let channel = currentChannel, audiobookSession == nil else {
-            // A book or show couldn't go on. Hours later nobody expects it to.
-            if let since = movingOnSince, Date().timeIntervalSince(since) < 300,
-               audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying, !isSessionRefused {
-                log.log("Path-driven retry of the book or episode — \(reason)", category: .player)
-                resume()
-                if movingOnSince != nil { movingOnSince = since }  // only Play starts the time again
-            }
-            return
-        }
+        guard let channel = currentChannel, audiobookSession == nil else { return retryLostAudiobook(reason) }
 
         // beads_mobilemusic-crr: while an interruption is in progress (riding
         // out, or a source captured awaiting .ended), the interruption handler
@@ -154,6 +146,16 @@ extension AudioPlayerService {
         // is active.  Clear the flag so the full teardown/restart runs.
         isActiveSession = false
         if let hook = pathReconnectPlayHook { hook(channel) } else { play(channel: channel, userInitiated: false) }
+    }
+
+    /// A book or show that couldn't go on opens again at its place. Hours later
+    /// nobody expects it to, nor after a pause or another choice.
+    internal func retryLostAudiobook(_ reason: String) {
+        guard let since = movingOnSince, Date().timeIntervalSince(since) < 300,
+              audiobookSession != nil, !isActiveSession, !isOtherAudioPlaying, !isSessionRefused else { return }
+        log.log("Retry of the book or episode — \(reason)", category: .player)
+        resume()
+        if movingOnSince != nil { movingOnSince = since }  // only Play starts the time again
     }
 
     /// Re-attempt an automatic reconnect that was deferred because other audio

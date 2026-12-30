@@ -51,7 +51,8 @@ public enum AudiobookshelfOIDC {
         case requestFailed(step: String, statusCode: Int, detail: String?)
         case authURLMissing
         case malformedResponse
-        case network(Error)
+        /// Keeps no underlying error: a URLError holds the URL and Apple's text can name the host (vvo9).
+        case network
 
         public var errorDescription: String? {
             switch self {
@@ -69,7 +70,7 @@ public enum AudiobookshelfOIDC {
                 return base
             case .authURLMissing: return "The server did not return a sign-in URL."
             case .malformedResponse: return "The server response was not in the expected format."
-            case .network(let e): return "Cannot reach the server: \(e.localizedDescription)"
+            case .network: return "Cannot reach the server. Check your network and server address."   // as Android and NavidromeAPI
             }
         }
     }
@@ -132,7 +133,7 @@ public enum AudiobookshelfOIDC {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw OIDCError.network(error)
+            throw OIDCError.network
         }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw OIDCError.discoveryFailed(statusCode: (response as? HTTPURLResponse)?.statusCode ?? -1)

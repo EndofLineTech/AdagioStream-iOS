@@ -20,7 +20,10 @@ import Foundation
 public enum LastPlayedItem: Codable, Equatable {
     case channel(id: String, providerName: String?)
     case audiobook(id: String)
-    case libraryTrack(id: String, albumId: String)
+    /// `queue`/`index`: the song's queue and where it is in it, as Android's `LastPlayed.LibraryTrack`, so Play
+    /// reopens it there without the server, offline too (beads_mobilemusic-vb7j). A `Track` is IDs, titles and
+    /// numbers: no login or URL. Nil in records from before they were saved.
+    case libraryTrack(id: String, albumId: String, queue: [Track]? = nil, index: Int? = nil)
     case podcastEpisode(showId: String, episodeId: String)
 
     private static let storageKey = "lastPlayedItem"
@@ -42,5 +45,18 @@ public enum LastPlayedItem: Codable, Equatable {
 
     public static func clear() {
         defaults.removeObject(forKey: storageKey)
+        defaults.removeObject(forKey: placeKey)
+    }
+
+    private static let placeKey = "lastPlayedTrackPlace"
+
+    /// Where the last-played song is, as Android's position sidecar: saved as it plays, so the queue isn't rewritten.
+    static func savePlace(_ seconds: Double, trackID: String) {
+        defaults.set(["id": trackID, "seconds": seconds], forKey: placeKey)
+    }
+
+    static func place(trackID: String) -> Double? {
+        guard let saved = defaults.dictionary(forKey: placeKey), saved["id"] as? String == trackID else { return nil }
+        return saved["seconds"] as? Double
     }
 }

@@ -30,6 +30,13 @@ final class AudiobookshelfAPITests: XCTestCase {
 
     // MARK: - API path builder
 
+    /// The decoder's own text is not shown: Android's fixed copy (beads_mobilemusic-vvo9).
+    func testDecodingErrorShowsFixedCopy() {
+        let parse = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Unexpected character at abs.example.com"))
+        XCTAssertEqual(AudiobookshelfAPI.APIError.decodingError(parse).errorDescription,
+                       "Data error: The server sent an unexpected response.")
+    }
+
     func testBuildURLPreservesSubpath() {
         let api = makeAPI(host: "https://h/audiobookshelf")
         let url = api.buildURL("/api/libraries", query: [:])

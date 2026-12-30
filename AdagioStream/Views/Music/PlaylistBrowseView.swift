@@ -445,6 +445,8 @@ struct PlaylistDetailView: View {
                             } label: {
                                 Label("Remove", systemImage: "minus.circle")
                             }
+                            // One remove at a time (Android); greyed while one runs.
+                            .disabled(viewModel.isRemovingPlaylistTracks)
                             .accessibilityLabel("Remove \(track.title) from playlist")
                         }
                     }

@@ -473,14 +473,15 @@ public final class DownloadManager: NSObject, ObservableObject {
         return cover + record.files.compactMap(\.localPath).compactMap(storedFileSize).reduce(0, +)
     }
 
-    /// Deletes all download rows, on-disk files, and resume data blobs. False when a row or resume data is left.
+    /// Deletes all music download rows, on-disk files, and resume data blobs. False when a row or resume data is left.
+    /// Book and episode downloads keep running (beads_mobilemusic-tceh, as Android's music queue).
     @discardableResult
     public func clearAllDownloads() -> Bool {
         enqueuedTrackIDs.removeAll()
         progress.removeAll()
 
         backgroundSession.getAllTasks { tasks in
-            tasks.forEach { $0.cancel() }
+            tasks.filter(Self.clearAllCancels).forEach { $0.cancel() }
         }
 
         // Rows first: resume data written after this finds its row gone and goes (the delegate), and what
@@ -628,6 +629,11 @@ public final class DownloadManager: NSObject, ObservableObject {
     nonisolated static func isMusicTask(_ task: URLSessionTask, trackID: String) -> Bool {
         guard let d = task.taskDescription else { return false }
         return d == musicTaskDescription(trackID: trackID) || d == trackID
+    }
+
+    /// Whether Clear All Downloads cancels `task`: every task but a book or episode file's (tceh).
+    nonisolated static func clearAllCancels(_ task: URLSessionTask) -> Bool {
+        task.taskDescription.flatMap(parseBookTaskDescription) == nil
     }
 
     /// Parses a book-file taskDescription back into `(bookID, ino, accountID)`,

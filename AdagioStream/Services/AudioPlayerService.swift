@@ -216,7 +216,10 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// 0.0 when in radio mode or when no track is playing.
     /// Updated every timer tick (0.5–3s) from VLC; the UI seek bar reads this
     /// and uses its own local @State while scrubbing so it doesn't fight the timer.
-    @Published public internal(set) var trackElapsed: Double = 0.0
+    @Published public internal(set) var trackElapsed: Double = 0.0 {
+        // The song's place for Play with nothing loaded (beads_mobilemusic-vb7j). stop() clears the song first, so keeps it.
+        didSet { if let id = currentTrack?.id { LastPlayedItem.savePlace(trackElapsed, trackID: id) } }
+    }
 
     /// Duration in seconds of the active library track.
     /// Nil when unknown (radio, or library track whose duration is not yet parsed).
@@ -409,6 +412,13 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
     /// back goes on by itself, but only for a while, and not once the listener
     /// has paused or chosen something else.
     internal var movingOnSince: Date?
+    /// When the network last changed or came back.
+    internal var lastPathTransition = Date.distantPast
+    /// What the player of a streamed book had received, and since when.
+    private var bookIntake: (bytes: Int32, frames: Int, bytesSince: Date, framesSince: Date)?
+    /// A cut whose last data came this soon after the network changed is opened
+    /// again at once: the player had played on from what it had. Android's `NETWORK_CUT_MS`.
+    nonisolated static let networkCutWindow: TimeInterval = 30
     /// Waits between tries to open the next episode, the last one repeated
     /// until `movingOnSince` is 5 minutes old. Android's `NEXT_RETRY_MS`
     /// (beads_mobilemusic-d56f).
@@ -1550,15 +1560,20 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
 
     /// j41: halt a source that stopped/ended without ever playing audio and
     /// tell the user, instead of silence or a silent auto-advance.
-    private func failNeverPlayed() {
-        log.log("VLC \(vlcStateName(mediaPlayer.state)) without ever playing audio — halting, no advance (j41)", category: .vlcState)
+    private func failNeverPlayed() { failPlayback(played: false) }
+
+    /// Halts, no advance: nothing spins, Play reopens the item. The copy says whether it had played.
+    private func failPlayback(played: Bool) {
+        log.log("VLC \(vlcStateName(mediaPlayer.state)), \(played ? "after playing" : "never played") — halting, no advance", category: .vlcState)
         isActiveSession = false
+        // As Android's Playing → Error syncNow(). After the line above: the place, not the dead player's time.
+        if audiobookSession != nil, played { syncAudiobookProgress(force: true) }
         stateTimer?.invalidate()
         stateTimer = nil
         endBufferingBackgroundTask()
         isPlaying = false
         isBuffering = false
-        error = Self.neverPlayedMessage
+        error = played ? Self.playbackErrorMessage : Self.neverPlayedMessage
     }
 
     /// Radio connection ended (.stopped or .ended) before receiving any data —
@@ -1614,6 +1629,30 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
             isBuffering = false
             error = "Unable to connect — no data received after multiple attempts. Check your network or provider status."
         }
+    }
+
+    /// beads_mobilemusic-6ccp: a streamed book or episode that should be playing has
+    /// had nothing from the server and nothing to play for `dataFlowStaleTimeout`,
+    /// after it played. Its connection went quiet without closing (Wi-Fi to
+    /// cellular, a tunnel): a cut, as on Android, whose system closes such a
+    /// connection. libVLC only waits, showing Buffering, and keeps its last bitrates.
+    /// Returns when the last data came, or nil.
+    private func bookConnectionWentQuiet(_ state: VLCMediaPlayerState) -> Date? {
+        guard currentChannel == nil, audiobookSession?.phase == .ready, !hasPlayerEnded,
+              let media = mediaPlayer.media, media.url?.isFileURL == false, media.statistics.decodedAudio > 0,
+              [.playing, .buffering, .opening].contains(state) else {
+            bookIntake = nil
+            return nil
+        }
+        // Followed while it plays too: what was received may play on for long after the last data.
+        let now = Date(), bytes = media.statistics.readBytes, frames = VLCAudioCallbackBridge.totalReceivedFrames
+        var intake = bookIntake ?? (bytes, frames, now, now)
+        if intake.bytes != bytes { (intake.bytes, intake.bytesSince) = (bytes, now) }
+        if intake.frames != frames { (intake.frames, intake.framesSince) = (frames, now) }
+        bookIntake = intake
+        guard VLCAudioCallbackBridge.bufferedFrames == 0,
+              now.timeIntervalSince(max(intake.bytesSince, intake.framesSince)) > dataFlowStaleTimeout else { return nil }
+        return intake.bytesSince
     }
 
     /// libVLC is done 1 to 2 s before the listener is. True: not all has been
@@ -1697,6 +1736,11 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
         if hasDataFlow || vlcIsPlaying {
             lastDataFlowTime = Date()
             lastActiveDecodedAudio = audioDecoded
+        }
+
+        if let lastData = bookConnectionWentQuiet(vlcState) {
+            log.log("audiobook: nothing received or to play for \(Int(dataFlowStaleTimeout))s — the connection went quiet", category: .player)
+            return audiobookConnectionLost(lastData: lastData)
         }
 
         // Log when the initial buffer fill completes (awaitingInitialBuffer flips true→false).
@@ -1807,26 +1851,18 @@ public final class AudioPlayerService: NSObject, ObservableObject, VLCMediaPlaye
                         isBuffering = false
                     }
                 }
-            case .error where currentChannel != nil && neverPlayedAudio && (mediaPlayer.media?.statistics.readBytes ?? 0) == 0:
-                // Radio that couldn't be opened. libVLC goes on to .stopped at
-                // once, and this is the same as a 0-byte .stopped.
-                isPlaying = false
-                probeZeroByteRadio()
-            case .error where currentChannel != nil && audiobookSession == nil && !neverPlayedAudio:
-                // hrrk (parity-dgz): played, then failed — retried as Android's retryOrFail("Error").
+            case .error where currentChannel != nil && audiobookSession == nil:
+                // Every station error is retried, as Android's retryOrFail("Error"): one
+                // that couldn't open (same as a 0-byte .stopped), one that failed before
+                // a sound (ba2o) and one that played (hrrk, parity-dgz).
                 isPlaying = false
                 probeZeroByteRadio()
             case .error:
-                isPlaying = false
-                isBuffering = false
                 log.log("VLC ERROR state for channel=\"\(currentChannel?.name ?? "nil")\"", category: .vlcState)
-                if case .library = playbackSource, currentChannel == nil, audiobookSession == nil {
-                    // parity-fu3: halt, no skip; copy as on Android.
-                    if neverPlayedAudio { failNeverPlayed() } else { error = Self.playbackErrorMessage }
-                    break
-                }
-                error = "Stream playback error"
-                if audiobookSession != nil, neverPlayedAudio { failNeverPlayed() } else if isSeekCutOff { audiobookConnectionLost() }
+                // parity-fu3: halt, no skip; copy as on Android. Ends the session (ba2o):
+                // libVLC's .stopped right after would raise the spinner under the error.
+                if !neverPlayedAudio, isSeekCutOff { audiobookConnectionLost() }
+                else { failPlayback(played: !neverPlayedAudio) }
             case .ended:
                 if !neverPlayedAudio, currentChannel == nil, waitForLastOfSound() { break }
                 isPlaying = false

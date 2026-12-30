@@ -143,8 +143,8 @@ extension AudioPlayerService {
     }
 
     /// The last of what was received has been heard. Play, or the network when
-    /// it comes back, opens the same file here.
-    internal func audiobookConnectionLost() {
+    /// it comes back, opens the same file here. `lastData`: when the last of it came.
+    internal func audiobookConnectionLost(lastData: Date = Date()) {
         // Something else is about to replace it.
         guard openingGeneration != playbackGeneration else { return isBuffering = true }
         let lostAt = AudiobookSession.Cut(place: placeOfEnd, networkChanges: networkPathMonitor.changes)
@@ -153,6 +153,12 @@ extension AudioPlayerService {
         audiobookSession?.lostAt = lostAt
         movingOnSince = Date()
         error = "The connection was lost. Press Play to go on from here."
+        // The network changed while it played on from what it had: no change is
+        // coming that would open it again, so now. Out of syncState().
+        if lastData.timeIntervalSince(lastPathTransition) < Self.networkCutWindow {
+            lastPathTransition = .distantPast
+            DispatchQueue.main.async { [weak self] in self?.retryLostAudiobook("the network changed before the cut") }
+        }
     }
 
     private func holdForSleep(at position: Double, end: Double?) {
