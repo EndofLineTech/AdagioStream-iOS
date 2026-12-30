@@ -20,7 +20,7 @@ public final class CustomPlaylistManager: ObservableObject {
     /// The stored playlists are in memory, so saving can't lose any.
     private var isLoaded = false
     private var rereads = Set<AnyCancellable>()
-    private var persistenceTask: Task<Void, Never>?
+    private var persistenceTask: Task<Void, Error>?
 
     init(playlistLoader: PlaylistLoader? = nil, playlistSaver: PlaylistSaver? = nil) {
         self.playlistLoader = playlistLoader ?? {
@@ -184,7 +184,8 @@ public final class CustomPlaylistManager: ObservableObject {
     /// `change` answers false when what it adds to is gone. Saved after the saves before it, as
     /// `persist()` does, and in memory only once stored, so a failure leaves memory as on disk.
     /// The list stays usable while this writes (the alerts close at once): a change made meanwhile,
-    /// such as a delete, is kept, with this one applied to it and saved again after it.
+    /// such as a delete, is kept, with this one applied to it and saved again after it; stored is
+    /// answered only once that save is done.
     private func store(_ change: (inout [CustomPlaylist]) -> Bool) async -> String? {
         if !isLoaded { await waitUntilHydrated() }
         guard isLoaded else { return refusedMessage ?? Self.saveFailed }
@@ -192,21 +193,18 @@ public final class CustomPlaylistManager: ObservableObject {
         var updated = before
         guard change(&updated) else { return Self.gone }
         guard updated != before else { return nil }
-        let precedingTask = persistenceTask
-        let save = Task { @MainActor [playlistSaver] in
-            await precedingTask?.value
-            try await playlistSaver(updated)
-        }
-        persistenceTask = Task { _ = await save.result }
+        let save = queueSave(updated)
         do {
             try await save.value
+            // By identity, not content: a change undone meanwhile (move and move back) was still
+            // saved after this, without it (2e3f).
+            if persistenceTask == save {
+                playlists = updated
+            } else if change(&playlists) {
+                try await queueSave(playlists).value // after the saves made meanwhile, which lack this one
+            }
         } catch {
             return Self.saveFailed
-        }
-        if playlists == before {
-            playlists = updated
-        } else if change(&playlists) {
-            persist() // after the save of the change made meanwhile, which lacks this one
         }
         return nil
     }
@@ -278,19 +276,29 @@ public final class CustomPlaylistManager: ObservableObject {
     }
 
     func waitUntilPersisted() async {
-        await persistenceTask?.value
+        _ = await persistenceTask?.result
+    }
+
+    /// Saves after the saves before it.
+    private func queueSave(_ playlists: [CustomPlaylist]) -> Task<Void, Error> {
+        let precedingTask = persistenceTask
+        let save = Task { @MainActor [playlistSaver] in
+            _ = await precedingTask?.result
+            try await playlistSaver(playlists)
+        }
+        persistenceTask = save
+        return save
     }
 
     private func persist() {
         guard isLoaded else { return }
-        let playlists = playlists
-        let precedingTask = persistenceTask
-        persistenceTask = Task { @MainActor [weak self, playlistSaver] in
-            await precedingTask?.value
+        let save = queueSave(playlists)
+        persistenceTask = Task { @MainActor [weak self] in
             do {
-                try await playlistSaver(playlists)
+                try await save.value
             } catch {
                 self?.saveError = "Failed to save playlists: \(error.localizedDescription)"
+                throw error
             }
         }
     }

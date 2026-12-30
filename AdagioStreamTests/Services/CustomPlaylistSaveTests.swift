@@ -16,6 +16,8 @@ final class CustomPlaylistSaveTests: XCTestCase {
         var failSave: Int?
         /// The next save waits until `release` is called.
         var holdNext = false
+        /// Only this save (counted from 1) waits until `release` is called.
+        var holdSave: Int?
         var release: (() -> Void)?
         init(_ stored: [CustomPlaylist]) { self.stored = stored }
     }
@@ -25,7 +27,7 @@ final class CustomPlaylistSaveTests: XCTestCase {
             playlistLoader: { disk.stored },
             playlistSaver: { playlists in
                 disk.saves += 1
-                if disk.holdNext {
+                if disk.holdNext || disk.saves == disk.holdSave {
                     disk.holdNext = false
                     await withCheckedContinuation { c in disk.release = { c.resume() } }
                 }
@@ -201,6 +203,93 @@ final class CustomPlaylistSaveTests: XCTestCase {
         XCTAssertNil(reason)
         XCTAssertEqual(manager.playlists.map(\.name), ["Second", "New"])
         XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    /// Yields until `condition` holds, failing after a bounded number of tries.
+    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<10_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTFail("timed out", file: file, line: line)
+    }
+
+    /// 2e3f: a reorder and a move back during the pop-up's write leave the list as it was, but they
+    /// were saved without the add; the add is saved again after them.
+    func testAnAddSurvivesAReorderAndMoveBackDuringTheWrite() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let other = CustomPlaylist(name: "Other")
+        let disk = Disk([old, other])
+        let manager = await manager(disk)
+        disk.holdNext = true
+
+        let saving = Task { await manager.addChannel(channel, to: old.groups[0].id, in: old.id) }
+        await until { disk.release != nil }
+        manager.movePlaylists(from: [0], to: 2)
+        manager.movePlaylists(from: [0], to: 2)
+        disk.release?()
+        let reason = await saving.value
+        await manager.waitUntilPersisted()
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(disk.stored.map(\.name), ["Old", "Other"])
+        XCTAssertEqual(disk.stored.first?.groups.first?.entries.map(\.sourceChannelID), ["c1"])
+        XCTAssertEqual(manager.playlists, disk.stored)
+    }
+
+    /// 2e3f: when the add is saved again after a change made during its write, the pop-up says
+    /// saved only once that save is done.
+    func testSavedIsReportedOnlyAfterTheSaveAgain() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let other = CustomPlaylist(name: "Other")
+        let disk = Disk([old, other])
+        let manager = await manager(disk)
+        disk.holdNext = true
+        var done = false
+
+        let saving = Task {
+            let reason = await manager.addChannel(channel, to: old.groups[0].id, in: old.id)
+            done = true
+            return reason
+        }
+        await until { disk.release != nil }
+        manager.deletePlaylist(other.id)
+        disk.holdSave = 3
+        let first = disk.release
+        disk.release = nil
+        first?()
+        await until { disk.release != nil || done }
+        XCTAssertFalse(done, "saved reported before the save again finished")
+        await until { disk.release != nil }
+        disk.release?()
+        let reason = await saving.value
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(disk.saves, 3)
+        XCTAssertEqual(disk.stored.map(\.name), ["Old"])
+        XCTAssertEqual(disk.stored.first?.groups.first?.entries.map(\.sourceChannelID), ["c1"])
+    }
+
+    /// 2e3f: if that save fails, the pop-up says so rather than saved.
+    func testAFailedSaveAgainIsReported() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let other = CustomPlaylist(name: "Other")
+        let disk = Disk([old, other])
+        let manager = await manager(disk)
+        disk.holdNext = true
+        disk.failSave = 3
+
+        let saving = Task { await manager.addChannel(channel, to: old.groups[0].id, in: old.id) }
+        await until { disk.release != nil }
+        manager.deletePlaylist(other.id)
+        disk.release?()
+        let reason = await saving.value
+        await manager.waitUntilPersisted()
+
+        XCTAssertEqual(reason, failed)
+        XCTAssertEqual(disk.saves, 3)
+        // The pop-up says it: no app-wide alert as well.
+        XCTAssertNil(manager.saveError)
     }
 
     // MARK: New Group in an add sheet also adds the item (7g2q, Android z1na)
