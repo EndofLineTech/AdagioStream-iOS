@@ -408,6 +408,7 @@
 		F99F091F372846550A374D7D /* LiveStreamFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3916FB653FC043C23BEA9FE6 /* LiveStreamFormat.swift */; };
 		F9B529C9E5E8E26CB8637FD3 /* NetworkPathMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCD7BB0FA774DFA42439B662 /* NetworkPathMonitorTests.swift */; };
 		FA549FF42DED0439D9F66B28 /* AudiobookshelfModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6EBF1B005EE986858FA9935 /* AudiobookshelfModels.swift */; };
+		FB19AF655F454728AD4E6E3F /* AudiobookshelfAccountSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 433FF9BB1D34826F71704A75 /* AudiobookshelfAccountSwitchTests.swift */; };
 		FB623925315D5AAE757A30EE /* CustomPlaylistManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 820BB33ADA594E58199964A9 /* CustomPlaylistManager.swift */; };
 		FCC43D6E1358631B36A9C50B /* AudioPlayerService+LastPlayed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AB53D12108B8992F3CDA7BC /* AudioPlayerService+LastPlayed.swift */; };
 		FE2AD842AA52D8A571D514D2 /* RemoteCommandConfigurator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B483419770005B5912E95D49 /* RemoteCommandConfigurator.swift */; };
@@ -539,6 +540,7 @@
 		3F3200C25BACCA7134558F66 /* CarStartStopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarStartStopTests.swift; sourceTree = "<group>"; };
 		4253D682909B25CB052AED9C /* Provider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Provider.swift; sourceTree = "<group>"; };
 		42DA1B728F3A7A2016DE712B /* SXMMetadataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SXMMetadataService.swift; sourceTree = "<group>"; };
+		433FF9BB1D34826F71704A75 /* AudiobookshelfAccountSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookshelfAccountSwitchTests.swift; sourceTree = "<group>"; };
 		43AA12E2DAEBA402214A0046 /* ChannelRowViewAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelRowViewAccessibilityTests.swift; sourceTree = "<group>"; };
 		4455F7037718720E1C277C69 /* RetryableAsyncImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RetryableAsyncImage.swift; sourceTree = "<group>"; };
 		469BD42D1E9241B001F27A94 /* NowPlayingTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingTabView.swift; sourceTree = "<group>"; };
@@ -1108,6 +1110,7 @@
 		98EB142BA3F8BF5E15169E69 /* ViewModels */ = {
 			isa = PBXGroup;
 			children = (
+				433FF9BB1D34826F71704A75 /* AudiobookshelfAccountSwitchTests.swift */,
 				881AC413132C1726C3388C1A /* AudiobookshelfContinueListeningTests.swift */,
 				9A2EA5944563D84E432D1CDC /* AudiobookshelfRecentEpisodesConcurrencyTests.swift */,
 				6B274F5E12FEA8FE769865E4 /* BrowsePaginationTests.swift */,
@@ -1621,6 +1624,7 @@
 				EC4420F4B82AFB4A4667A1B9 /* AudiobookSyncTests.swift in Sources */,
 				D402ABE500C66F1793FB700C /* AudiobookTimelineTests.swift in Sources */,
 				E0640199D5A5C11EE9A2BC20 /* AudiobookshelfAPITests.swift in Sources */,
+				FB19AF655F454728AD4E6E3F /* AudiobookshelfAccountSwitchTests.swift in Sources */,
 				7FC9FC3A2AFF4CEA13672679 /* AudiobookshelfAuthTests.swift in Sources */,
 				97B206A065CF6AC83B454AF8 /* AudiobookshelfContinueListeningTests.swift in Sources */,
 				B7F16B6671D32F58982BFA80 /* AudiobookshelfModelsTests.swift in Sources */,

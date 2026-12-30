@@ -350,7 +350,7 @@ struct PodcastEpisodeDetailView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(providerManager.audiobookshelfAPI == nil)
+            .disabled(providerManager.audiobookshelfAccountID == nil)
             .accessibilityLabel(resumeLabel)
 
             EpisodeDownloadButton(show: show, episode: episode, compact: false)
@@ -377,7 +377,7 @@ struct EpisodeDownloadButton: View {
     @EnvironmentObject private var providerManager: ProviderManager
 
     /// The ABS account's own copy only: another account's, or one with no owner, isn't this one's (r1kr).
-    private var accountID: String? { providerManager.audiobookshelfAPI?.auth.providerID }
+    private var accountID: String? { providerManager.audiobookshelfAccountID }
 
     private var record: AudiobookDownloadRecord? {
         downloadManager.downloadRecord(id: AudiobookDownloadRecord.episodeRecordID(showID: show.id, episodeID: episode.id), accountID: accountID)
