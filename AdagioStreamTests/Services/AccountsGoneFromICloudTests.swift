@@ -202,8 +202,8 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         XCTAssertTrue(manager.accountsGoneMessage.contains("downloaded audiobooks and podcast episodes will also be removed"))
     }
 
-    /// Review of #136: sign-ins are synced, so Remove, which is for this device only, keeps them.
-    func testRemoveKeepsTheSyncedSignIns() async throws {
+    /// beads_mobilemusic-9per: sign-ins are on this device only, so Remove deletes them.
+    func testRemoveDeletesTheirSignIns() async throws {
         let books = Provider(name: "Books", type: .audiobookshelf(
             host: URL(string: "https://abs.example.test")!, username: "u", password: "p"))
         copy = try list([books])
@@ -216,7 +216,31 @@ final class AccountsGoneFromICloudTests: XCTestCase {
         }
         let removed = await manager.removeAccountsGoneFromICloud()
         XCTAssertTrue(removed)
+        XCTAssertEqual(cleared, ["abs.tokens.\(books.id.uuidString)"])
+    }
+
+    /// beads_mobilemusic-9per: an account deleted on another device loses its sign-in here too,
+    /// but never because the list couldn't be understood.
+    func testAnAccountDeletedElsewhereLosesItsSignInHere() async throws {
+        let books = Provider(name: "Books", type: .audiobookshelf(
+            host: URL(string: "https://abs.example.test")!, username: "u", password: "p"))
+        let other = account("A")
+        synced = try list([books, other])
+        let manager = await launch()
+        var cleared: [String] = []
+        manager.audiobookshelfAuthMaker = { p in
+            AudiobookshelfAuth(host: URL(string: "https://abs.example.test")!, username: "u", password: "p",
+                               providerID: p.id.uuidString, loadTokens: { _ in nil }, saveTokens: { _, _ in },
+                               clearTokens: { cleared.append($0) })
+        }
+        synced = Data("not a list".utf8)
+        await manager.loadProviders()
         XCTAssertEqual(cleared, [])
+        synced = try list([books, other])
+        await manager.loadProviders()
+        synced = try list([other])
+        await manager.loadProviders()
+        XCTAssertEqual(cleared, ["abs.tokens.\(books.id.uuidString)"])
     }
 
     func testRemoveRemovesThemHereOnlyAndAsksNoMore() async throws {

@@ -113,8 +113,9 @@ private final class TokenOwners: @unchecked Sendable {
 ///
 /// Host/username/password live in the `Provider` record. The access + refresh
 /// tokens are session secrets and are persisted to the Keychain, keyed per
-/// provider id. The refresh token is ROTATED on every refresh — the new value
-/// is persisted each time.
+/// provider id, on this device only: each device signs in on its own, so two
+/// devices never spend each other's refresh token (beads_mobilemusic-9per). The
+/// refresh token is ROTATED on every refresh — the new value is persisted each time.
 ///
 /// This is an `actor` so concurrent requests can't run two refreshes at once
 /// or read a half-written token pair.
@@ -162,6 +163,8 @@ public actor AudiobookshelfAuth {
         case reauthRequired
         case malformedResponse
         case tokensNotStored
+        /// An SSO account without tokens on Apple TV, which can't sign in with SSO (beads_mobilemusic-fhvr).
+        case ssoNotSupported
         /// Keeps no underlying error: Apple's text can name the host (beads_mobilemusic-vvo9).
         case network
 
@@ -173,6 +176,7 @@ public actor AudiobookshelfAuth {
             case .reauthRequired: return "Your session expired. Please sign in again."
             case .malformedResponse: return "The server response was not in the expected format."
             case .tokensNotStored: return "The sign-in could not be stored on this device. The account was not saved."
+            case .ssoNotSupported: return "Single sign-on isn't supported on Apple TV. Add this Audiobookshelf account with a username and password to use it here."
             // Fixed text, as Android and NavidromeAPI: Apple's own text can name the host.
             case .network: return "Cannot reach the server. Check your network and server address."
             }
@@ -233,7 +237,7 @@ public actor AudiobookshelfAuth {
         self.username = username
         self.password = password
         self.providerID = providerID
-        self.tokenStoreKey = "abs.tokens.\(providerID)"
+        self.tokenStoreKey = Self.tokenKeyPrefix + providerID
         self.session = session ?? AudiobookshelfAuth.makeDefaultSession()
         self.loadTokens = loadTokens ?? AudiobookshelfAuth.keychainLoad
         self.saveTokens = saveTokens ?? AudiobookshelfAuth.keychainSave
@@ -253,7 +257,7 @@ public actor AudiobookshelfAuth {
         // Keychain tokens were lost. Never POST empty creds (that returns a 401
         // "check your username and password", which is wrong for SSO); demand
         // re-auth so the UI routes back to the SSO flow.
-        guard !password.isEmpty else { throw AuthError.reauthRequired }
+        guard !password.isEmpty else { throw Self.noSignIn() }
         guard let url = AudiobookshelfURL.resolve(host: host, path: "/login") else { throw AuthError.invalidURL }
 
         var req = URLRequest(url: url)
@@ -290,6 +294,18 @@ public actor AudiobookshelfAuth {
             mediaProgress: payload.user?.mediaProgress ?? []
         )
     }
+
+    /// An SSO account without tokens: sign in again, or on Apple TV, which has no SSO sign-in,
+    /// that it can't be used there (PO decision, beads_mobilemusic-fhvr).
+    static func noSignIn(ssoSupported: Bool = ssoSupported) -> AuthError {
+        ssoSupported ? .reauthRequired : .ssoNotSupported
+    }
+
+    #if os(tvOS)
+    static let ssoSupported = false
+    #else
+    static let ssoSupported = true
+    #endif
 
     // MARK: - Authenticated request
 
@@ -405,10 +421,14 @@ public actor AudiobookshelfAuth {
         }
     }
 
-    /// The account was deleted.
+    /// The account was deleted: also a synced copy an older version left, which the move to this
+    /// device (`KeychainSyncMigrator.moveTokensToThisDevice`) would otherwise bring back.
     func deleteTokens() {
         tokens = nil
-        TokenOwners.shared.delete(tokenStoreKey) { clearTokens(tokenStoreKey) }
+        TokenOwners.shared.delete(tokenStoreKey) {
+            clearTokens(tokenStoreKey)
+            KeychainService.delete(for: tokenStoreKey)
+        }
     }
 
     /// Delete All My Data. `clear` is a test seam.
@@ -535,17 +555,22 @@ public actor AudiobookshelfAuth {
 
     // MARK: - Keychain default token store
 
+    /// Keys of the stored tokens: this, then the provider id.
+    static let tokenKeyPrefix = "abs.tokens."
+
+    /// On this device only. A synced copy left by an older version is never read, spent or
+    /// deleted here; `KeychainSyncMigrator.moveTokensToThisDevice` moves it.
     private static func keychainLoad(_ key: String) -> Tokens? {
-        guard let data = KeychainService.load(for: key) else { return nil }
+        guard let data = KeychainService.load(for: key, deviceOnly: true) else { return nil }
         return try? JSONDecoder().decode(Tokens.self, from: data)
     }
 
     private static func keychainSave(_ tokens: Tokens, _ key: String) throws {
-        try KeychainService.save(JSONEncoder().encode(tokens), for: key)
+        try KeychainService.save(JSONEncoder().encode(tokens), for: key, deviceOnly: true)
     }
 
     private static func keychainClear(_ key: String) {
-        KeychainService.delete(for: key)
+        KeychainService.delete(for: key, deviceOnly: true)
     }
 
     static func makeDefaultSession() -> URLSession {

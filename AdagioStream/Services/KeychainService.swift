@@ -5,7 +5,8 @@ import Security
 ///
 /// Items are written with `kSecAttrAccessibleAfterFirstUnlock` and
 /// `kSecAttrSynchronizable = true` so iCloud Keychain syncs them across the
-/// user's Apple-ID-paired devices (including the tvOS app). Reads and
+/// user's Apple-ID-paired devices (including the tvOS app), except `deviceOnly` ones,
+/// such as Audiobookshelf sign-in tokens (beads_mobilemusic-9per). Reads and
 /// deletes use `kSecAttrSynchronizableAny` so the post-migration app sees
 /// both legacy local-only items AND iCloud-synced items. Without `Any` on
 /// the read side, the app silently misses iCloud-synced items and signs
@@ -46,8 +47,9 @@ public enum KeychainService {
     /// `kSecAttrSynchronizable = kSecAttrSynchronizableAny` so iCloud
     /// synced items written by another device are found alongside legacy
     /// local-only items.
-    public static func load(for key: String) -> Data? {
-        _load(for: key, service: service)
+    /// `deviceOnly`: only the item on this device only, never a synced one.
+    public static func load(for key: String, deviceOnly: Bool = false) -> Data? {
+        _load(for: key, service: service, deviceOnly: deviceOnly)
     }
 
     /// Like `load`, but throws when an item may exist and can't be read (for example
@@ -60,8 +62,9 @@ public enum KeychainService {
     /// `kSecAttrSynchronizable = kSecAttrSynchronizableAny` so iCloud
     /// synced copies are also removed; otherwise delete operations would
     /// leave orphaned synced items.
-    public static func delete(for key: String) {
-        _delete(for: key, service: service)
+    /// `deviceOnly`: only the item on this device only; a synced one stays.
+    public static func delete(for key: String, deviceOnly: Bool = false) {
+        _delete(for: key, service: service, deviceOnly: deviceOnly)
     }
 
     /// Deletes every item of the app (accounts and sign-in tokens), synced copies included.
@@ -84,7 +87,8 @@ public enum KeychainService {
     ///
     /// An existing item is changed in place and keeps its attributes, so a failed save
     /// leaves the stored data as it was. Never delete first: that loses every account when
-    /// the add then fails. `update` and `add` are test seams.
+    /// the add then fails. A `deviceOnly` save never changes a synced item. `update` and `add`
+    /// are test seams.
     public static func _save(
         _ data: Data, for key: String, service: String, deviceOnly: Bool = false,
         update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
@@ -94,7 +98,7 @@ public enum KeychainService {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecAttrSynchronizable as String: synchronizable(deviceOnly),
         ]
         var status = update(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
@@ -114,16 +118,16 @@ public enum KeychainService {
     }
 
     /// Load under an arbitrary service id. See `_save`.
-    public static func _load(for key: String, service: String) -> Data? {
-        (try? _read(for: key, service: service)) ?? nil
+    public static func _load(for key: String, service: String, deviceOnly: Bool = false) -> Data? {
+        (try? _read(for: key, service: service, deviceOnly: deviceOnly)) ?? nil
     }
 
-    private static func _read(for key: String, service: String) throws -> Data? {
+    private static func _read(for key: String, service: String, deviceOnly: Bool = false) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecAttrSynchronizable as String: synchronizable(deviceOnly),
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true,
         ]
@@ -136,14 +140,19 @@ public enum KeychainService {
 
     /// Delete under an arbitrary service id. See `_save`.
     @discardableResult
-    public static func _delete(for key: String, service: String) -> OSStatus {
+    public static func _delete(for key: String, service: String, deviceOnly: Bool = false) -> OSStatus {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecAttrSynchronizable as String: synchronizable(deviceOnly),
         ]
         return SecItemDelete(query as CFDictionary)
+    }
+
+    /// What a query matches: the item on this device only, or that one and the synced one.
+    private static func synchronizable(_ deviceOnly: Bool) -> Any {
+        deviceOnly ? kCFBooleanFalse as Any : kSecAttrSynchronizableAny
     }
 
     /// parity-t68.67: of the items under `key`, the synced one and an older one on this device only

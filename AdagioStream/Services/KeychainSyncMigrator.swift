@@ -66,6 +66,7 @@ public enum KeychainSyncMigrator {
     ) {
         // Never on a test run: it would mark the user's own migration as done.
         guard !StorageLocation.isTestRun else { return }
+        moveTokensToThisDevice()
         migrate(diagnostics: diagnostics, keychain: Keychain())
     }
 
@@ -121,6 +122,50 @@ public enum KeychainSyncMigrator {
 
         if allSucceeded {
             diagnostics.markMigrationCompleted()
+        }
+    }
+
+    /// beads_mobilemusic-9per: Audiobookshelf sign-in tokens are kept on this device only.
+    /// Each synced token item is copied to one on this device only, and then deleted. Runs on
+    /// every launch (and unlock), so whatever fails now is tried again; it never deletes a
+    /// token before its copy is stored. When this device already has its own and the synced
+    /// one differs, that is another device's, on an older version: left alone.
+    static func moveTokensToThisDevice(_ keychain: Keychain = Keychain()) {
+        let list: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrSynchronizable as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+        ]
+        var found: AnyObject?
+        // Not found: nothing to move. Anything else (locked): the next launch or unlock.
+        guard keychain.copyMatching(list as CFDictionary, &found) == errSecSuccess,
+              let items = found as? [[String: Any]] else { return }
+        let keys = items.compactMap { $0[kSecAttrAccount as String] as? String }
+            .filter { $0.hasPrefix(AudiobookshelfAuth.tokenKeyPrefix) }
+        for account in keys {
+            let synced: Data, local: Data?
+            do {
+                guard let data = try read(account: account, synced: true, keychain) else { continue }
+                synced = data
+                local = try read(account: account, synced: false, keychain)
+            } catch {
+                continue
+            }
+            if local == nil {
+                var item = query(account, synced: false)
+                item[kSecValueData as String] = synced
+                item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                guard keychain.add(item as CFDictionary, nil) == errSecSuccess else {
+                    os_log("Tokens of %{public}@ stay synced until the next launch", log: log, type: .error, account)
+                    continue
+                }
+            } else if local != synced {
+                continue
+            }
+            _ = keychain.delete(query(account, synced: true) as CFDictionary)
+            os_log("Tokens of %{public}@ moved to this device", log: log, type: .info, account)
         }
     }
 

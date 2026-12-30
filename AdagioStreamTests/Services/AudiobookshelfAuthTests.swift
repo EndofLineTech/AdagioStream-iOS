@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import AdagioStream
 
@@ -166,6 +167,76 @@ final class AudiobookshelfAuthTests: XCTestCase {
         } catch {
             XCTFail("Expected reauthRequired, got \(error)")
         }
+    }
+
+    /// beads_mobilemusic-9per: a device without tokens (they no longer sync) signs in on its own.
+    func testAPasswordAccountWithoutTokensSignsInOnItsOwn() async throws {
+        MockURLProtocolHandler.responseQueue = [
+            .init(json: #"{"user":{"accessToken":"A1"},"refreshToken":"R1"}"#),
+            .init(json: "{}"),
+        ]
+        let auth = makeAuth()
+        let (_, http) = try await auth.authorizedData(for: URLRequest(url: URL(string: "https://abs.example.com/api/me")!))
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(stored["k"]?.refreshToken, "R1")
+    }
+
+    /// beads_mobilemusic-9per: the tokens are saved on this device only, never to iCloud Keychain.
+    func testTokensAreStoredOnThisDeviceOnly() async throws {
+        let id = "9per-\(UUID().uuidString)"
+        let auth = AudiobookshelfAuth(host: URL(string: "https://abs.example.com")!, username: "alice",
+                                      password: "sesame", providerID: id, session: session)
+        await auth.startUnsaved(with: .init(accessToken: "A", refreshToken: "R"))
+        do { try await auth.storeTokens() } catch { throw XCTSkip("Keychain unavailable: \(error)") }
+        addTeardownBlock { await auth.deleteTokens() }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: "abs.tokens.\(id)",
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+        ]
+        var result: AnyObject?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &result), errSecSuccess)
+        let items = try XCTUnwrap(result as? [[String: Any]])
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        XCTAssertNotEqual(items.first?[kSecAttrSynchronizable as String] as? Bool, true)
+    }
+
+    /// beads_mobilemusic-9per: deleting the account also deletes a synced copy an older version
+    /// left, so the move to this device can't bring it back.
+    func testDeletingTheAccountAlsoDeletesASyncedCopy() async throws {
+        let id = "9per-\(UUID().uuidString)"
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: "abs.tokens.\(id)",
+        ]
+        var synced = base
+        synced[kSecAttrSynchronizable as String] = true
+        synced[kSecValueData as String] = Data("old".utf8)
+        let added = SecItemAdd(synced as CFDictionary, nil)
+        guard added == errSecSuccess else { throw XCTSkip("No synced items here: \(added)") }
+        addTeardownBlock { KeychainService.delete(for: "abs.tokens.\(id)") }
+        let auth = AudiobookshelfAuth(host: URL(string: "https://abs.example.com")!, username: "alice",
+                                      password: "sesame", providerID: id, session: session)
+        await auth.deleteTokens()
+        var query = base
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
+    }
+
+    /// beads_mobilemusic-fhvr: on Apple TV an SSO account without tokens says SSO isn't supported
+    /// there; iPhone and iPad still ask to sign in again.
+    func testAnSSOAccountWithoutTokensOnAppleTV() {
+        XCTAssertEqual(AudiobookshelfAuth.noSignIn(ssoSupported: true).errorDescription,
+                       "Your session expired. Please sign in again.")
+        XCTAssertEqual(AudiobookshelfAuth.noSignIn(ssoSupported: false).errorDescription,
+                       "Single sign-on isn't supported on Apple TV. Add this Audiobookshelf account with a username and password to use it here.")
+        XCTAssertTrue(AudiobookshelfAuth.ssoSupported, "this test runs on iOS")
     }
 
     // MARK: - 401 on an authed request → refresh → retry succeeds
