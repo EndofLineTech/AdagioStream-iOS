@@ -109,7 +109,10 @@ struct PrivacyPolicyView: View {
             }
 
             Section {
-                Text("Your accounts (server addresses, usernames, passwords, and M3U playlist addresses, which can include a login) sync through iCloud Keychain, end-to-end encrypted by Apple, if you use it. Audiobookshelf sign-in tokens stay on each device. Everything else is stored on your device only. Nothing goes to us, and there is no server-side storage. Data persists until you delete it or uninstall the app.")
+                Text("Your accounts (server addresses, usernames, passwords, and M3U playlist addresses, which can include a login) "
+                     + "sync through iCloud Keychain, end-to-end encrypted by Apple, if you use it. Audiobookshelf sign-in tokens "
+                     + "stay on each device. Everything else is stored on your device only. Nothing goes to us, and there is no "
+                     + "server-side storage. Data persists until you delete it or uninstall the app.")
                     .font(.subheadline)
             } header: {
                 Text("Data Retention")
