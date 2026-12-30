@@ -5,7 +5,7 @@ enum LastPlayedTarget: Equatable {
     case channel(Channel)
     case audiobook(id: String)
     case podcastEpisode(showId: String, episodeId: String)
-    case libraryTrack(id: String, albumId: String)
+    case libraryTrack(id: String, albumId: String, queue: [Track]? = nil, index: Int? = nil)
 }
 
 /// Play with nothing loaded — lock screen, Control Center, headphones, CarPlay, Siri; after a book
@@ -25,7 +25,8 @@ extension AudioPlayerService {
         case .channel(let id, let account): return channel(id, account).map(LastPlayedTarget.channel)
         case .audiobook(let id): return hasAudiobookshelf ? .audiobook(id: id) : nil
         case .podcastEpisode(let show, let episode): return hasAudiobookshelf ? .podcastEpisode(showId: show, episodeId: episode) : nil
-        case .libraryTrack(let id, let albumId): return hasSubsonic ? .libraryTrack(id: id, albumId: albumId) : nil
+        case .libraryTrack(let id, let albumId, let queue, let index):
+            return hasSubsonic ? .libraryTrack(id: id, albumId: albumId, queue: queue, index: index) : nil
         case nil: return legacyChannelID.flatMap { channel($0, nil) }.map(LastPlayedTarget.channel)
         }
     }
@@ -74,6 +75,13 @@ extension AudioPlayerService {
         }
     }
 
+    /// Android's `ResumptionPolicy` for a song: paused at its very end, nothing would play from there, so from the start.
+    nonisolated static func songPlace(_ place: Double?, duration: Int?) -> Double {
+        guard let place else { return 0 }
+        guard let duration, duration > 0 else { return place }
+        return place >= Double(duration) - 1 ? 0 : place
+    }
+
     private func mayReopen(since generation: Int) -> Bool {
         playbackGeneration == generation && !hasActivePlayback && !callHolds
     }
@@ -117,11 +125,21 @@ extension AudioPlayerService {
                 self.playPodcastEpisode(episode, via: api, context: context, unasked: true)
             }
 
-        case .libraryTrack(let id, let albumId):
+        case .libraryTrack(let id, let albumId, let queue, let index):
             guard let api = providers.subsonicAPI else { return }
+            // Android's ResumeLibraryTrack (beads_mobilemusic-vb7j): its saved queue, at its place, and nothing from
+            // the server. A download plays from its file (resolvePlaybackURL); one that isn't is streamed, so offline
+            // it fails there, as on Android.
+            if let queue, let index, queue.indices.contains(index), queue[index].id == id {
+                guard mayStart() else { return }
+                let track = queue[index]
+                log.log("Reopening track \"\(track.title)\" at \(index + 1)/\(queue.count)", category: .player)
+                markChoice()
+                return restartLibraryTrack(track, inQueue: queue, at: index, via: api,
+                                           seekTo: Self.songPlace(LastPlayedItem.place(trackID: id), duration: track.duration), queueContext: nil)
+            }
             Task { @MainActor [weak self] in
-                // The album is the queue, as a tap on the track in it. ponytail: from the track's start;
-                // Android keeps the queue and the place too (beads_mobilemusic-d97g follow-up).
+                // Saved before the queue was: the album is the queue, as a tap on the track in it, from its start.
                 guard let (_, tracks) = try? await api.getAlbum(id: albumId),
                       let index = tracks.firstIndex(where: { $0.id == id }),
                       let self, mayStart() else { return }

@@ -152,6 +152,8 @@ public struct Track: Codable, FetchableRecord, PersistableRecord {
     }
 }
 
+extension Track: Equatable {}
+
 // MARK: - Genre (lightweight, no GRDB table in v1)
 
 /// A music genre decoded from the Subsonic `getGenres` response.
