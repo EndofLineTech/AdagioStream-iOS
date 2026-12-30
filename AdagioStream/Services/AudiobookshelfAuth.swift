@@ -163,6 +163,8 @@ public actor AudiobookshelfAuth {
         case reauthRequired
         case malformedResponse
         case tokensNotStored
+        /// An SSO account without tokens on Apple TV, which can't sign in with SSO (beads_mobilemusic-fhvr).
+        case ssoNotSupported
         case network(Error)
 
         public var errorDescription: String? {
@@ -173,6 +175,7 @@ public actor AudiobookshelfAuth {
             case .reauthRequired: return "Your session expired. Please sign in again."
             case .malformedResponse: return "The server response was not in the expected format."
             case .tokensNotStored: return "The sign-in could not be stored on this device. The account was not saved."
+            case .ssoNotSupported: return "Single sign-on isn't supported on Apple TV. Add this Audiobookshelf account with a username and password to use it here."
             case .network(let e): return "Cannot reach the server: \(e.localizedDescription)"
             }
         }
@@ -252,7 +255,7 @@ public actor AudiobookshelfAuth {
         // Keychain tokens were lost. Never POST empty creds (that returns a 401
         // "check your username and password", which is wrong for SSO); demand
         // re-auth so the UI routes back to the SSO flow.
-        guard !password.isEmpty else { throw AuthError.reauthRequired }
+        guard !password.isEmpty else { throw Self.noSignIn() }
         guard let url = AudiobookshelfURL.resolve(host: host, path: "/login") else { throw AuthError.invalidURL }
 
         var req = URLRequest(url: url)
@@ -289,6 +292,18 @@ public actor AudiobookshelfAuth {
             mediaProgress: payload.user?.mediaProgress ?? []
         )
     }
+
+    /// An SSO account without tokens: sign in again, or on Apple TV, which has no SSO sign-in,
+    /// that it can't be used there (PO decision, beads_mobilemusic-fhvr).
+    static func noSignIn(ssoSupported: Bool = ssoSupported) -> AuthError {
+        ssoSupported ? .reauthRequired : .ssoNotSupported
+    }
+
+    #if os(tvOS)
+    static let ssoSupported = false
+    #else
+    static let ssoSupported = true
+    #endif
 
     // MARK: - Authenticated request
 

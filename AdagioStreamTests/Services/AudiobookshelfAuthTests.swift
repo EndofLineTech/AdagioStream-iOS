@@ -229,6 +229,16 @@ final class AudiobookshelfAuthTests: XCTestCase {
         XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
     }
 
+    /// beads_mobilemusic-fhvr: on Apple TV an SSO account without tokens says SSO isn't supported
+    /// there; iPhone and iPad still ask to sign in again.
+    func testAnSSOAccountWithoutTokensOnAppleTV() {
+        XCTAssertEqual(AudiobookshelfAuth.noSignIn(ssoSupported: true).errorDescription,
+                       "Your session expired. Please sign in again.")
+        XCTAssertEqual(AudiobookshelfAuth.noSignIn(ssoSupported: false).errorDescription,
+                       "Single sign-on isn't supported on Apple TV. Add this Audiobookshelf account with a username and password to use it here.")
+        XCTAssertTrue(AudiobookshelfAuth.ssoSupported, "this test runs on iOS")
+    }
+
     // MARK: - 401 on an authed request → refresh → retry succeeds
 
     func testAuthorizedRequestRetriesAfter401() async throws {
