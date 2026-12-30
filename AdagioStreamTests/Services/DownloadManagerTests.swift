@@ -467,6 +467,21 @@ final class DownloadManagerStateMachineTests: XCTestCase {
         XCTAssertTrue(manager.downloads.isEmpty)
     }
 
+    /// Clear All Downloads is the music list's: it cancels music tasks only; book and
+    /// episode copies keep downloading (beads_mobilemusic-tceh, as Android's music queue).
+    func testClearAllCancelsOnlyMusicTasks() {
+        func task(_ description: String?) -> URLSessionTask {
+            let task = URLSession.shared.downloadTask(with: URL(string: "https://example.invalid/t")!)
+            task.taskDescription = description
+            return task
+        }
+        XCTAssertTrue(DownloadManager.clearAllCancels(task(DownloadManager.musicTaskDescription(trackID: "t1"))))
+        XCTAssertTrue(DownloadManager.clearAllCancels(task("legacy-track-id")))
+        XCTAssertFalse(DownloadManager.clearAllCancels(task(DownloadManager.bookTaskDescription(bookID: "li_1", accountID: "acct", ino: "9"))))
+        XCTAssertFalse(DownloadManager.clearAllCancels(task(DownloadManager.bookTaskDescription(bookID: "ep#show#ep1", accountID: "acct", ino: "9"))))
+        XCTAssertFalse(DownloadManager.clearAllCancels(task("abs#li_1#9")))   // a book task from before r1kr
+    }
+
     // MARK: A download deleted while it finishes (beads_mobilemusic-pzaz, Android awjr)
 
     /// Its row is gone (Delete All, a delete): the file that lands after the delete goes too.
