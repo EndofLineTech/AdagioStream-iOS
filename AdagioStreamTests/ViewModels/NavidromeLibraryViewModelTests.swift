@@ -10,6 +10,7 @@
 // Uses MockURLProtocolHandler (defined in NavidromeAPITests.swift) to stub
 // HTTP responses without hitting the network.
 
+import Combine
 import XCTest
 @testable import AdagioStream
 
@@ -921,6 +922,31 @@ final class NavidromeLibraryViewModelTests: XCTestCase {
 
         XCTAssertEqual(requestedPaths.filter { $0 == Self.updatePlaylistPath }.count, 1)
         XCTAssertEqual(vm.playlistTracks.map(\.id), ["t1", "t3"])
+    }
+
+    /// beads_mobilemusic-dwx3: the screen disables Remove while one runs (as
+    /// Android), so the flag must be published: on during, off after.
+    private func removingStates(serving update: MockURLProtocolHandler.Response) async -> [Bool] {
+        await loadThreeTrackPlaylist()
+        serve(current: ["t1", "t2", "t3"], afterwards: ["t1", "t3"], update: update)
+        var states: [Bool] = []
+        let sub = vm.$isRemovingPlaylistTracks.sink { states.append($0) }
+        await vm.removeTracksFromPlaylist(playlistId: "pl1", index: 1, songId: "t2")
+        sub.cancel()
+        return states
+    }
+
+    func testRemovingFlagIsOnDuringARemoveAndOffAfterSuccess() async {
+        let states = await removingStates(serving: .init(json: Self.okEmptyJSON))
+        XCTAssertEqual(states, [false, true, false])
+        XCTAssertFalse(vm.isRemovingPlaylistTracks)
+    }
+
+    func testRemovingFlagIsOnDuringARemoveAndOffAfterFailure() async {
+        let states = await removingStates(serving: .init(json: Self.errorJSON))
+        XCTAssertEqual(states, [false, true, false])
+        XCTAssertFalse(vm.isRemovingPlaylistTracks)
+        XCTAssertNotNil(vm.playlistEditError)
     }
 
     /// Waits until the view model has started one more playlist load.

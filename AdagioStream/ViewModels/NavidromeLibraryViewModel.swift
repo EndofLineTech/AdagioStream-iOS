@@ -174,9 +174,10 @@ public final class NavidromeLibraryViewModel: ObservableObject {
     /// The list load in flight; a second `loadPlaylists` waits for it instead of starting another.
     var playlistsLoad: Task<Void, Never>?
 
-    /// True while a remove-by-index is waiting for the server. Another remove
-    /// is ignored meanwhile: its index may no longer match the server's list.
-    var isRemovingPlaylistTracks = false
+    /// True while a remove-by-index is waiting for the server. The detail
+    /// screen disables Remove meanwhile (as Android): another remove's index
+    /// may no longer match the server's list (beads_mobilemusic-dwx3).
+    @Published public internal(set) var isRemovingPlaylistTracks = false
 
     /// Counts playlist detail loads; only the newest load's answer is used.
     var playlistLoadGeneration = 0

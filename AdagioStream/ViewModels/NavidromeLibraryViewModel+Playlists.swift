@@ -199,7 +199,8 @@ extension NavidromeLibraryViewModel {
     /// (0.55-0.60 drop every hidden song instead). On those servers nothing
     /// is sent while the playlist holds hidden songs (see `hasHiddenSongs`).
     public func removeTracksFromPlaylist(playlistId: String, index: Int, songId: String) async {
-        // Two removes at once would both read the list before either lands.
+        // Two removes at once would both read the list before either lands;
+        // the screen disables Remove while this is true, so this is a backstop.
         guard !isRemovingPlaylistTracks else { return }
         isRemovingPlaylistTracks = true
         defer { isRemovingPlaylistTracks = false }
