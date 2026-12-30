@@ -292,6 +292,28 @@ final class CustomPlaylistSaveTests: XCTestCase {
         XCTAssertNil(manager.saveError)
     }
 
+    /// 2e3f: Delete All Data during the pop-up's write clears the list without a save; the pop-up's
+    /// write must not bring the deleted playlists back, in memory or with the next save.
+    func testDeleteAllDuringTheWriteRestoresNothing() async {
+        let old = CustomPlaylist(name: "Old", groups: [CustomPlaylistGroup(name: "Group")])
+        let disk = Disk([old])
+        let manager = await manager(disk)
+        disk.holdNext = true
+
+        let saving = Task { await manager.addChannel(channel, to: old.groups[0].id, in: old.id) }
+        await until { disk.release != nil }
+        NotificationCenter.default.post(name: .didDeleteAllData, object: nil)
+        await until { manager.playlists.isEmpty }
+        disk.release?()
+        _ = await saving.value
+        XCTAssertEqual(manager.playlists, [])
+        _ = manager.createPlaylist(name: "Next")
+        await manager.waitUntilPersisted()
+
+        XCTAssertEqual(manager.playlists.map(\.name), ["Next"])
+        XCTAssertEqual(disk.stored.map(\.name), ["Next"])
+    }
+
     // MARK: New Group in an add sheet also adds the item (7g2q, Android z1na)
 
     private let entry = CustomPlaylistEntry(name: "Stream", streamURL: URL(string: "https://a.example/1")!)

@@ -197,8 +197,8 @@ public final class CustomPlaylistManager: ObservableObject {
         do {
             try await save.value
             // By identity, not content: a change undone meanwhile (move and move back) was still
-            // saved after this, without it (2e3f).
-            if persistenceTask == save {
+            // saved after this, without it (2e3f). Content too: Delete All clears the list unsaved.
+            if persistenceTask == save && playlists == before {
                 playlists = updated
             } else if change(&playlists) {
                 try await queueSave(playlists).value // after the saves made meanwhile, which lack this one
